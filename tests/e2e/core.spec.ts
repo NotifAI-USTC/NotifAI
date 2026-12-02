@@ -33,6 +33,21 @@ test('loads the notice feed and opens a detail without runtime or layout errors'
   expect(consoleErrors).toEqual([])
 })
 
+test('opens a shared notice before showing onboarding on the home page', async ({ page, context }) => {
+  await page.getByRole('link', { name: /^打开通知：/ }).first().click()
+  await expect(page).toHaveURL(/#\/detail\//)
+
+  await page.evaluate(() => window.localStorage.removeItem('notifai_has_onboarded'))
+  const sharedPage = await context.newPage()
+  await sharedPage.goto(page.url())
+  const onboarding = sharedPage.getByRole('heading', { name: '欢迎使用 NotifAI-USTC' })
+  await expect(sharedPage.getByText('AI 秘书已为您提炼干货', { exact: true })).toBeVisible()
+  await expect(onboarding).toHaveCount(0)
+
+  await sharedPage.goto('/#/')
+  await expect(onboarding).toBeVisible()
+})
+
 test('restores loaded pages and scroll position when returning from a notice', async ({ page }) => {
   const grid = page.locator('.notice-grid')
   await expect(page.locator('.notice-card')).toHaveCount(15)
@@ -115,6 +130,7 @@ test('reopens onboarding from the user center', async ({ page }) => {
   await expect(page.locator('.v-app-bar-title', { hasText: '个人中心' })).toBeVisible()
 
   await page.getByText('重新进行入门引导', { exact: true }).click()
+  await expect(page).toHaveURL(/\/#\/$/)
   await expect(page.getByRole('heading', { name: '欢迎使用 NotifAI-USTC' })).toBeVisible()
   await expect(page.getByText('1 / 4', { exact: true })).toBeVisible()
 })

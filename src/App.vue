@@ -276,7 +276,9 @@ watch(
     <ForegroundDdlReminder v-if="store.scopeReady && !account.transitioning" />
     <!-- 首次使用引导：持久化完成前不允许误触关闭。 -->
     <SsoSignupDialog v-if="showSsoSignup" @dismiss="dismissSsoSignup" />
-    <OnboardingModal v-if="showGuestOverlays && !showSsoSignup && !store.hasOnboarded" />
+    <OnboardingModal
+      v-if="showGuestOverlays && router.currentRoute.value.name === 'Home' && !store.hasOnboarded"
+    />
     <AccountLoginDialog
       v-if="showGuestOverlays && !showSsoSignup"
       :sso-error="ssoError"

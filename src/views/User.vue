@@ -189,7 +189,8 @@ async function copyFeedbackEmail(): Promise<void> {
   }
 }
 
-function restartOnboarding(): void {
+async function restartOnboarding(): Promise<void> {
+  if (await router.push({ name: 'Home' })) return
   store.resetOnboarding()
   snackbar.showSuccess('已重新打开入门引导')
 }
