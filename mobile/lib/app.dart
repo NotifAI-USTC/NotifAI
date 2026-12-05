@@ -87,6 +87,8 @@ class _NotifaiAppState extends State<NotifaiApp> with WidgetsBindingObserver {
   int _tab = 0;
   StreamSubscription<Uri>? _links;
   String? _pendingNotice;
+  ({String id, Route<void> route})? _externalDetail;
+  bool _deferHome = true;
   bool _navigationQueued = false;
   @override
   void initState() {
@@ -96,23 +98,37 @@ class _NotifaiAppState extends State<NotifaiApp> with WidgetsBindingObserver {
     _profileVersion = widget.services.settings.profileVersion;
     widget.services.settings.addListener(_settingsChanged);
     _notificationOpened();
-    if (widget.handleAppLinks) unawaited(_listenLinks());
+    if (widget.handleAppLinks) {
+      unawaited(_listenLinks());
+    } else {
+      _deferHome = _pendingNotice != null;
+    }
   }
 
   Future<void> _listenLinks() async {
     final appLinks = AppLinks();
-    _links = appLinks.uriLinkStream.listen(
-      _linkOpened,
-      onError: (Object error) => _showError('通知链接无法读取：$error'),
-    );
+    Uri? initial;
     try {
-      final initial = await appLinks.getInitialLink();
-      if (mounted && initial != null && _pendingNotice == null) {
+      initial = await appLinks.getInitialLink();
+      if (!mounted) return;
+      if (initial != null &&
+          _pendingNotice == null &&
+          _externalDetail == null) {
         _linkOpened(initial);
       }
     } catch (e) {
       if (mounted) _showError('通知链接无法读取：$e');
     }
+    if (!mounted) return;
+    if (_pendingNotice == null && _externalDetail == null) {
+      setState(() => _deferHome = false);
+    }
+    _links = appLinks.uriLinkStream.listen((uri) {
+      // The plugin also emits the initial link as the first stream event.
+      final alreadyHandled = uri == initial;
+      initial = null;
+      if (!alreadyHandled) _linkOpened(uri);
+    }, onError: (Object error) => _showError('通知链接无法读取：$error'));
   }
 
   void _linkOpened(Uri uri) {
@@ -138,6 +154,10 @@ class _NotifaiAppState extends State<NotifaiApp> with WidgetsBindingObserver {
     final version = widget.services.settings.profileVersion;
     if (version != _profileVersion) {
       // Detail, subscription and dialog routes may hold old account state.
+      if (_externalDetail case (:final id, :final route) when route.isActive) {
+        _pendingNotice ??= id;
+      }
+      _externalDetail = null;
       _profileVersion = version;
       _navigator = GlobalKey<NavigatorState>();
       _messenger = GlobalKey<ScaffoldMessengerState>();
@@ -145,37 +165,42 @@ class _NotifaiAppState extends State<NotifaiApp> with WidgetsBindingObserver {
     _flushNavigation();
   }
 
-  void _showError(String error) =>
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) {
-          _messenger.currentState?.showSnackBar(
-            SnackBar(content: Text(error), showCloseIcon: true),
-          );
-        }
-      });
+  void _showError(String error) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _messenger.currentState?.showSnackBar(
+          SnackBar(content: Text(error), showCloseIcon: true),
+        );
+      }
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
   void _flushNavigation() {
-    if (_pendingNotice == null ||
-        _navigationQueued ||
-        !widget.services.settings.onboarded) {
-      return;
-    }
+    if (_pendingNotice == null || _navigationQueued) return;
     _navigationQueued = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _navigationQueued = false;
-      if (!mounted ||
-          !widget.services.settings.onboarded ||
-          _navigator.currentState == null ||
-          _pendingNotice == null) {
+      final navigator = _navigator.currentState;
+      final id = _pendingNotice;
+      if (!mounted || navigator == null || id == null) return;
+      _pendingNotice = null;
+      if (_externalDetail case (id: final currentId, :final route)
+          when id == currentId && route.isCurrent) {
         return;
       }
-      final id = _pendingNotice!;
-      _pendingNotice = null;
-      _navigator.currentState!.push(
-        MaterialPageRoute<void>(
-          builder: (_) => DetailScreen(services: widget.services, id: id),
-        ),
+      final route = MaterialPageRoute<void>(
+        builder: (_) => DetailScreen(services: widget.services, id: id),
+      );
+      _externalDetail = (id: id, route: route);
+      unawaited(
+        navigator.push(route).then((_) {
+          if (!mounted || _externalDetail?.route != route) return;
+          _externalDetail = null;
+          if (_deferHome) setState(() => _deferHome = false);
+        }),
       );
     });
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
   @override
@@ -216,13 +241,14 @@ class _NotifaiAppState extends State<NotifaiApp> with WidgetsBindingObserver {
         locale: const Locale('zh', 'CN'),
         supportedLocales: const [Locale('zh', 'CN'), Locale('en')],
         localizationsDelegates: GlobalMaterialLocalizations.delegates,
-        home: settings.onboarded || settings.readOnly
-            ? _MainShell(
+        // A launch link opens public detail before mounting the Home tab.
+        home: _deferHome
+            ? const SizedBox.expand()
+            : _MainShell(
                 services: widget.services,
                 index: _tab,
                 onDestinationSelected: (index) => setState(() => _tab = index),
-              )
-            : OnboardingScreen(services: widget.services),
+              ),
         builder: (context, child) => Column(
           children: [
             if (settings.error != null)
@@ -290,16 +316,27 @@ class _MainShell extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final page = switch (index) {
-      0 => FeedScreen(services: services),
+      0 =>
+        services.settings.onboarded || services.settings.readOnly
+            ? FeedScreen(services: services)
+            : OnboardingScreen(services: services),
       1 => CalendarScreen(services: services),
       2 => FavoritesScreen(services: services),
-      _ => UserScreen(services: services),
+      _ => UserScreen(
+        services: services,
+        onOnboardingReset: () => onDestinationSelected(0),
+      ),
     };
-    if (MediaQuery.sizeOf(context).width >= 720) {
-      return Scaffold(
-        body: SafeArea(
-          child: Row(
-            children: [
+    final wide = MediaQuery.sizeOf(context).width >= 720;
+    return Scaffold(
+      body: SafeArea(
+        left: wide,
+        right: wide,
+        top: wide,
+        bottom: wide,
+        child: Row(
+          children: [
+            if (wide) ...[
               NavigationRail(
                 scrollable: true,
                 selectedIndex: index,
@@ -315,19 +352,18 @@ class _MainShell extends StatelessWidget {
                 ],
               ),
               const VerticalDivider(width: 1),
-              Expanded(child: page),
             ],
-          ),
+            Expanded(child: page),
+          ],
         ),
-      );
-    }
-    return Scaffold(
-      body: page,
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: index,
-        onDestinationSelected: onDestinationSelected,
-        destinations: _destinations,
       ),
+      bottomNavigationBar: wide
+          ? null
+          : NavigationBar(
+              selectedIndex: index,
+              onDestinationSelected: onDestinationSelected,
+              destinations: _destinations,
+            ),
     );
   }
 }

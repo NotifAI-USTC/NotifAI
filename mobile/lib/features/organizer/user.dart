@@ -1,8 +1,13 @@
 part of '../organizer.dart';
 
 class UserScreen extends StatefulWidget {
-  const UserScreen({super.key, required this.services});
+  const UserScreen({
+    super.key,
+    required this.services,
+    required this.onOnboardingReset,
+  });
   final AppServices services;
+  final VoidCallback onOnboardingReset;
 
   @override
   State<UserScreen> createState() => _UserScreenState();
@@ -128,7 +133,7 @@ class _UserScreenState extends State<UserScreen> {
     if (!mounted || _settings.accountMode) return;
     await _run(() async {
       await _settings.resetOnboarding();
-      if (mounted) Navigator.of(context).popUntil((route) => route.isFirst);
+      if (mounted) widget.onOnboardingReset();
     });
   }
 

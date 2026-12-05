@@ -57,7 +57,7 @@ Future<AppServices> createAppServices({
               key: sessionKey,
               value: jsonEncode({'userId': session.userId, 'token': session.token}),
             ),
-      openWeb: () => actions.openUrl(Uri.parse(webBase).replace(fragment: '/user').toString()),
+      openBrowser: actions.openUrl,
     );
     await account.initialize();
     final reminders = ReminderService(store, repository, settings);

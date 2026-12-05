@@ -25,7 +25,7 @@ class AccountController extends ChangeNotifier {
     required this._settings,
     required this._readSession,
     required this._writeSession,
-    required this._openWeb,
+    required this._openBrowser,
   }) {
     _settings.addListener(_settingsChanged);
   }
@@ -34,7 +34,7 @@ class AccountController extends ChangeNotifier {
   final UserSettings _settings;
   final Future<AccountSession?> Function() _readSession;
   final Future<void> Function(AccountSession?) _writeSession;
-  final Future<void> Function() _openWeb;
+  final Future<void> Function(String) _openBrowser;
 
   AccountSession? _session;
   AccountUser? _user;
@@ -92,7 +92,26 @@ class AccountController extends ChangeNotifier {
   }
 
   Future<AccountCapabilities> getCapabilities() => _api.getCapabilities();
-  Future<void> openWebAccount() => _openWeb();
+
+  Future<String> startOidc() async {
+    _requireGuest();
+    final flow = await _api.startOidc();
+    _requireGuest();
+    await _openBrowser(flow.browserUrl.toString());
+    return flow.proof;
+  }
+
+  Future<void> finishOidc(String proof, {String? nickname}) => _run(() async {
+    _requireGuest();
+    final result = await _api.redeemOidc(proof, nickname: nickname);
+    await _establish(result, importGuest: false);
+  });
+
+  void _requireGuest() {
+    if (_disposed || _settings.accountMode || _session != null) {
+      throw const AccountApiException('ACCOUNT_CHANGED');
+    }
+  }
 
   /// Only local secure storage gates bootstrap; remote checks run independently
   /// of the public notice feed. Never show guest preferences for a saved login.
@@ -147,12 +166,21 @@ class AccountController extends ChangeNotifier {
   });
 
   Future<void> signIn(String username, String password) => _run(() async {
-    if (_settings.accountMode || _session != null) {
-      throw const AccountApiException('ACCOUNT_CHANGED');
-    }
+    _requireGuest();
     final result = await _api.login(username, password);
+    await _establish(result, importGuest: true);
+  });
+
+  Future<void> _establish(
+    ({AccountUser user, String token}) result, {
+    required bool importGuest,
+  }) async {
     if (_disposed) return;
-    _rememberGuestPreferences();
+    if (importGuest) {
+      _rememberGuestPreferences();
+    } else {
+      _importCandidate = null;
+    }
     final session = (userId: result.user.id, token: result.token);
     _session = session;
     _user = result.user;
@@ -172,7 +200,7 @@ class AccountController extends ChangeNotifier {
       _status = AccountStatus.unavailable;
       _notice = '已登录，但暂时无法加载账号偏好。公告仍可浏览，请重试。';
     }
-  });
+  }
 
   Future<void> _loadCloud(AccountSession session) async {
     _status = AccountStatus.loading;

@@ -247,6 +247,9 @@ class _AccountLoginDialogState extends State<_AccountLoginDialog> {
   final _form = GlobalKey<FormState>();
   final _username = TextEditingController();
   final _password = TextEditingController();
+  final _nickname = TextEditingController();
+  String? _ssoProof;
+  bool _needsNickname = false;
   AccountCapabilities? _capabilities;
   String? _error;
   bool _discovering = true;
@@ -267,6 +270,7 @@ class _AccountLoginDialogState extends State<_AccountLoginDialog> {
   void dispose() {
     _username.dispose();
     _password.dispose();
+    _nickname.dispose();
     super.dispose();
   }
 
@@ -327,16 +331,55 @@ class _AccountLoginDialogState extends State<_AccountLoginDialog> {
     }
   }
 
-  Future<void> _openWebAccount() async {
+  Future<void> _sso() async {
     if (_blocked) return;
+    final proof = _ssoProof;
+    final nickname = _needsNickname ? _nickname.text.trim() : null;
+    if (nickname != null && (nickname.isEmpty || nickname.runes.length > 32)) {
+      setState(() => _error = '请输入 1–32 个字符的昵称');
+      return;
+    }
+    FocusScope.of(context).unfocus();
     setState(() {
       _openingWeb = true;
       _error = null;
     });
     try {
-      await widget.account.openWebAccount();
+      if (proof == null) {
+        final started = await widget.account.startOidc();
+        if (mounted) setState(() => _ssoProof = started);
+      } else {
+        await widget.account.finishOidc(proof, nickname: nickname);
+        if (mounted) Navigator.of(context).pop();
+      }
+    } on AccountApiException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        if (error.code == 'SSO_SIGNUP_REQUIRED') {
+          _needsNickname = true;
+          return;
+        }
+        if (const {
+          'SSO_APP_EXPIRED',
+          'SSO_ALREADY_REGISTERED',
+          'ACCOUNT_CHANGED',
+        }.contains(error.code)) {
+          _ssoProof = null;
+          _needsNickname = false;
+        }
+        _error = switch (error.code) {
+          'SSO_APP_PENDING' => '尚未完成统一身份认证，请在浏览器完成后再继续。',
+          'SSO_APP_EXPIRED' => '认证失败或已过期，请重新发起。',
+          'SSO_ALREADY_REGISTERED' => '此身份已有账号，请重新发起登录。',
+          'INVALID_INPUT' => '昵称须为 1–32 个字符，且不能含控制字符。',
+          'LOGIN_RATE_LIMITED' => '尝试次数过多，请稍后再试。',
+          'SSO_PROVIDER_UNAVAILABLE' ||
+          'ACCOUNTS_DISABLED' => '此服务暂不支持 App 统一身份认证。',
+          _ => '统一身份认证暂不可用，请检查网络后重试。',
+        };
+      });
     } catch (_) {
-      if (mounted) setState(() => _error = '无法打开网页版，请重试');
+      if (mounted) setState(() => _error = '无法打开系统浏览器，请重试。');
     } finally {
       if (mounted) setState(() => _openingWeb = false);
     }
@@ -434,7 +477,7 @@ class _AccountLoginDialogState extends State<_AccountLoginDialog> {
                       ? '正在检查登录方式'
                       : _submitting
                       ? '正在登录'
-                      : '正在打开网页版',
+                      : '正在处理统一身份认证',
                 ),
               ],
               if (_capabilities?.hasPassword == true) ...[
@@ -451,11 +494,38 @@ class _AccountLoginDialogState extends State<_AccountLoginDialog> {
                 ),
               if (_capabilities?.hasOidc == true) ...[
                 const SizedBox(height: 16),
-                const Text('统一身份认证仅可在系统浏览器的网页版完成。网页版登录不会登录本应用。'),
+                if (_needsNickname)
+                  TextField(
+                    controller: _nickname,
+                    readOnly: _blocked,
+                    textInputAction: TextInputAction.done,
+                    onSubmitted: (_) => _sso(),
+                    decoration: const InputDecoration(labelText: '账号昵称'),
+                  )
+                else if (_ssoProof != null)
+                  const Text('在系统浏览器完成认证后，返回这里继续登录。'),
                 OutlinedButton(
-                  onPressed: _blocked ? null : _openWebAccount,
-                  child: const Text('在浏览器打开网页版'),
+                  onPressed: _blocked ? null : _sso,
+                  child: Text(
+                    _needsNickname
+                        ? '创建账号并登录'
+                        : _ssoProof == null
+                        ? '使用统一身份认证'
+                        : '继续登录',
+                  ),
                 ),
+                if (_ssoProof != null)
+                  TextButton(
+                    onPressed: _blocked
+                        ? null
+                        : () => setState(() {
+                            _ssoProof = null;
+                            _needsNickname = false;
+                            _nickname.clear();
+                            _error = null;
+                          }),
+                    child: const Text('重新发起认证'),
+                  ),
               ],
               const SizedBox(height: 8),
               TextButton(

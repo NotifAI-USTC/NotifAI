@@ -28,8 +28,18 @@ class _GuestAccount extends ChangeNotifier implements AccountController {
       const AccountCapabilities(hasOidc: true);
 
   @override
-  Future<void> openWebAccount() async {
+  Future<String> startOidc() async {
     webOpens++;
+    return 'app-proof';
+  }
+
+  @override
+  Future<void> finishOidc(String proof, {String? nickname}) async {
+    expect(proof, 'app-proof');
+    if (nickname == null) {
+      throw const AccountApiException('SSO_SIGNUP_REQUIRED');
+    }
+    expect(nickname, '科大同学');
   }
 
   @override
@@ -108,21 +118,13 @@ void main() {
       final dialog = find.byType(AlertDialog);
       expect(find.byType(AutofillGroup), findsOneWidget);
       expect(find.byTooltip('显示密码'), findsOneWidget);
-      final web = find.text('在浏览器打开网页版');
-      await tester.ensureVisible(web);
-      expect(find.textContaining('网页版登录不会登录本应用'), findsOneWidget);
-      await tester.tap(web);
-      await tester.pumpAndSettle();
-      expect(account.webOpens, 1);
-      expect(account.loginAttempts, 0);
-      expect(dialog, findsOneWidget);
 
       final fields = find.byType(TextFormField);
       await tester.ensureVisible(fields.first);
       await tester.enterText(fields.first, 'student');
       await tester.ensureVisible(fields.last);
       await tester.enterText(fields.last, 'wrong');
-      final submit = find.text('登录');
+      final submit = find.widgetWithText(FilledButton, '登录');
       await tester.ensureVisible(submit);
       await tester.tap(submit);
       await tester.pump();
@@ -158,6 +160,33 @@ void main() {
       expect(dialog, findsNothing);
     },
   );
+
+  testWidgets('SSO 返回后为新身份填写昵称并完成登录', (tester) async {
+    final account = _GuestAccount();
+    addTearDown(account.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: AccountPanel(account: account)),
+      ),
+    );
+    Future<void> tap(String text) async {
+      final button = find.text(text);
+      await tester.ensureVisible(button);
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+    }
+
+    await tap('登录 NotifAI');
+    await tap('使用统一身份认证');
+    expect(account.webOpens, 1);
+    await tap('继续登录');
+    final nickname = find.widgetWithText(TextField, '账号昵称');
+    await tester.ensureVisible(nickname);
+    await tester.enterText(nickname, '科大同学');
+    await tap('创建账号并登录');
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(account.loginAttempts, 0);
+  });
 
   testWidgets('cloud overwrite requires readable revision and confirmation', (
     tester,

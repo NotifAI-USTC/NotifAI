@@ -53,16 +53,19 @@ const _maxResponseBytes = 2 * 1024 * 1024;
 const _deadline = Duration(seconds: 3);
 const _cookie = 'notifai_session';
 const _accountHeader = 'X-NotifAI-Account';
+const _appSsoPath = '/auth/sso/oidc/app';
 const _errorStatuses = {
   'INVALID_REVISION': 400,
   'AUTH_REQUIRED': 401,
   'INVALID_CREDENTIALS': 401,
   'SSO_SIGNUP_REQUIRED': 401,
+  'SSO_APP_EXPIRED': 401,
   'ORIGIN_NOT_ALLOWED': 403,
   'ACCOUNTS_DISABLED': 404,
   'SSO_PROVIDER_UNAVAILABLE': 404,
   'ACCOUNT_CHANGED': 409,
   'SSO_ALREADY_REGISTERED': 409,
+  'SSO_APP_PENDING': 409,
   'REVISION_EXHAUSTED': 409,
   'REVISION_CONFLICT': 412,
   'BODY_TOO_LARGE': 413,
@@ -179,6 +182,42 @@ class AccountApi {
       throw _invalidResponse;
     }
     return AccountCapabilities(hasOidc: providers.contains('oidc'));
+  }
+
+  Future<({Uri browserUrl, String proof})> startOidc() async {
+    final (value, _) = await _send('POST', _appSsoPath, 201);
+    if (value is! Map<String, dynamic> ||
+        !_exactKeys(value, const ['launch', 'proof', 'startUrl']) ||
+        value['launch'] is! String ||
+        value['proof'] is! String ||
+        value['startUrl'] is! String ||
+        !_matches(_opaqueToken, value['launch'] as String) ||
+        !_matches(_opaqueToken, value['proof'] as String)) {
+      throw _invalidResponse;
+    }
+    final start = _configuredUrl(value['startUrl'] as String);
+    if (start.path != '/api/auth/sso/oidc/start') throw _invalidResponse;
+    return (
+      browserUrl: start.replace(queryParameters: {'app': value['launch']}),
+      proof: value['proof'] as String,
+    );
+  }
+
+  Future<({AccountUser user, String token})> redeemOidc(
+    String proof, {
+    String? nickname,
+  }) async {
+    _checkCredentials(proof);
+    final (value, headers) = await _send(
+      'POST',
+      '$_appSsoPath/redeem',
+      200,
+      body: {'proof': proof, 'nickname': ?nickname},
+    );
+    return (
+      user: _parseUser(value),
+      token: _sessionToken(headers['set-cookie']),
+    );
   }
 
   Future<AccountUser?> getSession(String token) async {
@@ -320,6 +359,9 @@ class AccountApi {
     }
     if (result == null) throw _invalidResponse;
     final (response, bytes) = result;
+    if (path == _appSsoPath && response.statusCode == 404) {
+      throw const AccountApiException('SSO_PROVIDER_UNAVAILABLE');
+    }
     if (response.statusCode == 204 && expectedStatus == 204) {
       if (bytes.isNotEmpty) throw _invalidResponse;
       return (null, response.headers);

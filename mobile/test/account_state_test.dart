@@ -52,6 +52,7 @@ void main() {
   late AccountController account;
   late AccountSession? session;
   late FutureOr<http.Response> Function(http.Request) handle;
+  late String? browserUrl;
 
   setUp(() async {
     sqfliteFfiInit();
@@ -62,6 +63,7 @@ void main() {
     settings = UserSettings(store);
     await settings.initialize();
     session = null;
+    browserUrl = null;
     account = AccountController(
       api: AccountApi(
         baseUrl: 'https://api.notifai.top/api',
@@ -71,7 +73,7 @@ void main() {
       settings: settings,
       readSession: () async => session,
       writeSession: (value) async => session = value,
-      openWeb: () async {},
+      openBrowser: (url) async => browserUrl = url,
     );
   });
 
@@ -80,6 +82,49 @@ void main() {
     settings.dispose();
     await store.close();
   });
+
+  test(
+    'SSO hands a first-party session to secure storage without guest import',
+    () async {
+      final launch = 'a' * 43;
+      await settings.toggleImportant('guest-important');
+      handle = (request) {
+        expect(
+          request.headers['origin'],
+          request.method == 'POST' ? 'https://notifai.top' : null,
+        );
+        return switch (request.url.path) {
+          '/api/auth/sso/oidc/app' => http.Response(
+            jsonEncode({
+              'launch': launch,
+              'proof': token,
+              'startUrl': 'https://api.notifai.top/api/auth/sso/oidc/start',
+            }),
+            201,
+          ),
+          '/api/auth/sso/oidc/app/redeem' => http.Response(
+            jsonEncode({...accountJson, 'username': null}),
+            200,
+            headers: {'set-cookie': 'notifai_session=$token; HttpOnly; Secure'},
+          ),
+          '/api/me/settings' => snapshot(0, null),
+          _ => throw StateError('unexpected path ${request.url.path}'),
+        };
+      };
+      final proof = await account.startOidc();
+      expect(
+        browserUrl,
+        'https://api.notifai.top/api/auth/sso/oidc/start?app=$launch',
+      );
+      expect(session, isNull);
+      await account.finishOidc(proof);
+      expect(account.status, AccountStatus.synced);
+      expect(account.user?.id, id);
+      expect(session, (userId: id, token: token));
+      expect(settings.value.importantIds, isEmpty);
+      expect(account.hasImportCandidate, isFalse);
+    },
+  );
 
   test('saved login hides guest preferences before verification and through cloud failure', () async {
     await settings.toggleImportant('guest-important');
