@@ -10,6 +10,7 @@ import {
   watch,
 } from 'vue'
 import { onBeforeRouteLeave, useRouter } from 'vue-router'
+import { useAccountStore } from '../stores/account'
 import { useUserSettingsStore } from '../stores/userSettings'
 import {
   ApiConfigurationError,
@@ -32,10 +33,12 @@ import {
   normalizeNoticeSource,
 } from '../types/notice'
 import NoticeCard from '../components/NoticeCard.vue'
+import RecommendedNotices from '../components/RecommendedNotices.vue'
 import DdlNoticeBar from '../components/DdlNoticeBar.vue'
 import SkeletonLoader from '../components/SkeletonLoader.vue'
 import AdvancedSearch from '../components/AdvancedSearch.vue'
 import type { SearchFilters, TriStateFilter } from '../components/AdvancedSearch.vue'
+import { useRecommendations } from '../composables/useRecommendations'
 import { useWindowSize } from '../composables/useWindowSize'
 import { useVirtualGrid, VIRTUAL_GRID_MIN_ITEMS } from '../composables/useVirtualGrid'
 import { calculateRemainingDays, formatLocalTimestamp } from '../utils/date'
@@ -97,6 +100,19 @@ type RetryAction = 'refresh' | 'load'
 
 const router = useRouter()
 const store = useUserSettingsStore()
+const account = useAccountStore()
+const recommendationUserId = computed(() =>
+  store.scopeReady && account.cloudReady && !account.transitioning && !account.loggingOut
+    ? account.user?.id ?? null
+    : null,
+)
+const {
+  eligible: recommendationEligible,
+  result: recommendationResult,
+  loading: recommendationLoading,
+  failed: recommendationFailed,
+  refresh: refreshRecommendations,
+} = useRecommendations(recommendationUserId, () => `${account.revision}:${account.recommendationFeedbackRevision}`)
 const { width, isMobile } = useWindowSize()
 
 const notices = ref<NoticeItem[]>([])
@@ -118,6 +134,7 @@ const cacheStatusMessage = ref('')
 const showAdvancedSearch = ref(false)
 const advancedFilters = ref<SearchFilters | null>(null)
 const noticeGrid = ref<HTMLElement | null>(null)
+const recommendationSlot = ref<HTMLElement | null>(null)
 const virtualContainer = ref<HTMLElement | null>(null)
 const pullDistance = ref(0)
 
@@ -206,6 +223,12 @@ function getQueryKey(context: QueryContext): string {
   return JSON.stringify(context)
 }
 
+function isBlacklisted(notice: NoticeItem, source: string, keywords: string[]): boolean {
+  if (keywords.length === 0) return false
+  const searchableText = `${notice.title} ${source} ${notice.aiSummary}`.toLocaleLowerCase()
+  return keywords.some((keyword) => searchableText.includes(keyword.toLocaleLowerCase()))
+}
+
 function matchesLocalFilters(notice: NoticeItem, context: QueryContext): boolean {
   const source = normalizeNoticeSource(notice.source)
   if (context.source && source !== context.source) return false
@@ -235,12 +258,7 @@ function matchesLocalFilters(notice: NoticeItem, context: QueryContext): boolean
   if (context.isStarred === 'yes' && !store.isStarred(notice.id)) return false
   if (context.isStarred === 'no' && store.isStarred(notice.id)) return false
 
-  if (context.blacklistKeywords.length > 0) {
-    const searchableText = `${notice.title} ${source} ${notice.aiSummary}`.toLocaleLowerCase()
-    if (context.blacklistKeywords.some((kw) => searchableText.includes(kw.toLocaleLowerCase()))) {
-      return false
-    }
-  }
+  if (isBlacklisted(notice, source, context.blacklistKeywords)) return false
 
   if (context.tags.length > 0) {
     const noticeTags = store.customTags[notice.id] || []
@@ -822,6 +840,43 @@ const virtualGrid = useVirtualGrid({
   estimateRowHeight: 320,
 })
 
+const showRecommendations = computed(() =>
+  recommendationEligible.value && !searchQuery.value?.trim() && !advancedFilters.value,
+)
+const recommendedItems = computed(() => {
+  const items = recommendationResult.value?.items ?? []
+  const keywords = store.blacklistKeywords
+  return keywords.length
+    ? items.filter((notice) => !isBlacklisted(notice, normalizeNoticeSource(notice.source), keywords))
+    : items
+})
+
+if (typeof ResizeObserver !== 'undefined') {
+  watch(recommendationSlot, (element, _, onCleanup) => {
+    if (!element) return
+    let frame: number | undefined
+    const observer = new ResizeObserver(() => {
+      if (frame !== undefined) return
+      // Virtualizer updates can change layout. Keep them out of the observer's delivery cycle.
+      frame = requestAnimationFrame(() => {
+        frame = undefined
+        if (pageActive) virtualGrid.updateScrollMargin()
+      })
+    })
+    observer.observe(element)
+    onCleanup(() => {
+      observer.disconnect()
+      if (frame !== undefined) cancelAnimationFrame(frame)
+    })
+  }, { flush: 'post' })
+} else {
+  watch(
+    [recommendationSlot, showRecommendations, recommendedItems, recommendationLoading, recommendationFailed],
+    () => void nextTick(virtualGrid.updateScrollMargin),
+    { flush: 'post' },
+  )
+}
+
 /** 虚拟列表只剩最后两行时继续加载;加载结束后再次检查,避免与分页请求竞争。 */
 function maybeLoadMoreVirtual(): void {
   const lastRowIndex = virtualGrid.virtualRows.value.at(-1)?.index
@@ -1135,6 +1190,21 @@ onBeforeUnmount(() => {
       >
         当前筛选在本批 {{ PAGE_SIZE * MAX_PAGES_PER_BATCH }} 条通知中暂无匹配，可继续查找后续页面。
       </AppBanner>
+
+      <div v-if="recommendationUserId" ref="recommendationSlot">
+        <RecommendedNotices
+          v-if="showRecommendations"
+          :key="recommendationUserId"
+          :items="recommendedItems"
+          :source="recommendationResult?.source ?? null"
+          :loading="recommendationLoading"
+          :failed="recommendationFailed"
+          @open="goToDetail"
+          @read="handleRead"
+          @star="handleStar"
+          @retry="refreshRecommendations()"
+        />
+      </div>
 
       <div
         v-if="virtualEnabled"

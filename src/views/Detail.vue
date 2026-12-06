@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useAccountStore } from '../stores/account'
 import { useUserSettingsStore } from '../stores/userSettings'
 import { ApiConfigurationError, fetchNoticeById } from '../utils/request'
 import { getNoticeCategoryName, getNoticeContentTypeName } from '../types/notice'
@@ -16,10 +17,17 @@ import { getAttachmentIcon } from '../utils/attachmentIcon'
 import { formatLocalTimestamp } from '../utils/date'
 import { readNoticeDetailCache, writeNoticeDetailCache } from '../utils/noticeFeedCache'
 import AppBanner from '../components/AppBanner.vue'
+import NoticeInterest from '../components/NoticeInterest.vue'
 
 const route = useRoute()
 const router = useRouter()
 const store = useUserSettingsStore()
+const account = useAccountStore()
+const feedbackUserId = computed(() =>
+  store.scopeReady && account.cloudReady && !account.transitioning && !account.loggingOut
+    ? account.user?.id ?? null
+    : null,
+)
 const snackbar = useSnackbar()
 
 const notice = ref<NoticeItem | null>(null)
@@ -269,6 +277,12 @@ function handleContentKeydown(event: KeyboardEvent): void {
                 {{ getNoticeCategoryName(category) }}
               </v-chip>
             </v-card-text>
+            <NoticeInterest
+              v-if="feedbackUserId"
+              :key="`${feedbackUserId}:${notice.id}`"
+              :user-id="feedbackUserId"
+              :notice-id="notice.id"
+            />
           </v-card>
 
           <!-- AI 智能提炼卡片 -->

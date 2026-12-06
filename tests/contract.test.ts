@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { it } from 'vitest'
+import { AccountApiError, parseRecommendations } from '../src/utils/accountApi'
 import {
   parseCalendarListResponse,
   parseNoticeBatchResponse,
@@ -73,4 +74,27 @@ it('accepts light batch responses without bodies', () => {
   })
   assert.equal(response.items[0]?.cleanContent, '')
   assert.deepEqual(response.missing, ['contract-notice-2'])
+})
+
+it('accepts up to three ranked recommendations and the disabled response', () => {
+  const second = { ...notice, id: 'contract-notice-2' }
+  const result = parseRecommendations({ source: 'gorse', items: [second, notice] })
+  assert.deepEqual(result.items.map(({ id }) => id), [second.id, notice.id])
+  assert.deepEqual(parseRecommendations({ source: null, items: [] }), { source: null, items: [] })
+})
+
+it('rejects unsafe recommendation envelopes instead of dropping individual cards', () => {
+  for (const value of [
+    { source: 'unknown', items: [] },
+    { source: null, items: [notice] },
+    { source: 'gorse', items: [notice, notice] },
+    { source: 'gorse', items: [0, 1, 2, 3].map((id) => ({ ...notice, id: `notice-${id}` })) },
+    { source: 'fallback', items: [{ ...notice, id: '../../foreign' }] },
+    { source: 'fallback', items: [], extra: true },
+  ]) {
+    assert.throws(
+      () => parseRecommendations(value),
+      (error: unknown) => error instanceof AccountApiError && error.code === 'INVALID_RESPONSE',
+    )
+  }
 })

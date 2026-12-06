@@ -17,10 +17,16 @@ import { useSnackbar } from '../composables/useSnackbar'
 import { loadBatchNotices } from '../composables/useBatchNoticeLoader'
 import AppBanner from '../components/AppBanner.vue'
 import AccountSettingsPanel from '../components/AccountSettingsPanel.vue'
+import RecommendationPreferences from '../components/RecommendationPreferences.vue'
 
 const router = useRouter()
 const store = useUserSettingsStore()
 const account = useAccountStore()
+const recommendationUserId = computed(() =>
+  store.scopeReady && account.cloudReady && !account.transitioning && !account.loggingOut
+    ? account.user?.id ?? null
+    : null,
+)
 const snackbar = useSnackbar()
 
 const IMPORTANT_REQUEST_LIMIT = 500
@@ -380,6 +386,12 @@ async function restartOnboarding(): Promise<void> {
           />
         </v-list>
       </v-card>
+
+      <RecommendationPreferences
+        v-if="recommendationUserId"
+        :key="recommendationUserId"
+        :user-id="recommendationUserId"
+      />
 
       <!-- 深色模式 -->
       <v-card>

@@ -28,6 +28,7 @@ export const useAccountStore = defineStore('account', () => {
   const cloudReady = ref(false)
   const initialSettings = shallowRef<CloudSettings | null>(null)
   const revision = ref(0)
+  const recommendationFeedbackRevision = ref(0)
   const startupUnavailable = ref(false)
   const transitioning = ref(false)
   const pageNotice = ref<PageNotice | null>(null)
@@ -422,6 +423,7 @@ export const useAccountStore = defineStore('account', () => {
 
   return {
     user, cloudReady, initialSettings, revision, startupUnavailable, loginDialogOpen,
+    recommendationFeedbackRevision,
     syncStatus, unsynced, loadingCloud, loggingOut, conflictReadable, transitioning, pageNotice,
     importCandidate, dismissImport, importLocal, signIn, signOut, checkSession, notifySessionChange,
     registerWithOidc,

@@ -36,6 +36,8 @@ export default defineConfig({
     env: {
       VITE_USE_MOCK: migration ? 'false' : 'true',
       VITE_API_BASE_URL: '/api',
+      // The mock catalog has fewer than the production threshold of 60 notices.
+      ...(migration ? {} : { VITE_VIRTUAL_FEED_MIN_ITEMS: '31' }),
     },
     url: 'http://127.0.0.1:4173',
     reuseExistingServer: !process.env.CI && !migration,
