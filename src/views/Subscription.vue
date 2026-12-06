@@ -6,6 +6,7 @@ import { fetchCategories } from '../utils/request'
 import { NOTICE_CATEGORY_DEFINITIONS } from '../types/notice'
 import type { NoticeCategoryItem, SourceItem } from '../types/notice'
 import { useSourceCatalog } from '../composables/useSourceCatalog'
+import { getAtomFeedUrl } from '../utils/atomFeed'
 import AppBanner from '../components/AppBanner.vue'
 
 const store = useUserSettingsStore()
@@ -14,6 +15,11 @@ const newKeyword = ref('')
 
 const sourceCatalog = useSourceCatalog()
 const sources = sourceCatalog.sourceItems
+const atomFeedUrl = getAtomFeedUrl()
+
+function sourceAtomFeedUrl(source: SourceItem): string | null {
+  return source.id ? getAtomFeedUrl(source.id) : null
+}
 const loading = sourceCatalog.loading
 const loadError = sourceCatalog.error
 const categories = ref<NoticeCategoryItem[] | null>(null)
@@ -137,6 +143,30 @@ onBeforeUnmount(() => {
         </template>
       </AppBanner>
 
+      <!-- Atom 阅读器订阅 -->
+      <v-card v-if="atomFeedUrl" class="mb-4">
+        <v-card-title class="d-flex align-center text-body-large font-weight-bold">
+          <v-icon icon="$rss" class="mr-2" aria-hidden="true" />
+          Atom 订阅
+        </v-card-title>
+        <v-card-subtitle class="pb-3">
+          在 Atom 阅读器中添加订阅地址；它不受本页开关影响，每次刷新都会获取当前通知。
+        </v-card-subtitle>
+        <v-divider />
+        <v-card-text>
+          <v-btn
+            :href="atomFeedUrl"
+            target="_blank"
+            rel="noopener noreferrer"
+            color="primary"
+            variant="tonal"
+            prepend-icon="$rss"
+          >
+            订阅全部通知
+          </v-btn>
+        </v-card-text>
+      </v-card>
+
       <!-- 已失效但保留的订阅 -->
       <v-card v-if="store.unavailableSubscriptions.length > 0" class="mb-4">
         <v-card-title class="text-body-large font-weight-bold">失效订阅</v-card-title>
@@ -180,6 +210,16 @@ onBeforeUnmount(() => {
             :subtitle="dept.noticeCount > 0 ? `共 ${dept.noticeCount} 条通知` : undefined"
           >
             <template #append>
+              <v-btn
+                v-if="sourceAtomFeedUrl(dept)"
+                :href="sourceAtomFeedUrl(dept) ?? undefined"
+                target="_blank"
+                rel="noopener noreferrer"
+                icon="$rss"
+                variant="text"
+                :aria-label="`在 Atom 阅读器中订阅${dept.name}`"
+                :title="`Atom 订阅：${dept.name}`"
+              />
               <v-switch
                 :model-value="store.isSubscribed(dept.name)"
                 color="primary"

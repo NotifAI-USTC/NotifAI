@@ -7,6 +7,7 @@ export default defineConfig(({ command, mode }) => {
   const env = loadEnv(mode, process.cwd(), 'VITE_')
   const mockRequested = process.env.VITE_USE_MOCK ?? env.VITE_USE_MOCK
   const apiBaseUrl = (process.env.VITE_API_BASE_URL ?? env.VITE_API_BASE_URL)?.trim()
+  const hasApiBaseUrl = isValidApiBaseUrl(apiBaseUrl, 'https://build.notifai.invalid')
   if (command === 'build') {
     if (mockRequested === 'true') {
       throw new Error('VITE_USE_MOCK=true 仅允许用于开发服务器，生产构建已终止')
@@ -14,13 +15,38 @@ export default defineConfig(({ command, mode }) => {
     if (!apiBaseUrl) {
       throw new Error('生产构建必须配置 VITE_API_BASE_URL')
     }
-    if (!isValidApiBaseUrl(apiBaseUrl, 'https://build.notifai.invalid')) {
+    if (!hasApiBaseUrl) {
       throw new Error('VITE_API_BASE_URL 必须是不含凭据、查询参数或片段的 HTTP(S) 地址或根相对路径')
     }
   }
 
+  const atomHref =
+    mockRequested !== 'true' && hasApiBaseUrl
+      ? `${apiBaseUrl.replace(/\/+$/, '')}/atom.xml`
+      : undefined
+
   return {
-    plugins: [vue(), vuetify({ autoImport: true })],
+    plugins: [
+      vue(),
+      vuetify({ autoImport: true }),
+      {
+        name: 'notifai:atom-discovery',
+        transformIndexHtml() {
+          if (!atomHref) return
+          return [
+            {
+              tag: 'link',
+              attrs: {
+                rel: 'alternate',
+                type: 'application/atom+xml',
+                title: 'NotifAI-USTC 校园通知',
+                href: atomHref,
+              },
+            },
+          ]
+        },
+      },
+    ],
     optimizeDeps: {
       include: [
         'vuetify/components/VOverlay',

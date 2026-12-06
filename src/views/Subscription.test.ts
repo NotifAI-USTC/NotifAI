@@ -2,17 +2,24 @@ import { flushPromises, shallowMount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useUserSettingsStore } from '../stores/userSettings'
+import { resetSourceCatalogStateForTests } from '../composables/useSourceCatalog'
+import { clearSourceCatalogCache } from '../utils/sourceCatalogCache'
 import Subscription from './Subscription.vue'
 
 const mocks = vi.hoisted(() => ({
   fetchCategories: vi.fn(),
   fetchSources: vi.fn(),
+  getAtomFeedUrl: vi.fn(),
   push: vi.fn(),
 }))
 
 vi.mock('../utils/request', () => ({
   fetchCategories: mocks.fetchCategories,
   fetchSources: mocks.fetchSources,
+}))
+
+vi.mock('../utils/atomFeed', () => ({
+  getAtomFeedUrl: mocks.getAtomFeedUrl,
 }))
 
 vi.mock('vue-router', () => ({
@@ -58,11 +65,20 @@ const stubs = {
 }
 
 describe('Subscription category preferences', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     window.localStorage.clear()
     setActivePinia(createPinia())
+    await clearSourceCatalogCache()
+    resetSourceCatalogStateForTests()
     vi.clearAllMocks()
-    mocks.fetchSources.mockResolvedValue([{ name: '教务处', group: '校级部门', noticeCount: 10 }])
+    mocks.getAtomFeedUrl.mockImplementation((sourceId?: string) =>
+      sourceId
+        ? `https://api.example.test/api/atom.xml?source=${sourceId}`
+        : 'https://api.example.test/api/atom.xml',
+    )
+    mocks.fetchSources.mockResolvedValue([
+      { id: 'teach', name: '教务处', group: '校级部门', noticeCount: 10 },
+    ])
     mocks.fetchCategories.mockResolvedValue([
       { key: 'exam', name: '考试安排', description: '考试相关通知', noticeCount: 8 },
       { key: 'research', name: '科研通知', description: '科研相关通知', noticeCount: 4 },
@@ -89,6 +105,29 @@ describe('Subscription category preferences', () => {
     const store = useUserSettingsStore()
     expect(store.categoryMode).toBe('custom')
     expect(store.isCategorySubscribed('exam')).toBe(false)
+  })
+
+  it('links the all-notices feed and each source feed', async () => {
+    const wrapper = shallowMount(Subscription, {
+      global: { plugins: [createPinia()], stubs },
+    })
+    await flushPromises()
+
+    const allFeed = wrapper.findAll('button').find((button) => button.text() === '订阅全部通知')
+    expect(allFeed?.attributes('href')).toBe('https://api.example.test/api/atom.xml')
+    expect(wrapper.find('[aria-label="在 Atom 阅读器中订阅教务处"]').attributes('href')).toBe(
+      'https://api.example.test/api/atom.xml?source=teach',
+    )
+  })
+
+  it('does not render a source feed without a source identifier', async () => {
+    mocks.fetchSources.mockResolvedValue([{ name: '教务处', group: '校级部门', noticeCount: 10 }])
+    const wrapper = shallowMount(Subscription, {
+      global: { plugins: [createPinia()], stubs },
+    })
+    await flushPromises()
+
+    expect(wrapper.find('[aria-label="在 Atom 阅读器中订阅教务处"]').exists()).toBe(false)
   })
 
   it('falls back to built-in categories when the metadata request fails', async () => {

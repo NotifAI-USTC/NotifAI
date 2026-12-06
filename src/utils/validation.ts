@@ -559,6 +559,8 @@ export function parseSourceListResponse(value: unknown): SourceItem[] {
   const names = new Set<string>()
   return value.map((item, index) => {
     const record = expectRecord(item, `sources[${index}]`)
+    const id =
+      record.id == null ? undefined : expectString(record.id, `sources[${index}].id`, LIMITS.source)
     const name = expectString(record.name, `sources[${index}].name`, LIMITS.source)
     const group = expectString(record.group, `sources[${index}].group`, LIMITS.source)
     if (names.has(name)) {
@@ -569,7 +571,7 @@ export function parseSourceListResponse(value: unknown): SourceItem[] {
     if (typeof noticeCount !== 'number' || !Number.isInteger(noticeCount) || noticeCount < 0) {
       throw new DataValidationError(`sources[${index}].noticeCount 必须是非负整数`)
     }
-    return { name, group, noticeCount }
+    return { id, name, group, noticeCount }
   })
 }
 

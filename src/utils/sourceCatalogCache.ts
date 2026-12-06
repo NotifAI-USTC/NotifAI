@@ -2,7 +2,7 @@ import type { SourceItem } from '../types/notice'
 import { isValidIsoTimestamp, parseSourceListResponse } from './validation'
 
 /** 来源目录的持久化缓存只用于首屏兜底，不是服务端数据的权威来源。 */
-const CACHE_SCHEMA_VERSION = 1
+const CACHE_SCHEMA_VERSION = 2
 const DATABASE_NAME = 'notifai-source-cache'
 const DATABASE_VERSION = 1
 const STORE_NAME = 'source-catalog'

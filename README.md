@@ -99,14 +99,27 @@ pnpm run check
 
 在 GitHub 仓库的 Settings → Pages 中选择从 `gh-pages` 分支部署即可启用站点。
 
+### Atom 订阅
+
+在阅读器中添加 <https://api.notifai.top/api/atom.xml>，也可以输入 <https://notifai.top> 让支持自动发现的阅读器查找订阅。订阅无需登录，包含按发布日期排序的最新 50 条公开校园通知；每条通知链接到站内详情，有摘要和正文时会一并提供，正文为纯文本。
+
+只看某个来源时，使用 `?source=英文标识`，例如[教务处（`teach`）](https://api.notifai.top/api/atom.xml?source=teach)或[图书馆（`lib`）](https://api.notifai.top/api/atom.xml?source=lib)。其他标识见[后端来源配置](https://github.com/NotifAI-USTC/backend/blob/main/config/sources.yaml)。每个地址只返回该来源最新的 50 条通知。
+
+「个人中心 → 订阅与屏蔽」页面顶部提供全部通知的 Atom 入口；每个来源旁也有独立的 Atom 入口。它们使用来源英文标识生成地址，例如 `?source=teach`。
+
+订阅由后端的 `GET /api/atom.xml` 实时生成。前端构建只在首页写入订阅链接，不请求后端，也不生成静态 XML。订阅链接取自 `VITE_API_BASE_URL`（GitHub Pages 工作流读取仓库变量 `API_BASE_URL`），在其末尾追加 `/atom.xml`。
+
+- **GitHub Pages 与 API 分域**：将 `API_BASE_URL` 设为后端的绝对地址，例如 `https://api.notifai.top/api`。首页会直接指向后端的订阅地址；GitHub Pages 本身不会转发 `/api` 请求。
+- **同域反向代理**：将 `VITE_API_BASE_URL` 设为 `/api`，并配置站点的反向代理将 `/api/*`（包括 `/api/atom.xml`）转发给后端。例如，对 `https://notifai.top` 提供同域代理后，订阅地址就是 `https://notifai.top/api/atom.xml`。
+
 ### 网站备案号
 
 在前端目录的 `.env` 或 `.env.local` 填写完整备案号；GitHub Pages 部署则在 **Settings → Secrets and variables → Actions → Variables → Repository variables** 中配置：
 
-| 页脚展示 | 前端 `.env` 变量 | GitHub Actions 仓库变量 |
-| --- | --- | --- |
-| ICP 备案号 | `VITE_ICP_RECORD_NUMBER` | `ICP_RECORD_NUMBER` |
-| 公安联网备案号 | `VITE_POLICE_RECORD_NUMBER` | `POLICE_RECORD_NUMBER` |
+| 页脚展示       | 前端 `.env` 变量            | GitHub Actions 仓库变量 |
+| -------------- | --------------------------- | ----------------------- |
+| ICP 备案号     | `VITE_ICP_RECORD_NUMBER`    | `ICP_RECORD_NUMBER`     |
+| 公安联网备案号 | `VITE_POLICE_RECORD_NUMBER` | `POLICE_RECORD_NUMBER`  |
 
 两项独立显示，留空则隐藏对应链接，两项都为空时不显示备案页脚。修改后需重启开发服务器；已部署站点需重新构建部署，可手动运行 **Build & Deploy to GitHub Pages**。
 
