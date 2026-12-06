@@ -197,7 +197,6 @@ export const useUserSettingsStore = defineStore('userSettings', () => {
   const starredFolderMap = ref<Record<string, string>>(saved.starredFolderMap)
   const readIds = ref<string[]>(saved.readIds)
   const pinnedIds = ref<string[]>(saved.pinnedIds)
-  const importantIds = ref<string[]>(saved.importantIds)
   const customTags = ref<Record<string, string[]>>(saved.customTags)
   const darkMode = ref<DarkMode>(saved.darkMode)
   const folders = ref<Folder[]>(saved.folders)
@@ -249,7 +248,6 @@ export const useUserSettingsStore = defineStore('userSettings', () => {
   const isStarred = computed(() => (id: string) => starredIds.value.includes(id))
   const isRead = computed(() => (id: string) => readIds.value.includes(id))
   const isPinned = computed(() => (id: string) => pinnedIds.value.includes(id))
-  const isImportant = computed(() => (id: string) => importantIds.value.includes(id))
 
   /** 实际是否处于深色模式 */
   const isDark = computed(() => {
@@ -284,7 +282,6 @@ export const useUserSettingsStore = defineStore('userSettings', () => {
       starredFolderMap: starredFolderMap.value,
       readIds: readIds.value,
       pinnedIds: pinnedIds.value,
-      importantIds: importantIds.value,
       customTags: customTags.value,
       darkMode: darkMode.value,
       folders: folders.value,
@@ -457,16 +454,18 @@ export const useUserSettingsStore = defineStore('userSettings', () => {
     }
     if (!isSettingsJournalEmpty(localJournal) && !localJournalIsPersisted) {
       const journal = cloneSettingsJournal(localJournal)
+      const sequence = settingsJournalSequence(journal)
       records.push({
-        key: settingsJournalKey(syncClientId, settingsJournalSequence(journal)),
+        key: settingsJournalKey(syncClientId, sequence),
         raw: JSON.stringify(journal),
+        sequence,
         journal,
       })
     }
     records.sort((first, second) => {
       const clientOrder = compareSyncClientIds(first.journal.clientId, second.journal.clientId)
       if (clientOrder !== 0) return clientOrder
-      return settingsJournalSequence(first.journal) - settingsJournalSequence(second.journal)
+      return first.sequence - second.sequence
     })
     return scan
   }
@@ -498,6 +497,7 @@ export const useUserSettingsStore = defineStore('userSettings', () => {
         operation: materializeSettingsJournal(
           record.journal,
           syncSequence(remoteClock, record.journal.clientId),
+          record.sequence,
         ),
       }))
       .filter(
@@ -595,8 +595,8 @@ export const useUserSettingsStore = defineStore('userSettings', () => {
     if (journalCleanupBlocked) return true
 
     for (const record of inspection.scan.records) {
-      const { journal } = record
-      if (settingsJournalSequence(journal) > syncSequence(settings.syncClock, journal.clientId)) {
+      const { journal, sequence } = record
+      if (sequence > syncSequence(settings.syncClock, journal.clientId)) {
         continue
       }
       const dependenciesSatisfied = Object.entries(journal.dependencyClock).every(
@@ -609,8 +609,7 @@ export const useUserSettingsStore = defineStore('userSettings', () => {
     }
 
     for (const record of inspection.scan.records) {
-      const { journal } = record
-      if (settingsJournalSequence(journal) > syncSequence(settings.syncClock, journal.clientId)) {
+      if (record.sequence > syncSequence(settings.syncClock, record.journal.clientId)) {
         continue
       }
       try {
@@ -971,7 +970,6 @@ export const useUserSettingsStore = defineStore('userSettings', () => {
     starredIds.value = [...settings.starredIds]
     starredFolderMap.value = Object.assign(Object.create(null), settings.starredFolderMap)
     pinnedIds.value = [...settings.pinnedIds]
-    importantIds.value = [...settings.importantIds]
     const tags: Record<string, string[]> = Object.create(null)
     for (const [id, list] of Object.entries(settings.customTags)) tags[id] = [...list]
     customTags.value = tags
@@ -1206,7 +1204,7 @@ export const useUserSettingsStore = defineStore('userSettings', () => {
     userIdentity.value = 'freshman'
 
     // 重置入门引导应同时清除它管理的 canonical 偏好，不能只删除显示标记。
-    // 收藏、已读、置顶、重要通知和收藏夹属于独立的用户数据，必须保留。
+    // 收藏、已读、置顶和收藏夹属于独立的用户数据，必须保留。
     subscriptionMode.value = 'all'
     subscribedDepts.value = []
     categoryMode.value = 'all'
@@ -1374,21 +1372,6 @@ export const useUserSettingsStore = defineStore('userSettings', () => {
     persist()
   }
 
-  function toggleImportant(id: string): void {
-    if (!isValidNoticeId(id)) return
-    const idx = importantIds.value.indexOf(id)
-    if (idx >= 0) {
-      importantIds.value.splice(idx, 1)
-    } else {
-      if (importantIds.value.length >= MAX_STORED_ITEMS) {
-        persistenceError.value = `重要通知最多保存 ${MAX_STORED_ITEMS} 条`
-        return
-      }
-      importantIds.value.push(id)
-    }
-    persist()
-  }
-
   function addCustomTag(id: string, tag: string): void {
     const normalizedTag = tag.trim()
     if (!isValidNoticeId(id) || normalizedTag.length === 0 || normalizedTag.length > 50) {
@@ -1550,7 +1533,6 @@ export const useUserSettingsStore = defineStore('userSettings', () => {
       starredFolderMap: Object.assign({}, starredFolderMap.value),
       readIds: [...readIds.value],
       pinnedIds: [...pinnedIds.value],
-      importantIds: [...importantIds.value],
       customTags: Object.fromEntries(
         Object.entries(customTags.value).map(([id, tags]) => [id, [...tags]]),
       ),
@@ -1588,11 +1570,11 @@ export const useUserSettingsStore = defineStore('userSettings', () => {
       const settings = cloneStoredSettings(parsed.settings)
       let acknowledgedClock = mergeSyncClocks(settings.syncClock, currentSyncClock)
       acknowledgedClock = mergeSyncClocks(acknowledgedClock, stored.settings.syncClock)
-      for (const { journal } of scan.records) {
+      for (const { journal, sequence } of scan.records) {
         acknowledgedClock = mergeSyncClocks(acknowledgedClock, journal.dependencyClock)
         acknowledgedClock[journal.clientId] = Math.max(
           syncSequence(acknowledgedClock, journal.clientId),
-          settingsJournalSequence(journal),
+          sequence,
         )
       }
       if (!Object.hasOwn(acknowledgedClock, syncClientId)) {
@@ -1755,7 +1737,6 @@ export const useUserSettingsStore = defineStore('userSettings', () => {
     starredFolderMap,
     readIds,
     pinnedIds,
-    importantIds,
     customTags,
     darkMode,
     folders,
@@ -1772,7 +1753,6 @@ export const useUserSettingsStore = defineStore('userSettings', () => {
     isStarred,
     isRead,
     isPinned,
-    isImportant,
     isDark,
     allCustomTags,
     // 操作
@@ -1788,7 +1768,6 @@ export const useUserSettingsStore = defineStore('userSettings', () => {
     removeKeyword,
     toggleStar,
     togglePin,
-    toggleImportant,
     addCustomTag,
     removeCustomTag,
     moveToFolder,

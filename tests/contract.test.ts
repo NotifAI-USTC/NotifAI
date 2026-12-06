@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { it } from 'vitest'
-import { AccountApiError, parseRecommendations } from '../src/utils/accountApi'
+import { AccountApiError, parseRecommendationFeedbackQuery, parseRecommendations } from '../src/utils/accountApi'
 import {
   parseCalendarListResponse,
   parseNoticeBatchResponse,
@@ -94,6 +94,30 @@ it('rejects unsafe recommendation envelopes instead of dropping individual cards
   ]) {
     assert.throws(
       () => parseRecommendations(value),
+      (error: unknown) => error instanceof AccountApiError && error.code === 'INVALID_RESPONSE',
+    )
+  }
+})
+
+it('accepts batched recommendation feedback including the disabled response', () => {
+  const value = { enabled: true, items: { 'notice-1': 'interested', 'notice-2': 'not_interested' } }
+  assert.deepEqual(parseRecommendationFeedbackQuery(value), value)
+  assert.deepEqual(parseRecommendationFeedbackQuery({ enabled: false, items: {} }), { enabled: false, items: {} })
+})
+
+it('rejects invalid batched recommendation feedback', () => {
+  for (const value of [
+    { enabled: true, items: {}, extra: true },
+    { enabled: true, items: { 'notice-1': 'unknown' } },
+    { enabled: true, items: { 'notice-1': null } },
+    { enabled: true, items: [] },
+    { enabled: true, items: null },
+    { enabled: true, items: new Map() },
+    { enabled: 'true', items: {} },
+    { enabled: false, items: { 'notice-1': 'interested' } },
+  ]) {
+    assert.throws(
+      () => parseRecommendationFeedbackQuery(value),
       (error: unknown) => error instanceof AccountApiError && error.code === 'INVALID_RESPONSE',
     )
   }

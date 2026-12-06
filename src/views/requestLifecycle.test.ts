@@ -15,20 +15,15 @@ interface MockSettingsStore {
   blacklistKeywords: string[]
   customTags: Record<string, string[]>
   starredIds: string[]
-  importantIds: string[]
   pinnedIds: string[]
   darkMode: string
   readIds: string[]
   isRead: () => boolean
   isStarred: () => boolean
   isPinned: () => boolean
-  isImportant: () => boolean
   toggleStar: ReturnType<typeof vi.fn>
   markRead: ReturnType<typeof vi.fn>
   cacheNotices: ReturnType<typeof vi.fn>
-  cacheNotice: ReturnType<typeof vi.fn>
-  getCachedNotice: ReturnType<typeof vi.fn>
-  setNotificationEnabled: ReturnType<typeof vi.fn>
   setDarkMode: ReturnType<typeof vi.fn>
   markCachedNoticesRead: ReturnType<typeof vi.fn>
 }
@@ -36,7 +31,6 @@ interface MockSettingsStore {
 const mocks = vi.hoisted(() => ({
   fetchNotices: vi.fn(),
   fetchNoticeById: vi.fn(),
-  fetchNoticesByIds: vi.fn(),
   fetchCalendarNotices: vi.fn(),
   fetchDeadlineNotices: vi.fn(),
   fetchStats: vi.fn(),
@@ -45,8 +39,6 @@ const mocks = vi.hoisted(() => ({
   writeNoticeDetailCache: vi.fn(),
   push: vi.fn(),
   cacheNotices: vi.fn(),
-  cacheNotice: vi.fn(),
-  getCachedNotice: vi.fn(),
   storeState: undefined as MockSettingsStore | undefined,
 }))
 
@@ -54,7 +46,6 @@ vi.mock('../utils/request', () => ({
   ApiConfigurationError: class ApiConfigurationError extends Error {},
   fetchNotices: mocks.fetchNotices,
   fetchNoticeById: mocks.fetchNoticeById,
-  fetchNoticesByIds: mocks.fetchNoticesByIds,
   fetchCalendarNotices: mocks.fetchCalendarNotices,
   fetchDeadlineNotices: mocks.fetchDeadlineNotices,
   fetchStats: mocks.fetchStats,
@@ -83,20 +74,15 @@ vi.mock('../stores/userSettings', async () => {
     blacklistKeywords: [] as string[],
     customTags: Object.create(null) as Record<string, string[]>,
     starredIds: ['notice-1'],
-    importantIds: ['notice-1'],
     pinnedIds: [] as string[],
     darkMode: 'auto',
     readIds: [] as string[],
     isRead: () => false,
     isStarred: () => false,
     isPinned: () => false,
-    isImportant: () => false,
     toggleStar: vi.fn(),
     markRead: vi.fn(),
     cacheNotices: mocks.cacheNotices,
-    cacheNotice: mocks.cacheNotice,
-    getCachedNotice: mocks.getCachedNotice,
-    setNotificationEnabled: vi.fn(),
     setDarkMode: vi.fn(),
     markCachedNoticesRead: vi.fn(),
   })
@@ -108,15 +94,8 @@ vi.mock('../stores/userSettings', async () => {
   return { useUserSettingsStore: () => storeState }
 })
 
-vi.mock('../utils/notification', () => ({
-  getNotificationPermission: () => null,
-  requestNotificationPermission: vi.fn().mockResolvedValue(null),
-  sendNotification: vi.fn(() => null),
-}))
-
 import Calendar from './Calendar.vue'
 import Home from './Home.vue'
-import User from './User.vue'
 
 function pendingPromise<T>(): Promise<T> {
   return new Promise(() => undefined)
@@ -208,29 +187,14 @@ describe('view request lifecycle', () => {
   })
 
   it.each([
-    ['Home', Home, 'notices'],
-    ['Calendar', Calendar, 'calendar'],
-    ['User', User, 'batch'],
-  ] as const)('aborts the pending %s request on unmount', async (_name, component, requestKind) => {
+    ['Home', Home, mocks.fetchNotices],
+    ['Calendar', Calendar, mocks.fetchCalendarNotices],
+  ] as const)('aborts the pending %s request on unmount', async (_name, component, request) => {
     let signal: AbortSignal | undefined
-    if (requestKind === 'notices') {
-      mocks.fetchNotices.mockImplementation((_params: unknown, requestSignal?: AbortSignal) => {
-        signal = requestSignal
-        return pendingPromise()
-      })
-    } else if (requestKind === 'calendar') {
-      mocks.fetchCalendarNotices.mockImplementation(
-        (_params: unknown, requestSignal?: AbortSignal) => {
-          signal = requestSignal
-          return pendingPromise()
-        },
-      )
-    } else {
-      mocks.fetchNoticesByIds.mockImplementation((_ids: unknown, requestSignal?: AbortSignal) => {
-        signal = requestSignal
-        return pendingPromise()
-      })
-    }
+    request.mockImplementation((_params: unknown, requestSignal?: AbortSignal) => {
+      signal = requestSignal
+      return pendingPromise()
+    })
 
     const wrapper = shallowMount(component, { global: { stubs } })
     wrappers.push(wrapper)
@@ -889,36 +853,6 @@ describe('view request lifecycle', () => {
 
     expect(wrapper.text()).not.toContain('旧数据')
     expect(wrapper.text()).toContain('下月通知')
-  })
-
-  it('refreshes an important DDL even when a cached deadline is available', async () => {
-    const cachedNotice = makeNotice({ title: '缓存中的通知', deadline: '2026-08-10' })
-    const refreshedNotice = makeNotice({ title: '刷新后的通知', deadline: '2026-08-20' })
-    mocks.getCachedNotice.mockReturnValue(cachedNotice)
-    mocks.fetchNoticesByIds.mockResolvedValue({ items: [refreshedNotice], missing: [] })
-
-    const wrapper = shallowMount(User, { global: { stubs } })
-    wrappers.push(wrapper)
-    await flushPromises()
-
-    expect(mocks.fetchNoticesByIds).toHaveBeenCalledWith(['notice-1'], expect.any(AbortSignal), {
-      light: true,
-    })
-    expect(mocks.cacheNotice).toHaveBeenCalledWith(refreshedNotice)
-    expect(wrapper.html()).toContain('刷新后的通知')
-  })
-
-  it('falls back to a cached important DDL and warns when refresh fails', async () => {
-    const cachedNotice = makeNotice({ title: '缓存中的通知', deadline: '2026-08-10' })
-    mocks.getCachedNotice.mockReturnValue(cachedNotice)
-    mocks.fetchNoticesByIds.mockRejectedValue(new Error('network unavailable'))
-
-    const wrapper = shallowMount(User, { global: { stubs } })
-    wrappers.push(wrapper)
-    await flushPromises()
-
-    expect(wrapper.html()).toContain('缓存中的通知')
-    expect(wrapper.text()).toContain('使用缓存数据')
   })
 
   it('does not reload Home when unrelated store arrays are re-created with identical content', async () => {

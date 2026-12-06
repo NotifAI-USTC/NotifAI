@@ -169,6 +169,8 @@ const retainedPages = computed(() =>
 )
 
 const activeTab = ref('Home')
+const isDetailRoute = computed(() => router.currentRoute.value.name === 'Detail')
+const detailActionTarget = ref<HTMLElement | null>(null)
 const tabs = [
   { name: 'Home', path: '/', icon: '$home', label: '首页' },
   { name: 'Calendar', path: '/calendar', icon: '$calendar', label: '日历' },
@@ -219,11 +221,13 @@ watch(
       v-if="!isMobile"
       permanent
       rail
-      expand-on-hover
+      :expand-on-hover="!isDetailRoute"
       rail-width="48"
       class="app-nav"
     >
-      <v-list nav density="compact">
+      <!-- 详情页：侧栏改为当前通知的操作按钮 -->
+      <div v-if="isDetailRoute" ref="detailActionTarget" class="detail-rail" />
+      <v-list v-else nav density="compact">
         <v-list-item
           v-for="tab in tabs"
           :key="tab.name"
@@ -268,7 +272,7 @@ watch(
       </v-container>
       <router-view v-if="showRoute" v-slot="{ Component }">
         <keep-alive :include="retainedPages">
-          <component :is="Component" />
+          <component :is="Component" v-bind="isDetailRoute ? { actionTarget: detailActionTarget } : {}" />
         </keep-alive>
       </router-view>
     </v-main>
@@ -285,12 +289,19 @@ watch(
       @clear-sso-error="ssoError = ''"
     />
 
-    <!-- 移动端：底部导航栏 -->
-    <v-bottom-navigation v-if="isMobile" v-model="activeTab" grow>
-      <v-btn v-for="tab in tabs" :key="tab.name" :to="tab.path" :value="tab.name">
-        <v-icon>{{ tab.icon }}</v-icon>
-        <span>{{ tab.label }}</span>
-      </v-btn>
+    <!-- 移动端：底部导航栏；详情页改为当前通知的操作按钮 -->
+    <v-bottom-navigation
+      v-if="isMobile"
+      v-model="activeTab"
+      :grow="!isDetailRoute"
+    >
+      <div v-if="isDetailRoute" ref="detailActionTarget" class="detail-bottom-bar" />
+      <template v-else>
+        <v-btn v-for="tab in tabs" :key="tab.name" :to="tab.path" :value="tab.name">
+          <v-icon>{{ tab.icon }}</v-icon>
+          <span>{{ tab.label }}</span>
+        </v-btn>
+      </template>
     </v-bottom-navigation>
     <v-footer
       v-if="icpRecordNumber || policeRecordNumber"
@@ -340,6 +351,19 @@ watch(
     )
     .v-list-item {
     padding-inline: 6px;
+  }
+
+  .detail-rail {
+    height: 100%;
+    padding-block: 8px;
+    overflow-y: auto;
+  }
+
+  .detail-bottom-bar {
+    --detail-action-direction: row;
+    display: flex;
+    width: 100%;
+    padding-inline: 8px;
   }
 }
 </style>

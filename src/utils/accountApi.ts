@@ -1,6 +1,6 @@
 import axios, { type AxiosInstance, type AxiosRequestConfig, type AxiosResponse } from 'axios'
 import { isRecord } from '../stores/settingsPersistence'
-import type { NoticeItem } from '../types/notice'
+import type { NoticeCategoryKey, NoticeItem } from '../types/notice'
 import { isValidApiBaseUrl } from './apiBaseUrl'
 import { parseCloudSettings, type CloudSettings } from './cloudSettings'
 import { parseNoticeItem } from './validation'
@@ -29,9 +29,21 @@ export interface Recommendations {
 
 export type RecommendationInterest = 'interested' | 'not_interested' | null
 
+export interface RecommendationDismissalReasons {
+  source?: boolean
+  categories?: NoticeCategoryKey[]
+  keyword?: string
+  other?: boolean
+}
+
 interface RecommendationFeedback {
   enabled: boolean
   interest: RecommendationInterest
+}
+
+export interface RecommendationFeedbackQuery {
+  enabled: boolean
+  items: Record<string, NonNullable<RecommendationInterest>>
 }
 
 const ERRORS = {
@@ -317,25 +329,43 @@ function parseRecommendationFeedback(value: unknown): RecommendationFeedback {
   return { enabled: value.enabled, interest: value.interest }
 }
 
-export async function getRecommendationFeedback(
-  userId: string, noticeId: string, signal: AbortSignal,
-): Promise<RecommendationFeedback | null> {
-  const response = await send({
-    url: `/me/recommendation-feedback/${encodeURIComponent(noticeId)}`,
+export function parseRecommendationFeedbackQuery(value: unknown): RecommendationFeedbackQuery {
+  if (
+    !isRecord(value) || Reflect.ownKeys(value).length !== 2 ||
+    !Object.hasOwn(value, 'enabled') || typeof value.enabled !== 'boolean' ||
+    !Object.hasOwn(value, 'items') || !isRecord(value.items)
+  ) throw new AccountApiError('INVALID_RESPONSE')
+  const prototype: unknown = Object.getPrototypeOf(value.items)
+  const interests = Object.values(value.items)
+  if (
+    (prototype !== Object.prototype && prototype !== null) ||
+    (!value.enabled && interests.length !== 0) ||
+    interests.some((interest) => interest !== 'interested' && interest !== 'not_interested')
+  ) throw new AccountApiError('INVALID_RESPONSE')
+  return { enabled: value.enabled, items: value.items as RecommendationFeedbackQuery['items'] }
+}
+
+export async function queryRecommendationFeedback(
+  userId: string, ids: string[], signal?: AbortSignal,
+): Promise<RecommendationFeedbackQuery> {
+  const { data } = await send({
+    method: 'POST',
+    url: '/me/recommendation-feedback/query',
     headers: { 'X-NotifAI-Account': userId },
+    data: { ids },
     signal,
-  }, 200, true)
-  return response.status === 404 ? null : parseRecommendationFeedback(response.data)
+  }, 200)
+  return parseRecommendationFeedbackQuery(data)
 }
 
 export async function putRecommendationFeedback(
-  userId: string, noticeId: string, interest: RecommendationInterest,
+  userId: string, noticeId: string, interest: RecommendationInterest, reasons?: RecommendationDismissalReasons,
 ): Promise<void> {
   const { data } = await send({
     method: 'PUT',
     url: `/me/recommendation-feedback/${encodeURIComponent(noticeId)}`,
     headers: { 'X-NotifAI-Account': userId },
-    data: { interest },
+    data: { interest, reasons },
   }, 200)
   const result = parseRecommendationFeedback(data)
   if (!result.enabled || result.interest !== interest) throw new AccountApiError('INVALID_RESPONSE')

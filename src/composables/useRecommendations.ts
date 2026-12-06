@@ -8,6 +8,7 @@ import {
 } from '../utils/accountApi'
 
 export function useRecommendations(userId: Readonly<Ref<string | null>>, revision: () => string) {
+  const consent = ref<boolean | null>(null)
   const eligible = ref(false)
   const loading = ref(false)
   const failed = ref(false)
@@ -36,20 +37,23 @@ export function useRecommendations(userId: Readonly<Ref<string | null>>, revisio
     const request = new AbortController()
     controller = request
     failed.value = false
-    result.value = null
-    if (recheckOnly) eligible.value = false
+    // Keep the confirmed result on screen while rechecking: the home list must
+    // not lose and regain its leading notices on every foreground check.
+    if (!recheckOnly) result.value = null
     loading.value = true
     try {
       const preferences = await getRecommendationSettings(id, request.signal)
       if (sequence !== current) return
+      consent.value = Boolean(preferences?.available && preferences.enabled)
       if (!preferences?.available || !preferences.enabled) {
         eligible.value = false
+        result.value = null
       } else {
         eligible.value = true
         const recommendations = reuse ?? await getRecommendations(id, request.signal)
         if (sequence !== current) return
         eligible.value = recommendations.source !== null
-        if (eligible.value) result.value = recommendations
+        result.value = eligible.value ? recommendations : null
       }
       completedRevision = version
     } catch (error) {
@@ -84,6 +88,7 @@ export function useRecommendations(userId: Readonly<Ref<string | null>>, revisio
   watch([userId, revision], ([id], [previousId]) => {
     if (id !== previousId) {
       cancel()
+      consent.value = null
       eligible.value = false
       failed.value = false
       result.value = null
@@ -103,5 +108,5 @@ export function useRecommendations(userId: Readonly<Ref<string | null>>, revisio
     deactivate()
   })
 
-  return { eligible, result, loading, failed, refresh }
+  return { consent, eligible, result, loading, failed, refresh }
 }

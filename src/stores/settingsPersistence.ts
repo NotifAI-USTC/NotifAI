@@ -112,7 +112,6 @@ export interface StoredSettings {
   starredFolderMap: Record<string, string>
   readIds: string[]
   pinnedIds: string[]
-  importantIds: string[]
   customTags: Record<string, string[]>
   darkMode: DarkMode
   folders: Folder[]
@@ -174,7 +173,6 @@ export interface SettingsJournal {
   starredIds: SequencedPresenceIntent[]
   readIds: SequencedPresenceIntent[]
   pinnedIds: SequencedPresenceIntent[]
-  importantIds: SequencedPresenceIntent[]
   folders: SequencedFolderIntent[]
   starredFolderMap: SequencedFolderMapIntent[]
   customTags: SequencedTagIntent[]
@@ -185,6 +183,7 @@ export interface SettingsJournal {
 export interface SettingsJournalRecord {
   key: string
   raw: string
+  sequence: number
   journal: SettingsJournal
 }
 
@@ -212,7 +211,6 @@ const STORED_SETTINGS_FIELDS: readonly StoredSettingsField[] = [
   'starredFolderMap',
   'readIds',
   'pinnedIds',
-  'importantIds',
   'customTags',
   'darkMode',
   'folders',
@@ -237,7 +235,6 @@ export function createDefaultSettings(): StoredSettings {
     starredFolderMap: Object.create(null) as Record<string, string>,
     readIds: [],
     pinnedIds: [],
-    importantIds: [],
     customTags: Object.create(null) as Record<string, string[]>,
     darkMode: 'auto',
     folders: cloneDefaultFolders(),
@@ -266,7 +263,6 @@ export function cloneStoredSettings(settings: StoredSettings): StoredSettings {
     starredFolderMap,
     readIds: [...settings.readIds],
     pinnedIds: [...settings.pinnedIds],
-    importantIds: [...settings.importantIds],
     customTags,
     darkMode: settings.darkMode,
     folders: settings.folders.map((folder) => ({ ...folder })),
@@ -297,7 +293,6 @@ export function createSettingsJournal(clientId: string): SettingsJournal {
     starredIds: [],
     readIds: [],
     pinnedIds: [],
-    importantIds: [],
     folders: [],
     starredFolderMap: [],
     customTags: [],
@@ -321,7 +316,6 @@ export function cloneSettingsJournal(journal: SettingsJournal): SettingsJournal 
     starredIds: journal.starredIds.map((intent) => ({ ...intent })),
     readIds: journal.readIds.map((intent) => ({ ...intent })),
     pinnedIds: journal.pinnedIds.map((intent) => ({ ...intent })),
-    importantIds: journal.importantIds.map((intent) => ({ ...intent })),
     folders: journal.folders.map((intent) => ({
       ...intent,
       previous: intent.previous ? { ...intent.previous } : null,
@@ -342,7 +336,6 @@ export function settingsJournalDecisionCount(journal: SettingsJournal): number {
     journal.starredIds.length +
     journal.readIds.length +
     journal.pinnedIds.length +
-    journal.importantIds.length +
     journal.folders.length +
     journal.starredFolderMap.length +
     journal.customTags.length +
@@ -362,7 +355,6 @@ export function settingsJournalSequence(journal: SettingsJournal): number {
   journal.starredIds.forEach(updateSequence)
   journal.readIds.forEach(updateSequence)
   journal.pinnedIds.forEach(updateSequence)
-  journal.importantIds.forEach(updateSequence)
   journal.folders.forEach(updateSequence)
   journal.starredFolderMap.forEach(updateSequence)
   journal.customTags.forEach(updateSequence)
@@ -518,14 +510,6 @@ export function appendOperationToJournal(
       sequence,
     )
   }
-  if (dirtyFields.has('importantIds')) {
-    next.importantIds = updatePresenceIntents(
-      next.importantIds,
-      baseline.importantIds,
-      settings.importantIds,
-      sequence,
-    )
-  }
   if (dirtyFields.has('folders')) {
     next.folders = updateFolderIntents(next.folders, baseline.folders, settings.folders, sequence)
   }
@@ -591,7 +575,6 @@ export function rebaseSettingsJournal(
   rebased.starredIds = rebasePresence(journal.starredIds, settings.starredIds)
   rebased.readIds = rebasePresence(journal.readIds, settings.readIds)
   rebased.pinnedIds = rebasePresence(journal.pinnedIds, settings.pinnedIds)
-  rebased.importantIds = rebasePresence(journal.importantIds, settings.importantIds)
 
   const foldersById = new Map(settings.folders.map((folder) => [folder.id, folder]))
   for (const intent of journal.folders) {
@@ -651,7 +634,6 @@ export function pruneSettingsJournal(
   next.starredIds = next.starredIds.filter((intent) => intent.sequence > acknowledgedSequence)
   next.readIds = next.readIds.filter((intent) => intent.sequence > acknowledgedSequence)
   next.pinnedIds = next.pinnedIds.filter((intent) => intent.sequence > acknowledgedSequence)
-  next.importantIds = next.importantIds.filter((intent) => intent.sequence > acknowledgedSequence)
   next.folders = next.folders.filter((intent) => intent.sequence > acknowledgedSequence)
   next.starredFolderMap = next.starredFolderMap.filter(
     (intent) => intent.sequence > acknowledgedSequence,
@@ -667,24 +649,22 @@ export function pruneSettingsJournal(
 export function materializeSettingsJournal(
   journal: SettingsJournal,
   acknowledgedSequence: number,
+  sequence = settingsJournalSequence(journal),
 ): PendingSettingsOperation | null {
+  if (sequence <= acknowledgedSequence) return null
+
   const baseline = createDefaultSettings()
   const settings = createDefaultSettings()
   const dirtyFields = new Set<StoredSettingsField>()
-  let sequence = 0
   const isPending = (intent: { sequence: number }) => intent.sequence > acknowledgedSequence
-  const updateSequence = (intent: { sequence: number }) => {
-    if (intent.sequence > sequence) sequence = intent.sequence
-  }
   const assignPresence = (
-    field: 'blacklistKeywords' | 'starredIds' | 'readIds' | 'pinnedIds' | 'importantIds',
+    field: 'blacklistKeywords' | 'starredIds' | 'readIds' | 'pinnedIds',
     intents: SequencedPresenceIntent[],
   ) => {
     const pending = intents.filter(isPending)
     if (pending.length === 0) return
     baseline[field] = pending.filter((intent) => !intent.present).map((intent) => intent.item)
     settings[field] = pending.filter((intent) => intent.present).map((intent) => intent.item)
-    pending.forEach(updateSequence)
     dirtyFields.add(field)
   }
 
@@ -698,7 +678,6 @@ export function materializeSettingsJournal(
     settings.subscribedDepts = subscriptions
       .filter((intent) => intent.present)
       .map((intent) => intent.item)
-    subscriptions.forEach(updateSequence)
     dirtyFields.add('subscriptionMode')
     dirtyFields.add('subscribedDepts')
   }
@@ -715,7 +694,6 @@ export function materializeSettingsJournal(
       .filter((intent) => intent.present)
       .map((intent) => normalizeCategoryKey(intent.item))
       .filter((category): category is NoticeCategoryKey => category !== null)
-    categorySubscriptions.forEach(updateSequence)
     dirtyFields.add('categoryMode')
     dirtyFields.add('subscribedCategories')
   }
@@ -724,7 +702,6 @@ export function materializeSettingsJournal(
   assignPresence('starredIds', journal.starredIds)
   assignPresence('readIds', journal.readIds)
   assignPresence('pinnedIds', journal.pinnedIds)
-  assignPresence('importantIds', journal.importantIds)
 
   const folders = journal.folders.filter(isPending)
   if (folders.length > 0) {
@@ -734,7 +711,6 @@ export function materializeSettingsJournal(
     settings.folders = folders
       .filter((intent) => intent.folder !== null)
       .map((intent) => ({ ...(intent.folder as Folder) }))
-    folders.forEach(updateSequence)
     dirtyFields.add('folders')
   }
 
@@ -747,7 +723,6 @@ export function materializeSettingsJournal(
         baseline.starredFolderMap[intent.id] = intent.previousFolderId
       }
       if (intent.folderId !== null) settings.starredFolderMap[intent.id] = intent.folderId
-      updateSequence(intent)
     }
     dirtyFields.add('starredFolderMap')
   }
@@ -760,23 +735,19 @@ export function materializeSettingsJournal(
       const target = intent.present ? settings.customTags : baseline.customTags
       if (!Object.hasOwn(target, intent.id)) target[intent.id] = []
       target[intent.id].push(intent.tag)
-      updateSequence(intent)
     }
     dirtyFields.add('customTags')
   }
 
   if (journal.darkMode && isPending(journal.darkMode)) {
     settings.darkMode = journal.darkMode.value
-    updateSequence(journal.darkMode)
     dirtyFields.add('darkMode')
   }
   if (journal.notificationEnabled && isPending(journal.notificationEnabled)) {
     settings.notificationEnabled = journal.notificationEnabled.value
-    updateSequence(journal.notificationEnabled)
     dirtyFields.add('notificationEnabled')
   }
 
-  if (dirtyFields.size === 0) return null
   if (
     dirtyFields.has('starredIds') ||
     dirtyFields.has('starredFolderMap') ||
@@ -1144,9 +1115,6 @@ export function mergeStoredSettings(
     pinnedIds: dirty.has('pinnedIds')
       ? mergeStringSet(baseline.pinnedIds, local.pinnedIds, remote.pinnedIds)
       : remote.pinnedIds,
-    importantIds: dirty.has('importantIds')
-      ? mergeStringSet(baseline.importantIds, local.importantIds, remote.importantIds)
-      : remote.importantIds,
     customTags: dirty.has('customTags')
       ? mergeCustomTags(baseline.customTags, local.customTags, remote.customTags)
       : remote.customTags,
@@ -1317,7 +1285,6 @@ export function normalizeStoredSettings(parsed: Record<string, unknown>): Stored
     starredFolderMap,
     readIds: normalizeNoticeIds(parsed.readIds, true),
     pinnedIds: normalizeNoticeIds(parsed.pinnedIds),
-    importantIds: normalizeNoticeIds(parsed.importantIds),
     customTags: normalizeCustomTags(parsed.customTags),
     darkMode:
       parsed.darkMode === 'light' || parsed.darkMode === 'dark' || parsed.darkMode === 'auto'
@@ -1465,7 +1432,6 @@ export function parseSettingsJournal(
   journal.starredIds = normalizeJournalPresenceIntents(parsed.starredIds, normalizeNoticeId)
   journal.readIds = normalizeJournalPresenceIntents(parsed.readIds, normalizeNoticeId)
   journal.pinnedIds = normalizeJournalPresenceIntents(parsed.pinnedIds, normalizeNoticeId)
-  journal.importantIds = normalizeJournalPresenceIntents(parsed.importantIds, normalizeNoticeId)
 
   if (Array.isArray(parsed.folders)) {
     const byId = new Map<string, SequencedFolderIntent>()
@@ -1574,7 +1540,22 @@ export function parseSettingsJournal(
   if (settingsJournalDecisionCount(journal) > MAX_JOURNAL_DECISIONS) {
     throw new RangeError('设置同步日志包含过多变更')
   }
-  if (settingsJournalSequence(journal) !== expectedSequence) {
+  let sequence = settingsJournalSequence(journal)
+  // A legacy journal can end with a removed mark. Validate its key without
+  // restoring the decision; other tabs' journals may still depend on that sequence.
+  if (sequence < expectedSequence && Array.isArray(parsed.importantIds)) {
+    for (const intent of parsed.importantIds) {
+      if (
+        isRecord(intent) &&
+        isValidJournalSequence(intent.sequence) &&
+        typeof intent.present === 'boolean' &&
+        normalizeNoticeId(intent.item) !== null
+      ) {
+        sequence = Math.max(sequence, intent.sequence)
+      }
+    }
+  }
+  if (sequence !== expectedSequence) {
     throw new TypeError('设置同步日志序号与存储 key 不一致')
   }
   return journal
@@ -1607,10 +1588,8 @@ export function readStoredSettingsJournals(): SettingsJournalScan {
     if (!raw) continue
     try {
       const journal = parseSettingsJournal(raw, identity.clientId, identity.sequence)
-      if (!isSettingsJournalEmpty(journal)) {
-        if (journals.length >= MAX_JOURNAL_RECORDS) invalid = true
-        else journals.push({ key, raw, journal })
-      }
+      if (journals.length >= MAX_JOURNAL_RECORDS) invalid = true
+      else journals.push({ key, raw, journal, sequence: identity.sequence })
     } catch (error) {
       if (error instanceof FutureSettingsJournalError) future = true
       else invalid = true

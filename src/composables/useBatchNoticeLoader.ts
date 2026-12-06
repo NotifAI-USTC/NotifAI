@@ -36,8 +36,7 @@ function throwIfAborted(signal?: AbortSignal): void {
 /**
  * 统一加载本地 ID 对应的通知详情。
  *
- * 收藏页、重要 DDL 和前台提醒都需要“按 ID 找详情 + 分批请求 + 缓存
- * fallback”。集中在这里可以保证三处都具备相同的去重、取消和离线兜底行为。
+ * 收藏页按 ID 分批加载最新通知，失败时从缓存恢复，并统一处理去重和取消。
  */
 export async function loadBatchNotices(
   ids: readonly string[],
@@ -116,7 +115,7 @@ export async function loadBatchNotices(
         throw error
       }
 
-      // 整批网络失败时保留旧详情，避免收藏/DDL 页面因瞬时断网变成空白。
+      // 整批网络失败时保留旧详情，避免收藏页因瞬时断网变成空白。
       for (const id of chunk) {
         throwIfAborted(options.signal)
         useCachedFallback(id)

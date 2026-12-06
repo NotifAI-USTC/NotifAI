@@ -69,7 +69,6 @@ function createStoredJournal(
     starredIds: [],
     readIds: [],
     pinnedIds: [],
-    importantIds: [],
     folders: [],
     starredFolderMap: [],
     customTags: [],
@@ -339,6 +338,37 @@ describe('user settings store', () => {
     expect(persisted.subscribedCategories).toEqual([])
   })
 
+  it('recovers legacy settings and journal changes without retaining important marks', () => {
+    window.localStorage.setItem(
+      USER_SETTINGS_STORAGE_KEY,
+      JSON.stringify({ schemaVersion: 3, starredIds: ['saved-star'], importantIds: ['old-mark'] }),
+    )
+    window.localStorage.setItem(
+      `${USER_SETTINGS_JOURNAL_PREFIX}legacy-marks:1`,
+      JSON.stringify({
+        ...createStoredJournal('legacy-marks', 1),
+        importantIds: [{ item: 'old-mark', present: false, sequence: 1 }],
+      }),
+    )
+    window.localStorage.setItem(
+      `${USER_SETTINGS_JOURNAL_PREFIX}legacy-mixed:2`,
+      JSON.stringify({
+        ...createStoredJournal('legacy-mixed', 2, { dependencyClock: { 'legacy-marks': 1 } }),
+        pinnedIds: [{ item: 'pending-pin', present: true, sequence: 1 }],
+        importantIds: [{ item: 'pending-mark', present: true, sequence: 2 }],
+      }),
+    )
+
+    store = useUserSettingsStore()
+
+    expect(store.starredIds).toEqual(['saved-star'])
+    expect(store.pinnedIds).toEqual(['pending-pin'])
+    expect(store.persistenceError).toBe('')
+    const persisted = JSON.parse(window.localStorage.getItem(USER_SETTINGS_STORAGE_KEY) ?? '{}')
+    expect(persisted).toMatchObject({ schemaVersion: 3, pinnedIds: ['pending-pin'] })
+    expect(persisted).not.toHaveProperty('importantIds')
+  })
+
   it('keeps settings from a future schema read-only without rewriting them', () => {
     const futureSettings = JSON.stringify({
       schemaVersion: USER_SETTINGS_SCHEMA_VERSION + 1,
@@ -392,7 +422,6 @@ describe('user settings store', () => {
       starredFolderMap: { 'notice-2': 'default' },
       readIds: ['notice-2'],
       pinnedIds: [],
-      importantIds: [],
       customTags: {},
       darkMode: 'dark',
       folders: [{ id: 'default', name: '默认收藏', icon: '$star', createdAt: 0 }],
@@ -436,7 +465,6 @@ describe('user settings store', () => {
       starredFolderMap: { 'remote-notice': 'default' },
       readIds: ['remote-notice'],
       pinnedIds: [],
-      importantIds: [],
       customTags: {},
       darkMode: 'auto',
       folders: [{ id: 'default', name: '默认收藏', icon: '$star', createdAt: 0 }],
@@ -1229,7 +1257,7 @@ describe('user settings store', () => {
     )
     expect(store.starredIds).toContain('remote-star')
 
-    store.toggleImportant('local-important')
+    store.markRead('local-read')
     expect(store.persistImmediate()).toBe(true)
 
     const remoteDeletion = JSON.stringify({
@@ -1249,7 +1277,7 @@ describe('user settings store', () => {
 
     expect(store.starredIds).not.toContain('remote-star')
     expect(store.pinnedIds).toContain('local-pin')
-    expect(store.importantIds).toContain('local-important')
+    expect(store.readIds).toContain('local-read')
     const persisted = JSON.parse(window.localStorage.getItem(USER_SETTINGS_STORAGE_KEY) ?? '{}')
     expect(persisted.starredIds).not.toContain('remote-star')
   })
@@ -1357,7 +1385,7 @@ describe('user settings store', () => {
         'remote-client': 1,
       },
       syncWriter: 'remote-client',
-      importantIds: ['remote-important'],
+      blacklistKeywords: ['remote-keyword'],
     }
     window.dispatchEvent(
       new StorageEvent('storage', {
@@ -1369,7 +1397,7 @@ describe('user settings store', () => {
     expect(store.starredIds).toContain('local-star')
     expect(store.pinnedIds).toContain('local-pin')
     expect(store.readIds).toContain('local-read')
-    expect(store.importantIds).toContain('remote-important')
+    expect(store.blacklistKeywords).toContain('remote-keyword')
   })
 
   it('reacts to operating-system theme changes in auto mode', () => {

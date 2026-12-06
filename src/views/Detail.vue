@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { useAccountStore } from '../stores/account'
 import { useUserSettingsStore } from '../stores/userSettings'
+import { useAccountStore } from '../stores/account'
+import { useRecommendationFeedbackStore } from '../stores/recommendationFeedback'
 import { ApiConfigurationError, fetchNoticeById } from '../utils/request'
 import { getNoticeCategoryName, getNoticeContentTypeName } from '../types/notice'
 import type { NoticeItem } from '../types/notice'
 import ShareDialog from '../components/ShareDialog.vue'
+import RecommendationDismissalDialog from '../components/RecommendationDismissalDialog.vue'
+import FolderDialog from '../components/FolderDialog.vue'
 import ImagePreview from '../components/ImagePreview.vue'
 import SkeletonLoader from '../components/SkeletonLoader.vue'
 import { useSnackbar } from '../composables/useSnackbar'
@@ -17,17 +20,14 @@ import { getAttachmentIcon } from '../utils/attachmentIcon'
 import { formatLocalTimestamp } from '../utils/date'
 import { readNoticeDetailCache, writeNoticeDetailCache } from '../utils/noticeFeedCache'
 import AppBanner from '../components/AppBanner.vue'
-import NoticeInterest from '../components/NoticeInterest.vue'
+
+defineProps<{ actionTarget?: HTMLElement | null }>()
 
 const route = useRoute()
 const router = useRouter()
 const store = useUserSettingsStore()
 const account = useAccountStore()
-const feedbackUserId = computed(() =>
-  store.scopeReady && account.cloudReady && !account.transitioning && !account.loggingOut
-    ? account.user?.id ?? null
-    : null,
-)
+const feedback = useRecommendationFeedbackStore()
 const snackbar = useSnackbar()
 
 const notice = ref<NoticeItem | null>(null)
@@ -35,12 +35,40 @@ const loading = ref(true)
 const refreshing = ref(false)
 const loadError = ref('')
 const detailCacheStale = ref(false)
+const dismissalDialog = ref<InstanceType<typeof RecommendationDismissalDialog> | null>(null)
 const showShare = ref(false)
+const showFolder = ref(false)
 const showImagePreview = ref(false)
 const previewImages = ref<string[]>([])
 const previewIndex = ref(0)
 let loadSequence = 0
 let loadController: AbortController | null = null
+
+const noticeId = computed(() => notice.value?.id ?? null)
+const feedbackUserId = computed(() =>
+  store.scopeReady && account.cloudReady && !account.transitioning && !account.loggingOut
+    ? account.user?.id ?? null
+    : null,
+)
+const interest = computed(() => (noticeId.value ? feedback.interests[noticeId.value] ?? null : null))
+const isPinned = computed(() => (noticeId.value ? store.isPinned(noticeId.value) : false))
+const isStarred = computed(() => (noticeId.value ? store.isStarred(noticeId.value) : false))
+
+watch([noticeId, feedbackUserId], ([id, userId], _, onCleanup) => {
+  if (!id || !userId) return
+  const controller = new AbortController()
+  onCleanup(() => controller.abort())
+  void feedback.load(userId, [id], controller.signal)
+}, { immediate: true })
+
+function toggleInterest(): void {
+  const id = noticeId.value
+  if (id && feedbackUserId.value) void feedback.toggle(feedbackUserId.value, id, 'interested')
+}
+
+function togglePin(): void {
+  if (noticeId.value) store.togglePin(noticeId.value)
+}
 
 function getLoadErrorMessage(error: unknown): string {
   if (error instanceof ApiConfigurationError) return error.message
@@ -116,7 +144,11 @@ async function loadNotice(): Promise<void> {
 
 watch(
   () => route.params.id,
-  () => void loadNotice(),
+  () => {
+    showShare.value = false
+    showFolder.value = false
+    void loadNotice()
+  },
   { immediate: true },
 )
 
@@ -148,7 +180,8 @@ async function copyAttachmentUrl(url: string): Promise<void> {
 }
 
 function goBack(): void {
-  router.back()
+  if (router.options.history.state.back) router.back()
+  else void router.replace({ name: 'Home' })
 }
 
 function openImagePreview(src: string): void {
@@ -189,10 +222,6 @@ function handleContentKeydown(event: KeyboardEvent): void {
         <v-icon>$arrowLeft</v-icon>
       </v-btn>
       <v-app-bar-title>通知详情</v-app-bar-title>
-      <v-spacer />
-      <v-btn v-if="notice" icon aria-label="分享通知" @click="showShare = true">
-        <v-icon>$shareVariant</v-icon>
-      </v-btn>
     </v-app-bar>
 
     <!-- 加载状态 -->
@@ -277,12 +306,6 @@ function handleContentKeydown(event: KeyboardEvent): void {
                 {{ getNoticeCategoryName(category) }}
               </v-chip>
             </v-card-text>
-            <NoticeInterest
-              v-if="feedbackUserId"
-              :key="`${feedbackUserId}:${notice.id}`"
-              :user-id="feedbackUserId"
-              :notice-id="notice.id"
-            />
           </v-card>
 
           <!-- AI 智能提炼卡片 -->
@@ -394,8 +417,85 @@ function handleContentKeydown(event: KeyboardEvent): void {
       </v-row>
     </v-container>
 
+    <Teleport v-if="notice && actionTarget" :to="actionTarget">
+      <div class="detail-actions">
+        <div class="detail-actions__group">
+          <template v-if="feedbackUserId && feedback.enabled">
+            <v-btn
+              icon
+              size="44"
+              variant="text"
+              :color="interest === 'interested' ? 'primary' : 'default'"
+              :aria-pressed="interest === 'interested'"
+              aria-label="感兴趣"
+              title="感兴趣"
+              @click="toggleInterest"
+            >
+              <v-icon aria-hidden="true">{{ interest === 'interested' ? '$thumbUp' : '$thumbUpOutline' }}</v-icon>
+            </v-btn>
+            <v-btn
+              icon
+              size="44"
+              variant="text"
+              :color="interest === 'not_interested' ? 'error' : 'default'"
+              :aria-pressed="interest === 'not_interested'"
+              aria-label="不感兴趣"
+              aria-haspopup="dialog"
+              title="不感兴趣"
+              @click="dismissalDialog?.open(notice)"
+            >
+              <v-icon aria-hidden="true">{{ interest === 'not_interested' ? '$thumbDown' : '$thumbDownOutline' }}</v-icon>
+            </v-btn>
+          </template>
+        </div>
+        <div class="detail-actions__group" role="group" aria-label="通知操作">
+          <v-btn
+            icon
+            size="44"
+            variant="text"
+            :color="isPinned ? 'primary' : 'default'"
+            :aria-label="isPinned ? '取消置顶通知' : '置顶通知'"
+            :title="isPinned ? '取消置顶' : '置顶'"
+            @click="togglePin"
+          >
+            <v-icon aria-hidden="true">{{ isPinned ? '$pin' : '$pinOutline' }}</v-icon>
+          </v-btn>
+          <v-btn
+            icon
+            size="44"
+            variant="text"
+            :color="isStarred ? 'amber' : 'default'"
+            :aria-label="isStarred ? '管理通知收藏' : '收藏通知'"
+            :title="isStarred ? '管理收藏' : '收藏'"
+            @click="showFolder = true"
+          >
+            <v-icon aria-hidden="true">{{ isStarred ? '$star' : '$starOutline' }}</v-icon>
+          </v-btn>
+          <v-btn icon size="44" variant="text" aria-label="分享通知" title="分享" @click="showShare = true">
+            <v-icon aria-hidden="true">$shareVariant</v-icon>
+          </v-btn>
+        </div>
+      </div>
+    </Teleport>
+
+    <RecommendationDismissalDialog
+      v-if="notice && feedbackUserId && feedback.enabled"
+      :key="notice.id"
+      ref="dismissalDialog"
+      :user-id="feedbackUserId"
+    />
+
     <!-- 分享对话框 -->
     <ShareDialog v-if="showShare && notice" :notice="notice" @close="showShare = false" />
+
+    <!-- 收藏夹对话框 -->
+    <FolderDialog
+      v-if="showFolder && notice"
+      :notice="notice"
+      mode="select"
+      @remove="store.toggleStar(notice.id)"
+      @close="showFolder = false"
+    />
 
     <!-- 图片预览 -->
     <ImagePreview
@@ -420,6 +520,24 @@ function handleContentKeydown(event: KeyboardEvent): void {
   .detail-page {
     min-height: 100vh;
     background: rgb(var(--v-theme-background));
+  }
+
+  .detail-actions,
+  .detail-actions__group {
+    display: flex;
+    flex-direction: var(--detail-action-direction, column);
+    align-items: center;
+  }
+
+  .detail-actions {
+    justify-content: space-between;
+    flex: 1;
+    min-height: 100%;
+    gap: 8px;
+  }
+
+  .detail-actions__group {
+    gap: 4px;
   }
 
   .ai-card {

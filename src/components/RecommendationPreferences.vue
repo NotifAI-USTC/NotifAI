@@ -58,7 +58,7 @@ onBeforeUnmount(() => controller?.abort())
       </AppBanner>
       <template v-if="settings">
         <p :id="descriptionId" class="text-body-medium">
-          使用「感兴趣」、已同步的收藏和重要标记寻找相似通知；「不感兴趣」的通知不会再推荐。订阅用于补充推荐，不将点击或已读历史用于推荐。关闭后会清除兴趣反馈。
+          根据标记为「感兴趣」的通知和已同步的收藏寻找相似通知；标记为「不感兴趣」的通知不会再推荐。订阅用于补充推荐，不将点击或已读历史用于推荐。关闭后会清除兴趣反馈。
         </p>
         <v-switch
           label="个性化通知推荐"

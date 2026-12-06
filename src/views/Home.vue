@@ -11,6 +11,7 @@ import {
 } from 'vue'
 import { onBeforeRouteLeave, useRouter } from 'vue-router'
 import { useAccountStore } from '../stores/account'
+import { RECOMMENDATION_FEEDBACK_BATCH_SIZE, useRecommendationFeedbackStore } from '../stores/recommendationFeedback'
 import { useUserSettingsStore } from '../stores/userSettings'
 import {
   ApiConfigurationError,
@@ -33,7 +34,7 @@ import {
   normalizeNoticeSource,
 } from '../types/notice'
 import NoticeCard from '../components/NoticeCard.vue'
-import RecommendedNotices from '../components/RecommendedNotices.vue'
+import RecommendationDismissalDialog from '../components/RecommendationDismissalDialog.vue'
 import DdlNoticeBar from '../components/DdlNoticeBar.vue'
 import SkeletonLoader from '../components/SkeletonLoader.vue'
 import AdvancedSearch from '../components/AdvancedSearch.vue'
@@ -101,18 +102,17 @@ type RetryAction = 'refresh' | 'load'
 const router = useRouter()
 const store = useUserSettingsStore()
 const account = useAccountStore()
+const feedback = useRecommendationFeedbackStore()
 const recommendationUserId = computed(() =>
   store.scopeReady && account.cloudReady && !account.transitioning && !account.loggingOut
     ? account.user?.id ?? null
     : null,
 )
 const {
+  consent: recommendationConsent,
   eligible: recommendationEligible,
   result: recommendationResult,
-  loading: recommendationLoading,
-  failed: recommendationFailed,
-  refresh: refreshRecommendations,
-} = useRecommendations(recommendationUserId, () => `${account.revision}:${account.recommendationFeedbackRevision}`)
+} = useRecommendations(recommendationUserId, () => String(account.revision))
 const { width, isMobile } = useWindowSize()
 
 const notices = ref<NoticeItem[]>([])
@@ -134,7 +134,6 @@ const cacheStatusMessage = ref('')
 const showAdvancedSearch = ref(false)
 const advancedFilters = ref<SearchFilters | null>(null)
 const noticeGrid = ref<HTMLElement | null>(null)
-const recommendationSlot = ref<HTMLElement | null>(null)
 const virtualContainer = ref<HTMLElement | null>(null)
 const pullDistance = ref(0)
 
@@ -143,6 +142,7 @@ let pullStartY: number | null = null
 let searchTimer: ReturnType<typeof setTimeout> | null = null
 let requestController: AbortController | null = null
 let statsController: AbortController | null = null
+let feedbackLoadController: AbortController | undefined
 let loadSequence = 0
 let refreshingQueryKey: string | null = null
 let savedScrollTop = 0
@@ -737,10 +737,6 @@ function goToDetail(id: string): void {
   router.push({ name: 'Detail', params: { id } })
 }
 
-function handleRead(id: string): void {
-  store.markRead(id)
-}
-
 function handleStar(id: string): void {
   store.toggleStar(id)
 }
@@ -805,9 +801,37 @@ const filteredNotices = computed(() => {
   })
 })
 
+const showRecommendations = computed(() =>
+  recommendationEligible.value && !searchQuery.value?.trim() && !advancedFilters.value,
+)
+const recommendedItems = computed(() => {
+  const items = recommendationResult.value?.items ?? []
+  const keywords = store.blacklistKeywords
+  return keywords.length
+    ? items.filter((notice) => !isBlacklisted(notice, normalizeNoticeSource(notice.source), keywords))
+    : items
+})
+
+/** 首页统一列表：置顶在前，其次推荐通知，最后普通通知；同一通知只出现一次。 */
+const displayNotices = computed(() => {
+  if (!showRecommendations.value) return filteredNotices.value
+  const recommended = recommendedItems.value
+  if (!recommended.length) return filteredNotices.value
+  // filteredNotices 已把置顶项排到最前，这里只需把它们与推荐项分开。
+  const pinnedIds = new Set(store.pinnedIds)
+  const recommendedIds = new Set(recommended.map(({ id }) => id))
+  const pinned = filteredNotices.value.filter(({ id }) => pinnedIds.has(id))
+  const rest = filteredNotices.value.filter(({ id }) => !pinnedIds.has(id))
+  return [
+    ...pinned,
+    ...recommended.filter(({ id }) => !pinnedIds.has(id)),
+    ...rest.filter(({ id }) => !recommendedIds.has(id)),
+  ]
+})
+
 /** 基于已加载数据的轻量统计（本地兜底，诚实标注口径）。 */
 const localStats = computed(() => {
-  const loaded = filteredNotices.value
+  const loaded = displayNotices.value
   const sources = new Set(loaded.map((notice) => normalizeNoticeSource(notice.source))).size
   let ddlSoon = 0
   for (const notice of loaded) {
@@ -830,52 +854,104 @@ const virtualColumns = computed(() => {
   return 1
 })
 const virtualEnabled = computed(
-  () => VIRTUAL_FEED_ENABLED && filteredNotices.value.length >= VIRTUAL_FEED_MIN_ITEMS,
+  () => VIRTUAL_FEED_ENABLED && displayNotices.value.length >= VIRTUAL_FEED_MIN_ITEMS,
 )
 const virtualGrid = useVirtualGrid({
-  items: filteredNotices,
+  items: displayNotices,
   columns: virtualColumns,
   scrollElement: noticeGrid,
   container: virtualContainer,
   estimateRowHeight: 320,
 })
 
-const showRecommendations = computed(() =>
-  recommendationEligible.value && !searchQuery.value?.trim() && !advancedFilters.value,
-)
-const recommendedItems = computed(() => {
-  const items = recommendationResult.value?.items ?? []
-  const keywords = store.blacklistKeywords
-  return keywords.length
-    ? items.filter((notice) => !isBlacklisted(notice, normalizeNoticeSource(notice.source), keywords))
-    : items
+const renderedFeedbackIds = computed(() => {
+  if (!recommendationUserId.value) return []
+  const ids = new Set<string>()
+  if (showRecommendations.value) {
+    for (const { id } of recommendedItems.value) ids.add(id)
+  }
+  if (!virtualEnabled.value) {
+    for (const { id } of displayNotices.value) ids.add(id)
+    return [...ids]
+  }
+  for (const { index } of virtualGrid.virtualRows.value) {
+    const row = virtualGrid.rows.value[index]
+    if (row) for (const notice of row) ids.add(notice.id)
+  }
+  return [...ids]
 })
 
-if (typeof ResizeObserver !== 'undefined') {
-  watch(recommendationSlot, (element, _, onCleanup) => {
-    if (!element) return
-    let frame: number | undefined
-    const observer = new ResizeObserver(() => {
-      if (frame !== undefined) return
-      // Virtualizer updates can change layout. Keep them out of the observer's delivery cycle.
-      frame = requestAnimationFrame(() => {
-        frame = undefined
-        if (pageActive) virtualGrid.updateScrollMargin()
-      })
-    })
-    observer.observe(element)
-    onCleanup(() => {
-      observer.disconnect()
-      if (frame !== undefined) cancelAnimationFrame(frame)
-    })
-  }, { flush: 'post' })
-} else {
-  watch(
-    [recommendationSlot, showRecommendations, recommendedItems, recommendationLoading, recommendationFailed],
-    () => void nextTick(virtualGrid.updateScrollMargin),
-    { flush: 'post' },
-  )
+function stopFeedbackLoads(): void {
+  feedbackLoadController?.abort()
+  feedbackLoadController = undefined
 }
+
+async function loadRenderedFeedback(): Promise<void> {
+  const userId = recommendationUserId.value
+  const ids = renderedFeedbackIds.value
+  if (!pageActive || !userId || !ids.length) return
+  const { signal } = feedbackLoadController ??= new AbortController()
+  const size = RECOMMENDATION_FEEDBACK_BATCH_SIZE
+  for (let start = 0; start < ids.length; start += size) {
+    await feedback.load(userId, ids.length <= size ? ids : ids.slice(start, start + size), signal)
+    if (signal.aborted || ids !== renderedFeedbackIds.value) return
+  }
+}
+
+const dismissalDialog = ref<InstanceType<typeof RecommendationDismissalDialog> | null>(null)
+
+function handleInterest(notice: NoticeItem, value: 'interested' | 'not_interested'): void {
+  const userId = recommendationUserId.value
+  if (!userId) return
+  if (value === 'not_interested') void dismissalDialog.value?.open(notice)
+  else void feedback.toggle(userId, notice.id, value)
+}
+
+let scrollAnchorToken = 0
+
+/**
+ * 推荐通知只会出现在列表顶部。滚动中插入或移除顶部条目时，以视口内第一张
+ * 卡片为锚点修正滚动位置，避免用户正在阅读的卡片跳动。虚拟列表的高度在
+ * 渲染后才稳定，因此最多修正几帧；新一轮修正会让旧的一轮立即失效。
+ */
+async function keepReadingPosition(anchorId: string, anchorOffset: number): Promise<void> {
+  const token = ++scrollAnchorToken
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    await nextTick()
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+    const grid = noticeGrid.value
+    if (token !== scrollAnchorToken || !pageActive || !grid) return
+    const anchor = Array.from(grid.querySelectorAll<HTMLElement>('.notice-card[data-notice-id]'))
+      .find((element) => element.dataset.noticeId === anchorId)
+    if (!anchor) return
+    const drift = anchor.getBoundingClientRect().top - grid.getBoundingClientRect().top - anchorOffset
+    if (Math.abs(drift) < 1) return
+    grid.scrollTop = Math.max(0, grid.scrollTop + drift)
+  }
+}
+
+watch(displayNotices, (next, previous) => {
+  const grid = noticeGrid.value
+  if (!grid || !pageActive || !previous.length || grid.scrollTop <= 0) return
+  if (next[0]?.id === previous[0]?.id) return
+  const gridTop = grid.getBoundingClientRect().top
+  const anchor = Array.from(grid.querySelectorAll<HTMLElement>('.notice-card[data-notice-id]'))
+    .find((element) => element.getBoundingClientRect().bottom > gridTop)
+  if (!anchor?.dataset.noticeId) return
+  void keepReadingPosition(anchor.dataset.noticeId, anchor.getBoundingClientRect().top - gridTop)
+}, { flush: 'pre' })
+
+watch(recommendationUserId, () => {
+  stopFeedbackLoads()
+  feedback.reset()
+}, { flush: 'sync' })
+watch(renderedFeedbackIds, () => void loadRenderedFeedback(), { flush: 'post', immediate: true })
+watch(recommendationConsent, (consent) => {
+  if (consent !== null && feedback.invalidateConsent(consent)) {
+    stopFeedbackLoads()
+    void loadRenderedFeedback()
+  }
+})
 
 /** 虚拟列表只剩最后两行时继续加载;加载结束后再次检查,避免与分页请求竞争。 */
 function maybeLoadMoreVirtual(): void {
@@ -999,6 +1075,7 @@ onBeforeRouteLeave(() => {
 
 onDeactivated(() => {
   pageActive = false
+  stopFeedbackLoads()
   pullDistance.value = 0
   pullStartY = null
 })
@@ -1008,6 +1085,7 @@ onActivated(async () => {
   await nextTick()
   if (!pageActive || !noticeGrid.value) return
   noticeGrid.value.scrollTop = savedScrollTop
+  void loadRenderedFeedback()
 })
 
 onMounted(() => {
@@ -1017,6 +1095,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  stopFeedbackLoads()
   loadSequence += 1
   requestController?.abort()
   statsController?.abort()
@@ -1191,21 +1270,6 @@ onBeforeUnmount(() => {
         当前筛选在本批 {{ PAGE_SIZE * MAX_PAGES_PER_BATCH }} 条通知中暂无匹配，可继续查找后续页面。
       </AppBanner>
 
-      <div v-if="recommendationUserId" ref="recommendationSlot">
-        <RecommendedNotices
-          v-if="showRecommendations"
-          :key="recommendationUserId"
-          :items="recommendedItems"
-          :source="recommendationResult?.source ?? null"
-          :loading="recommendationLoading"
-          :failed="recommendationFailed"
-          @open="goToDetail"
-          @read="handleRead"
-          @star="handleStar"
-          @retry="refreshRecommendations()"
-        />
-      </div>
-
       <div
         v-if="virtualEnabled"
         ref="virtualContainer"
@@ -1237,9 +1301,12 @@ onBeforeUnmount(() => {
               <NoticeCard
                 :notice="notice"
                 :is-read="store.isRead(notice.id)"
+                :show-read-action="false"
+                :feedback-enabled="feedback.enabled"
+                :interest="feedback.interests[notice.id] ?? null"
                 @click="goToDetail"
-                @read="handleRead"
                 @star="handleStar"
+                @interest="(_, value) => handleInterest(notice, value)"
               />
             </div>
           </div>
@@ -1247,7 +1314,7 @@ onBeforeUnmount(() => {
       </div>
       <v-row v-else>
         <v-col
-          v-for="(notice, index) in filteredNotices"
+          v-for="(notice, index) in displayNotices"
           :key="notice.id"
           cols="12"
           :sm="isMobile ? 12 : 6"
@@ -1259,9 +1326,12 @@ onBeforeUnmount(() => {
           <NoticeCard
             :notice="notice"
             :is-read="store.isRead(notice.id)"
+            :show-read-action="false"
+            :feedback-enabled="feedback.enabled"
+            :interest="feedback.interests[notice.id] ?? null"
             @click="goToDetail"
-            @read="handleRead"
             @star="handleStar"
+            @interest="(_, value) => handleInterest(notice, value)"
           />
         </v-col>
       </v-row>
@@ -1304,6 +1374,8 @@ onBeforeUnmount(() => {
         <v-card-title class="text-medium-emphasis">暂无通知</v-card-title>
       </v-card>
     </div>
+
+    <RecommendationDismissalDialog ref="dismissalDialog" :user-id="recommendationUserId" />
 
     <!-- 高级搜索对话框 -->
     <AdvancedSearch

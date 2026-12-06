@@ -6,7 +6,6 @@ import NoticeCard from './NoticeCard.vue'
 vi.mock('../stores/userSettings', () => ({
   useUserSettingsStore: () => ({
     isPinned: () => false,
-    isImportant: () => false,
     isStarred: () => false,
     customTags: {},
   }),

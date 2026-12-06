@@ -12,12 +12,17 @@ import FolderDialog from './FolderDialog.vue'
 const props = defineProps<{
   notice: NoticeItem
   isRead?: boolean
+  /** 首页不提供手动标记已读：打开详情即自动标记。 */
+  showReadAction?: boolean
+  feedbackEnabled?: boolean
+  interest?: 'interested' | 'not_interested' | null
 }>()
 
 const emit = defineEmits<{
   click: [id: string]
   read: [id: string]
   star: [id: string]
+  interest: [id: string, value: 'interested' | 'not_interested']
 }>()
 
 const store = useUserSettingsStore()
@@ -29,7 +34,6 @@ const showShare = ref(false)
 const showFolder = ref(false)
 
 const isPinned = computed(() => store.isPinned(props.notice.id))
-const isImportant = computed(() => store.isImportant(props.notice.id))
 const isStarred = computed(() => store.isStarred(props.notice.id))
 const noticeTags = computed(() =>
   Object.hasOwn(store.customTags, props.notice.id) ? store.customTags[props.notice.id] : [],
@@ -39,7 +43,6 @@ const cardClasses = computed(() => ({
   'notice-card': true,
   'notice-card--read': props.isRead,
   'notice-card--pinned': isPinned.value,
-  'notice-card--important': isImportant.value,
 }))
 
 function handleClick() {
@@ -65,18 +68,13 @@ function handlePin() {
   store.togglePin(props.notice.id)
 }
 
-function handleImportant() {
-  hapticMedium()
-  store.toggleImportant(props.notice.id)
-}
-
 function removeTag(tag: string) {
   store.removeCustomTag(props.notice.id, tag)
 }
 </script>
 
 <template>
-  <v-card :class="cardClasses" :elevation="isRead ? 1 : isImportant ? 4 : 2">
+  <v-card :class="cardClasses" :elevation="isRead ? 1 : 2" :data-notice-id="notice.id">
     <!-- 置顶标记 -->
     <v-chip v-if="isPinned" size="x-small" color="primary" variant="tonal" class="pin-badge">
       <v-icon size="12">$pin</v-icon>
@@ -93,7 +91,6 @@ function removeTag(tag: string) {
     >
       <!-- 标题 -->
       <v-card-title class="text-body-large font-weight-bold pa-0 mb-2 line-clamp-2">
-        <v-icon v-if="isImportant" size="16" color="error" class="mr-1">$alertCircle</v-icon>
         {{ notice.title }}
       </v-card-title>
 
@@ -162,9 +159,36 @@ function removeTag(tag: string) {
 
     <!-- 操作按钮 -->
     <v-card-actions class="card-actions">
+      <v-btn
+        v-if="feedbackEnabled"
+        icon
+        size="small"
+        variant="text"
+        :color="interest === 'interested' ? 'primary' : 'default'"
+        :aria-pressed="interest === 'interested'"
+        aria-label="感兴趣"
+        @click.stop="emit('interest', notice.id, 'interested')"
+      >
+        <v-icon aria-hidden="true">{{ interest === 'interested' ? '$thumbUp' : '$thumbUpOutline' }}</v-icon>
+        <v-tooltip activator="parent" location="top">感兴趣</v-tooltip>
+      </v-btn>
+      <v-btn
+        v-if="feedbackEnabled"
+        icon
+        size="small"
+        variant="text"
+        :color="interest === 'not_interested' ? 'error' : 'default'"
+        :aria-pressed="interest === 'not_interested'"
+        aria-label="不感兴趣"
+        aria-haspopup="dialog"
+        @click.stop="emit('interest', notice.id, 'not_interested')"
+      >
+        <v-icon aria-hidden="true">{{ interest === 'not_interested' ? '$thumbDown' : '$thumbDownOutline' }}</v-icon>
+        <v-tooltip activator="parent" location="top">不感兴趣</v-tooltip>
+      </v-btn>
       <v-spacer />
       <v-btn
-        v-if="!isRead"
+        v-if="showReadAction !== false && !isRead"
         icon
         size="small"
         variant="text"
@@ -185,19 +209,6 @@ function removeTag(tag: string) {
         <v-icon>{{ isPinned ? '$pin' : '$pinOutline' }}</v-icon>
         <v-tooltip activator="parent" location="top">{{
           isPinned ? '取消置顶' : '置顶'
-        }}</v-tooltip>
-      </v-btn>
-      <v-btn
-        icon
-        size="small"
-        variant="text"
-        :color="isImportant ? 'error' : 'default'"
-        :aria-label="isImportant ? '取消重要标记' : '标记为重要通知'"
-        @click.stop="handleImportant"
-      >
-        <v-icon>{{ isImportant ? '$alertCircle' : '$alertCircleOutline' }}</v-icon>
-        <v-tooltip activator="parent" location="top">{{
-          isImportant ? '取消重要' : '标记重要'
         }}</v-tooltip>
       </v-btn>
       <v-btn
@@ -269,10 +280,6 @@ function removeTag(tag: string) {
 
   .notice-card--pinned {
     border-left: 3px solid rgb(var(--v-theme-primary));
-  }
-
-  .notice-card--important {
-    border-left: 3px solid rgb(var(--v-theme-error));
   }
 
   .pin-badge {

@@ -21,7 +21,6 @@ const CLOUD_FIELDS = [
   'starredIds',
   'starredFolderMap',
   'pinnedIds',
-  'importantIds',
   'customTags',
   'folders',
 ] as const
@@ -38,7 +37,6 @@ function pickCloudSettings(settings: StoredSettings): CloudSettings {
     starredIds: settings.starredIds,
     starredFolderMap: settings.starredFolderMap,
     pinnedIds: settings.pinnedIds,
-    importantIds: settings.importantIds,
     customTags: settings.customTags,
     folders: settings.folders,
   }
@@ -102,7 +100,6 @@ export function parseCloudSettings(value: unknown): CloudSettings {
     !validList(value.blacklistKeywords, MAX_STORED_ITEMS, (item) => isText(item, 200)) ||
     !validList(value.starredIds, MAX_STORED_ITEMS, isId) ||
     !validList(value.pinnedIds, MAX_STORED_ITEMS, isId) ||
-    !validList(value.importantIds, MAX_STORED_ITEMS, isId) ||
     !isRecord(value.starredFolderMap) ||
     !isRecord(value.customTags) ||
     !Array.isArray(value.folders) ||

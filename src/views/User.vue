@@ -1,11 +1,9 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAccountStore } from '../stores/account'
 import { useUserSettingsStore } from '../stores/userSettings'
-import { calculateRemainingDays } from '../utils/date'
 import type { DarkMode } from '../stores/userSettings'
-import type { NoticeItem } from '../types/notice'
 import {
   getNotificationPermission,
   requestNotificationPermission,
@@ -14,8 +12,6 @@ import {
 import FolderDialog from '../components/FolderDialog.vue'
 import { hapticMedium } from '../utils/haptics'
 import { useSnackbar } from '../composables/useSnackbar'
-import { loadBatchNotices } from '../composables/useBatchNoticeLoader'
-import AppBanner from '../components/AppBanner.vue'
 import AccountSettingsPanel from '../components/AccountSettingsPanel.vue'
 import RecommendationPreferences from '../components/RecommendationPreferences.vue'
 
@@ -29,18 +25,12 @@ const recommendationUserId = computed(() =>
 )
 const snackbar = useSnackbar()
 
-const IMPORTANT_REQUEST_LIMIT = 500
 const FEEDBACK_EMAIL = 'cuijunxi@mail.ustc.edu.cn'
 
-const importantNotices = ref<NoticeItem[]>([])
-const importantLoading = ref(true)
-const importantLoadError = ref('')
 const showFeedbackPopup = ref(false)
 const showFolderDialog = ref(false)
 const importInput = ref<HTMLInputElement | null>(null)
 const notificationPermission = ref<NotificationPermission | null>(null)
-let importantRequestId = 0
-let importantRequestController: AbortController | null = null
 
 const darkModeLabels: Record<DarkMode, string> = {
   auto: '跟随系统',
@@ -62,45 +52,6 @@ const notificationPermissionLabel = computed(() => {
 function refreshNotificationPermission() {
   notificationPermission.value = getNotificationPermission()
   store.setNotificationEnabled(notificationPermission.value === 'granted')
-}
-
-async function loadImportantNotices() {
-  const requestId = ++importantRequestId
-  importantRequestController?.abort()
-  const controller = new AbortController()
-  importantRequestController = controller
-
-  importantLoading.value = true
-  importantLoadError.value = ''
-
-  try {
-    const result = await loadBatchNotices(store.importantIds, {
-      maxIds: IMPORTANT_REQUEST_LIMIT,
-      signal: controller.signal,
-      light: true,
-      include: (notice) => Boolean(notice.deadline),
-    })
-    if (controller.signal.aborted || requestId !== importantRequestId) return
-
-    result.items.sort((a, b) => (a.deadline ?? '').localeCompare(b.deadline ?? ''))
-    importantNotices.value = result.items
-
-    const warnings: string[] = []
-    if (result.omittedCount > 0) {
-      warnings.push(`仅检查最近 ${IMPORTANT_REQUEST_LIMIT} 条重要通知`)
-    }
-    if (result.staleFallbackCount > 0) {
-      warnings.push(`有 ${result.staleFallbackCount} 条重要通知使用缓存数据`)
-    }
-    if (result.failedCount > 0) warnings.push(`有 ${result.failedCount} 条重要通知加载失败`)
-    importantLoadError.value = warnings.join('；')
-  } catch (error) {
-    if (controller.signal.aborted || requestId !== importantRequestId) return
-    importantLoadError.value = error instanceof Error ? error.message : '重要通知加载失败'
-  } finally {
-    if (importantRequestController === controller) importantRequestController = null
-    if (requestId === importantRequestId) importantLoading.value = false
-  }
 }
 
 function handleImportFile(event: Event) {
@@ -125,40 +76,11 @@ function handleImportFile(event: Event) {
 onMounted(() => {
   refreshNotificationPermission()
   window.addEventListener('focus', refreshNotificationPermission)
-  void loadImportantNotices()
 })
-
-watch(
-  () => store.importantIds.join('\u0000'),
-  () => {
-    void loadImportantNotices()
-  },
-)
 
 onBeforeUnmount(() => {
-  importantRequestId += 1
-  importantRequestController?.abort()
-  importantRequestController = null
   window.removeEventListener('focus', refreshNotificationPermission)
 })
-
-function remainingDays(deadline: string | null): string {
-  const d = calculateRemainingDays(deadline)
-  if (d === null) return '未知'
-  if (d < 0) return '已过期'
-  if (d === 0) return '今天'
-  return `剩 ${d} 天`
-}
-
-function deadlineColor(deadline: string | null): string {
-  const days = calculateRemainingDays(deadline)
-  if (days === null || days < 0) return 'default'
-  return days <= 3 ? 'error' : 'primary'
-}
-
-function goToDetail(id: string): void {
-  router.push({ name: 'Detail', params: { id } })
-}
 
 async function enableNotifications() {
   hapticMedium()
@@ -225,64 +147,6 @@ async function restartOnboarding(): Promise<void> {
             @click="account.loginDialogOpen = true"
           >登录</v-btn>
         </v-card-text>
-      </v-card>
-
-      <!-- DDL 追踪列表 -->
-      <v-card class="mb-4">
-        <v-card-title class="d-flex align-center ga-2">
-          <v-icon color="error">$clockAlert</v-icon>
-          <span>我的 DDL 倒计时</span>
-        </v-card-title>
-        <v-divider />
-
-        <v-card-text v-if="importantLoading" class="d-flex justify-center pa-6" aria-live="polite">
-          <v-progress-circular indeterminate color="primary" size="28" />
-        </v-card-text>
-
-        <template v-else>
-          <AppBanner
-            v-if="importantLoadError"
-            type="warning"
-            variant="tonal"
-            density="compact"
-            class="ma-3 mb-0"
-            role="status"
-          >
-            {{ importantLoadError }}
-            <template #append>
-              <v-btn
-                icon="$refresh"
-                variant="text"
-                size="small"
-                aria-label="重试加载重要通知"
-                title="重试加载"
-                @click="loadImportantNotices"
-              />
-            </template>
-          </AppBanner>
-
-          <v-list v-if="importantNotices.length > 0">
-            <v-list-item
-              v-for="item in importantNotices"
-              :key="item.id"
-              :title="item.title"
-              :subtitle="`截止: ${item.deadline || '未提及'}`"
-              @click="goToDetail(item.id)"
-            >
-              <template #append>
-                <v-chip :color="deadlineColor(item.deadline)" size="small">
-                  {{ remainingDays(item.deadline) }}
-                </v-chip>
-              </template>
-            </v-list-item>
-          </v-list>
-
-          <v-card-text v-else-if="!importantLoadError" class="text-center pa-6">
-            <v-icon size="48" color="grey" class="mb-2">$clockOutline</v-icon>
-            <div class="text-medium-emphasis">暂无重要的 DDL 通知</div>
-            <div class="text-body-small text-medium-emphasis mt-1">去首页将通知标记为重要</div>
-          </v-card-text>
-        </template>
       </v-card>
 
       <!-- 快捷操作 -->
