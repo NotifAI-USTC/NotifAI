@@ -1,4 +1,5 @@
 import { flushPromises, shallowMount } from '@vue/test-utils'
+import { createPinia, disposePinia, setActivePinia, type Pinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { NoticeItem } from '../types/notice'
@@ -111,14 +112,19 @@ const componentStubs = {
 
 describe('Detail request lifecycle', () => {
   const wrappers: Array<{ unmount: () => void }> = []
+  let pinia: Pinia
 
   beforeEach(() => {
+    pinia = createPinia()
+    setActivePinia(pinia)
     vi.clearAllMocks()
     mocks.getCachedNotice.mockReturnValue(undefined)
   })
 
   afterEach(async () => {
     for (const wrapper of wrappers.splice(0)) wrapper.unmount()
+    disposePinia(pinia)
+    setActivePinia(undefined)
     await clearNoticeDetailCache()
   })
 
