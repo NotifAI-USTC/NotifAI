@@ -120,6 +120,23 @@ describe('Subscription category preferences', () => {
     )
   })
 
+  it('renders only the three source groups in order, including cached unrecognized groups', async () => {
+    mocks.fetchSources.mockResolvedValue([
+      { id: 'lug', name: 'Linux用户组', group: '其他', noticeCount: 10 },
+      { id: 'teach', name: '教务处', group: '校级部门', noticeCount: 7 },
+      { id: 'hfnl', name: '微尺度研究中心', group: '科研平台', noticeCount: 7 },
+      { id: 'math', name: '数学科学学院', group: '二级学院', noticeCount: 5 },
+    ])
+    const wrapper = shallowMount(Subscription, {
+      global: { plugins: [createPinia()], stubs },
+    })
+    await flushPromises()
+
+    const groups = wrapper.findAll('[tag="h2"]').map((heading) => heading.text())
+    expect(groups).toEqual(['校级部门', '二级学院', '其他'])
+    expect(wrapper.text()).toContain('微尺度研究中心')
+  })
+
   it('does not render a source feed without a source identifier', async () => {
     mocks.fetchSources.mockResolvedValue([{ name: '教务处', group: '校级部门', noticeCount: 10 }])
     const wrapper = shallowMount(Subscription, {

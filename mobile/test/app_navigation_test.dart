@@ -10,6 +10,7 @@ import 'package:notifai_mobile/app.dart';
 import 'package:notifai_mobile/data/local_store.dart';
 import 'package:notifai_mobile/data/models.dart';
 import 'package:notifai_mobile/data/notice_repository.dart';
+import 'package:notifai_mobile/features/organizer.dart';
 import 'package:notifai_mobile/services/platform_actions.dart';
 import 'package:notifai_mobile/services/reminder_service.dart';
 import 'package:notifai_mobile/state/user_settings.dart';
@@ -42,7 +43,9 @@ final _welcome = find.text('欢迎使用 NotifAI', skipOffstage: false);
 void main() {
   late AppServices services;
 
-  Future<void> createFixture() async {
+  Future<void> createFixture({
+    List<Map<String, Object>> sources = const [],
+  }) async {
     final store = _MemoryStore();
     final settings = UserSettings(store);
     await settings.initialize();
@@ -56,7 +59,7 @@ void main() {
     final client = MockClient((request) async {
       final Object body = switch (request.url.path) {
         '/api/notices/launch-notice' => notice.toJson(),
-        '/api/sources' => <Object>[],
+        '/api/sources' => sources,
         '/api/categories' => [
           for (final entry in categoryNames.entries)
             {
@@ -109,6 +112,28 @@ void main() {
     );
     await tester.pumpAndSettle();
   }
+
+  testWidgets('订阅管理按目录分组并筛选独立院系', (tester) async {
+    await createFixture(
+      sources: [
+        {'name': '教务处', 'group': '校级部门', 'noticeCount': 1},
+        {'name': '自动化系', 'group': '二级学院', 'noticeCount': 2},
+      ],
+    );
+    await tester.pumpWidget(
+      MaterialApp(home: SubscriptionScreen(services: services)),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('校级部门'), findsOneWidget);
+    expect(find.text('二级学院'), findsOneWidget);
+    expect(find.widgetWithText(CheckboxListTile, '自动化系'), findsOneWidget);
+
+    await tester.enterText(find.widgetWithText(TextField, '搜索来源'), '自动化');
+    await tester.pumpAndSettle();
+    expect(find.text('校级部门'), findsNothing);
+    expect(find.text('二级学院'), findsOneWidget);
+    expect(find.widgetWithText(CheckboxListTile, '自动化系'), findsOneWidget);
+  });
 
   testApp('首次引导仅在首页，其他标签无需先完成引导', (tester) async {
     await tester.binding.setSurfaceSize(const Size(375, 800));

@@ -27,27 +27,20 @@ const categoriesLoading = ref(true)
 const categoriesError = ref('')
 let categoryController: AbortController | null = null
 const sourceGroupOrder = ['校级部门', '二级学院', '其他'] as const
-const sourceGroupRank = new Map<string, number>(
-  sourceGroupOrder.map((group, index) => [group, index]),
-)
 
 /** 分组来源：使用共享的 API/IndexedDB/内置快照目录。 */
 const groupedSources = computed(() => {
   const groups = new Map<string, SourceItem[]>()
   for (const item of sources.value) {
-    const group = item.group || '其他'
+    const group = item.group === '校级部门' || item.group === '二级学院' ? item.group : '其他'
     const arr = groups.get(group) ?? []
     arr.push(item)
     groups.set(group, arr)
   }
-  return [...groups.entries()]
-    .sort(([groupA], [groupB]) => {
-      const rankA = sourceGroupRank.get(groupA) ?? sourceGroupOrder.length
-      const rankB = sourceGroupRank.get(groupB) ?? sourceGroupOrder.length
-      if (rankA !== rankB) return rankA - rankB
-      return groupA.localeCompare(groupB, 'zh-CN')
-    })
-    .map(([group, items]) => ({ group, items }))
+  return sourceGroupOrder.flatMap((group) => {
+    const items = groups.get(group)
+    return items ? [{ group, items }] : []
+  })
 })
 
 async function loadSources(force = false): Promise<void> {
@@ -198,7 +191,7 @@ onBeforeUnmount(() => {
 
       <!-- 部门分组列表 -->
       <v-card v-for="group in groupedSources" :key="group.group" class="mb-4">
-        <v-card-title class="text-body-large font-weight-bold">
+        <v-card-title tag="h2" class="text-body-large font-weight-bold">
           {{ group.group }}
         </v-card-title>
         <v-divider />

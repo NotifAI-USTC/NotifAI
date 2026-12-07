@@ -347,26 +347,17 @@ class _PreferenceEditorState extends State<_PreferenceEditor> {
     ],
   );
 
-  Widget _sourceChoices({String? group}) {
-    final query = _sourceSearch.text.trim().toLowerCase();
-    final items = _sources
-        .where(
-          (item) =>
-              (group == null ||
-                  (group == '二级学院'
-                      ? item.group == '二级学院'
-                      : item.group != '二级学院')) &&
-              item.name.toLowerCase().contains(query),
-        )
-        .toList();
+  Widget _sourceChoices(List<SourceItem> items, String group) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (group != null)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: Semantics(
+            header: true,
             child: Text(group, style: Theme.of(context).textTheme.titleMedium),
           ),
+        ),
         for (final item in items)
           CheckboxListTile(
             contentPadding: EdgeInsets.zero,
@@ -392,23 +383,31 @@ class _PreferenceEditorState extends State<_PreferenceEditor> {
                     _draftTouched = true;
                   }),
           ),
-        if (items.isEmpty && !_loading)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 12),
-            child: Text(query.isEmpty ? '当前目录没有${group ?? '来源'}' : '未找到匹配来源'),
-          ),
       ],
     );
   }
 
   Widget _sourcesSection({bool collegeOnly = false}) {
+    final query = _sourceSearch.text.trim().toLowerCase();
+    final groups = <String, List<SourceItem>>{};
+    for (final item in _sources) {
+      final academic = item.group == '二级学院';
+      if ((collegeOnly && !academic) ||
+          (!collegeOnly && widget.onboarding && academic) ||
+          !item.name.toLowerCase().contains(query)) {
+        continue;
+      }
+      final group = academic || item.group == '校级部门' ? item.group : '其他';
+      (groups[group] ??= []).add(item);
+    }
     final known = _sources.map((item) => item.name).toSet();
     final unknown = _selectedSources
         .where((name) => !known.contains(name))
         .toList();
     return _Section(
       collegeOnly ? '选择你的学院' : '选择关注来源',
-      description: '已选来源会保留。只有实时目录成功刷新并确认缺少的来源才不参与筛选；离线或仅有缓存时不会据此排除。空选择按全部来源处理。',
+      description:
+          '已选来源会保留。只有实时目录成功刷新并确认缺少的来源才不参与筛选；离线或仅有缓存时不会据此排除。空选择按全部来源处理。',
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -427,13 +426,18 @@ class _PreferenceEditorState extends State<_PreferenceEditor> {
           TextField(
             controller: _sourceSearch,
             decoration: const InputDecoration(
-              labelText: '搜索部门或学院',
+              labelText: '搜索来源',
               prefixIcon: Icon(Icons.search),
             ),
             onChanged: (_) => setState(() {}),
           ),
-          if (!collegeOnly) _sourceChoices(group: '校级部门'),
-          if (collegeOnly || !widget.onboarding) _sourceChoices(group: '二级学院'),
+          for (final group in const ['校级部门', '二级学院', '其他'])
+            if (groups[group] case final items?) _sourceChoices(items, group),
+          if (groups.isEmpty && !_loading)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              child: Text(query.isEmpty ? '当前目录没有可选来源' : '未找到匹配来源'),
+            ),
           if (!_allSources && unknown.isNotEmpty) ...[
             const SizedBox(height: 12),
             const Text('当前目录未列出的已选来源（仍保留在订阅中）'),
@@ -627,7 +631,8 @@ class _PreferenceEditorState extends State<_PreferenceEditor> {
                 message: _saveError!,
                 onRetry: _saving ? null : _save,
               ),
-            if (widget.services.settings.profileReady && widget.services.settings.readOnly)
+            if (widget.services.settings.profileReady &&
+                widget.services.settings.readOnly)
               const ErrorNotice(message: '当前设置来自更新版本，处于只读状态，无法保存。请先升级应用。'),
             Wrap(
               alignment: WrapAlignment.spaceBetween,
