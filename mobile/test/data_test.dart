@@ -497,9 +497,16 @@ void main() {
       await expectLater(repository.sources(), throwsA(isA<ApiException>()));
       response = [
         {'name': '计算机学院', 'group': '二级学院', 'noticeCount': 1},
-        {'name': '计算机科学与技术学院', 'group': '二级学院', 'noticeCount': 2},
+        {'name': '计算机学院', 'group': '二级学院', 'noticeCount': 2},
       ];
       await expectLater(repository.sources(), throwsA(isA<ApiException>()));
+      response = [
+        {'name': '计算机学院', 'group': '二级学院', 'noticeCount': 1},
+        {'name': '计算机科学与技术学院', 'group': '二级学院', 'noticeCount': 2},
+      ];
+      expect((await repository.sources()).map((source) => source.toJson()), [
+        {'name': '计算机学院', 'group': '二级学院', 'noticeCount': 3},
+      ]);
       response = categoryNames.entries
           .map(
             (e) => {
