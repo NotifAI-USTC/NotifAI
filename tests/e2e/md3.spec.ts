@@ -572,6 +572,23 @@ async function clearSelect(page: Page, name: string) {
   await input.locator('.v-field__clearable').click()
 }
 
+test('advanced search matches any selected notice category', async ({ page }) => {
+  const state = await installApi(page)
+  await openApp(page, 1280, 'light')
+  await expectCards(page, [1, 2, 3, 4, 5, 6, 7, 8])
+
+  await page.getByRole('button', { name: '打开高级搜索' }).click()
+  await page.getByRole('combobox', { name: '通知分类', exact: true }).click()
+  await page.getByRole('option', { name: /^考试安排(?:（8）)?$/ }).click()
+  await page.getByRole('option', { name: /^其他通知(?:（8）)?$/ }).click()
+  await page.keyboard.press('Escape')
+  await page.getByRole('button', { name: '搜索', exact: true }).click()
+
+  await expectCards(page, [1, 2, 4, 5, 6, 7, 8])
+  const params = new URL(state.listUrls.at(-1)!).searchParams
+  expect(params.getAll('categories[]')).toEqual(['exam', 'other'])
+})
+
 for (const width of [320, 1280]) {
   for (const theme of ['light', 'dark'] as const) {
     test(`temporary content type filters at ${width}px in ${theme} theme`, async ({

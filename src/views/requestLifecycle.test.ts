@@ -332,15 +332,17 @@ describe('view request lifecycle', () => {
     expect(wrapper.text()).toContain('有 2 条通知数据格式异常，已跳过')
   })
 
-  it('applies persisted category preferences to the Home API request', async () => {
+  it('shows notices matching any subscribed category and keeps the all-category override', async () => {
     const storeState = mocks.storeState!
     storeState.categoryMode = 'custom'
-    storeState.subscribedCategories = ['exam']
+    storeState.subscribedCategories = ['exam', 'graduation']
     mocks.fetchNotices.mockResolvedValue({
-      items: Array.from({ length: 15 }, (_, index) =>
-        makeNotice({ id: `notice-${index + 1}`, categories: ['exam'] }),
-      ),
-      total: 15,
+      items: [
+        makeNotice({ id: 'exam', title: '考试通知', categories: ['exam'] }),
+        makeNotice({ id: 'graduation', title: '毕业通知', categories: ['graduation'] }),
+        makeNotice({ id: 'other', title: '其他通知', categories: ['other'] }),
+      ],
+      total: 3,
       invalidItemCount: 0,
     })
 
@@ -349,9 +351,13 @@ describe('view request lifecycle', () => {
     await flushPromises()
 
     expect(mocks.fetchNotices).toHaveBeenCalledWith(
-      expect.objectContaining({ categories: ['exam'] }),
+      expect.objectContaining({ categories: ['exam', 'graduation'] }),
       expect.any(AbortSignal),
     )
+    expect(wrapper.findAll('.notice-card-stub').map((card) => card.text())).toEqual([
+      '考试通知',
+      '毕业通知',
+    ])
 
     await wrapper.find('[title="高级搜索"]').trigger('click')
     wrapper.findComponent({ name: 'AdvancedSearch' }).vm.$emit('search', {
@@ -371,11 +377,11 @@ describe('view request lifecycle', () => {
       expect.objectContaining({ categories: undefined }),
       expect.any(AbortSignal),
     )
-
-    wrapper.unmount()
-    wrappers.splice(wrappers.indexOf(wrapper), 1)
-    storeState.categoryMode = 'all'
-    storeState.subscribedCategories = []
+    expect(wrapper.findAll('.notice-card-stub').map((card) => card.text())).toEqual([
+      '考试通知',
+      '毕业通知',
+      '其他通知',
+    ])
   })
 
   it('sends hasDeadline=false for the no-deadline advanced filter', async () => {

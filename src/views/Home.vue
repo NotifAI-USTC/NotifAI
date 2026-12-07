@@ -220,7 +220,9 @@ function buildServerParams(
 }
 
 function getQueryKey(context: QueryContext): string {
-  return JSON.stringify(context)
+  const key = JSON.stringify(context)
+  // 旧版多选快照已按“且”丢弃部分通知，不能作为“或”查询的离线结果。
+  return context.categories.length > 1 ? `category-any:${key}` : key
 }
 
 function isBlacklisted(notice: NoticeItem, source: string, keywords: string[]): boolean {
@@ -233,10 +235,9 @@ function matchesLocalFilters(notice: NoticeItem, context: QueryContext): boolean
   const source = normalizeNoticeSource(notice.source)
   if (context.source && source !== context.source) return false
   if (context.contentType !== undefined && notice.contentType !== context.contentType) return false
-  // 多选分类必须同时满足（AND）；后端分页参数仍是 OR，这里做防御性收敛。
   if (
     context.categories.length > 0 &&
-    !context.categories.every((category) => notice.categories.includes(category))
+    !context.categories.some((category) => notice.categories.includes(category))
   ) {
     return false
   }
