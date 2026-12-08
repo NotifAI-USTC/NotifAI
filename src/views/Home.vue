@@ -137,6 +137,16 @@ const noticeGrid = ref<HTMLElement | null>(null)
 const virtualContainer = ref<HTMLElement | null>(null)
 const pullDistance = ref(0)
 
+const defaultFeed = computed(() => !searchQuery.value?.trim() && !advancedFilters.value)
+const readIds = computed(() => new Set(store.readIds))
+// 当前卡片保留到下次刷新，便于从详情返回或直接撤销反馈。
+const retainedFeedIds = ref(new Set<string>())
+
+function staysInDefaultFeed({ id }: NoticeItem): boolean {
+  return retainedFeedIds.value.has(id) ||
+    (!readIds.value.has(id) && feedback.interests[id] !== 'not_interested')
+}
+
 let loadedQueryKey = ''
 let pullStartY: number | null = null
 let searchTimer: ReturnType<typeof setTimeout> | null = null
@@ -410,11 +420,7 @@ async function fetchPage(
   }
 }
 
-/**
- * 读取一批服务端页面。高级搜索中的标签和屏蔽词属于本地状态，不能完全
- * 依赖后端分页结果；当第一页没有匹配项时，继续扫描有限的
- * 后续页面，避免首页误报“暂无通知”。
- */
+/** 有客户端过滤条件时，跳过整页未命中的结果，但限制单次扫描的页数。 */
 async function fetchBatch(
   context: QueryContext,
   startCursor: string | null,
@@ -436,14 +442,14 @@ async function fetchBatch(
     }
   }
 
-  const shouldScan = hasLocalFilters(context)
+  const browsingDefault = defaultFeed.value
+  const shouldScan = browsingDefault || hasLocalFilters(context)
   const maxPages = shouldScan ? MAX_PAGES_PER_BATCH : 1
   let cursor = startCursor
   let page = startPage
   let mode = startMode
   let total = 0
   let finished = false
-  let scanPaused = false
   let invalidItemCount = 0
   let pagesFetched = 0
   let items: NoticeItem[] = []
@@ -460,11 +466,9 @@ async function fetchBatch(
     total = result.total
     invalidItemCount += result.invalidItemCount
 
-    if (finished || !shouldScan || items.length > 0) break
-  }
-
-  if (shouldScan && items.length === 0 && !finished) {
-    scanPaused = pagesFetched >= maxPages
+    if (finished || result.items.some((notice) => !browsingDefault || staysInDefaultFeed(notice))) {
+      break
+    }
   }
 
   return {
@@ -473,7 +477,7 @@ async function fetchBatch(
     nextCursor: mode === 'cursor' ? cursor : null,
     paginationMode: mode,
     finished,
-    scanPaused,
+    scanPaused: shouldScan && !finished && pagesFetched === maxPages,
     stale: false,
     total,
     invalidItemCount,
@@ -508,6 +512,7 @@ async function loadInitial(options: LoadInitialOptions = {}): Promise<void> {
   }
 
   const controller = startNoticeRequest()
+  retainedFeedIds.value.clear()
 
   requestError.value = ''
   let hasVisibleData = hasCurrentData
@@ -735,6 +740,7 @@ function clearAdvancedSearch(): void {
 }
 
 function goToDetail(id: string): void {
+  if (defaultFeed.value) retainedFeedIds.value.add(id)
   router.push({ name: 'Detail', params: { id } })
 }
 
@@ -782,7 +788,10 @@ const filteredNotices = computed(() => {
   // fetchBatch 会提前过滤以决定是否继续扫描分页；这里再过滤一次，
   // 让用户在当前页直接标记已读、收藏、加标签或修改屏蔽词后，列表能
   // 立即反映本地状态，而不必重新请求首页。
-  const visibleNotices = applyClientFilters(notices.value, buildQueryContext())
+  const matchingNotices = applyClientFilters(notices.value, buildQueryContext())
+  const visibleNotices = defaultFeed.value
+    ? matchingNotices.filter(staysInDefaultFeed)
+    : matchingNotices
 
   // 置顶通知浮动到列表顶部：
   // 最近置顶的排最前，非置顶项保留服务端顺序（发布日期倒序）。
@@ -802,15 +811,13 @@ const filteredNotices = computed(() => {
   })
 })
 
-const showRecommendations = computed(() =>
-  recommendationEligible.value && !searchQuery.value?.trim() && !advancedFilters.value,
-)
+const showRecommendations = computed(() => recommendationEligible.value && defaultFeed.value)
 const recommendedItems = computed(() => {
   const items = recommendationResult.value?.items ?? []
   const keywords = store.blacklistKeywords
-  return keywords.length
-    ? items.filter((notice) => !isBlacklisted(notice, normalizeNoticeSource(notice.source), keywords))
-    : items
+  return items.filter((notice) =>
+    staysInDefaultFeed(notice) && !isBlacklisted(notice, normalizeNoticeSource(notice.source), keywords),
+  )
 })
 
 /** 首页统一列表：置顶在前，其次推荐通知，最后普通通知；同一通知只出现一次。 */
@@ -904,8 +911,12 @@ const dismissalDialog = ref<InstanceType<typeof RecommendationDismissalDialog> |
 function handleInterest(notice: NoticeItem, value: 'interested' | 'not_interested'): void {
   const userId = recommendationUserId.value
   if (!userId) return
-  if (value === 'not_interested') void dismissalDialog.value?.open(notice)
-  else void feedback.toggle(userId, notice.id, value)
+  if (value === 'not_interested') {
+    if (defaultFeed.value) retainedFeedIds.value.add(notice.id)
+    void dismissalDialog.value?.open(notice)
+  } else {
+    void feedback.toggle(userId, notice.id, value)
+  }
 }
 
 let scrollAnchorToken = 0
@@ -944,6 +955,7 @@ watch(displayNotices, (next, previous) => {
 
 watch(recommendationUserId, () => {
   stopFeedbackLoads()
+  retainedFeedIds.value.clear()
   feedback.reset()
 }, { flush: 'sync' })
 watch(renderedFeedbackIds, () => void loadRenderedFeedback(), { flush: 'post', immediate: true })
@@ -1350,7 +1362,7 @@ onBeforeUnmount(() => {
       </div>
 
       <AppBanner
-        v-if="finished && filteredNotices.length > 0 && !requestError"
+        v-if="finished && displayNotices.length > 0 && !requestError"
         type="info"
         variant="tonal"
         density="compact"
@@ -1362,7 +1374,8 @@ onBeforeUnmount(() => {
 
       <v-card
         v-if="
-          filteredNotices.length === 0 &&
+          finished &&
+          displayNotices.length === 0 &&
           !loading &&
           !requestError &&
           !scanPaused &&

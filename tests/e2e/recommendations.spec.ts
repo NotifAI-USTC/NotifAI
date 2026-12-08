@@ -136,6 +136,68 @@ test('shows a notice once when it is both recommended and in the ordinary feed',
   expect((await cardLabels(page)).slice(0, 2)).toEqual([label, recommendedLinks[0]])
 })
 
+test('refresh hides read and dismissed notices but search and filters can find them', async ({ page }) => {
+  const [read, dismissed, unread] = mockFetchNotices({}).items
+  await installAccount(page, alice, true)
+  const open = (title: string) => page.getByRole('link', { name: `打开通知：${title}`, exact: true })
+  let interest: 'not_interested' | null = null
+  await page.route(recommendationsUrl, (route) => route.fulfill({
+    json: { source: 'gorse', items: [read, dismissed, unread] },
+  }))
+  await page.route(feedbackQueryUrl, (route) => {
+    const { ids } = route.request().postDataJSON() as { ids: string[] }
+    return route.fulfill({ json: {
+      enabled: true,
+      items: interest && ids.includes(dismissed!.id) ? { [dismissed!.id]: interest } : {},
+    } })
+  })
+  await page.route(`**/api/me/recommendation-feedback/${dismissed!.id}`, (route) => {
+    interest = route.request().postDataJSON().interest
+    return route.fulfill({ json: { enabled: true, interest } })
+  })
+
+  await page.goto('/#/')
+  const dismissedCard = cards(page).filter({ has: open(dismissed!.title) })
+  await dismissedCard.getByRole('button', { name: '不感兴趣', exact: true }).press('Enter')
+  await page.getByRole('dialog', { name: '为什么不感兴趣？' }).getByRole('button', { name: '跳过原因' }).click()
+  await expect(dismissedCard.getByRole('button', { name: '不感兴趣', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await open(read!.title).press('Enter')
+  await expect(page.locator('.detail-title')).toHaveText(read!.title)
+  await page.getByRole('button', { name: '返回上一页' }).press('Enter')
+  await expect(open(read!.title)).toBeVisible()
+
+  await page.locator('.notice-grid').evaluate((grid) => {
+    grid.scrollTop = 0
+    for (const [type, clientY] of [['touchstart', 0], ['touchmove', 100], ['touchend', 100]] as const) {
+      const touch = new Touch({ identifier: 1, target: grid, clientY })
+      grid.dispatchEvent(new TouchEvent(type, { touches: type === 'touchend' ? [] : [touch] }))
+    }
+  })
+  await expect(open(read!.title)).toHaveCount(0)
+  await expect(open(dismissed!.title)).toHaveCount(0)
+  await expect(open(unread!.title)).toBeVisible()
+
+  await page.reload()
+  await expect(page.getByRole('button', { name: '不感兴趣', exact: true }).first()).toBeVisible()
+  await expect(open(read!.title)).toHaveCount(0)
+  await expect(open(dismissed!.title)).toHaveCount(0)
+  await expect(open(unread!.title)).toBeVisible()
+
+  const search = page.getByPlaceholder(/搜索通知/)
+  await search.fill(dismissed!.title)
+  await expect(open(dismissed!.title)).toBeVisible()
+  await search.fill(read!.title)
+  await expect(open(read!.title)).toBeVisible()
+  await expect(open(dismissed!.title)).toHaveCount(0)
+  await search.fill('')
+
+  await page.getByRole('button', { name: '打开高级搜索' }).click()
+  await page.getByRole('button', { name: '已读', exact: true }).click()
+  await page.getByRole('button', { name: '搜索', exact: true }).click()
+  await expect(open(read!.title)).toBeVisible()
+  await expect(open(unread!.title)).toHaveCount(0)
+})
+
 test('keeps a pinned notice above the recommendations', async ({ page }) => {
   await installAccount(page, alice, true)
   const target = mockFetchNotices({}).items.find(({ id }) => !recommended.some((item) => item.id === id))!

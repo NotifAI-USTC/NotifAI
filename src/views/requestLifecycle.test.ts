@@ -180,6 +180,7 @@ describe('view request lifecycle', () => {
     storeState.categoryMode = 'all'
     storeState.subscribedCategories = []
     storeState.blacklistKeywords = []
+    storeState.readIds = []
   })
 
   afterEach(() => {
@@ -292,6 +293,21 @@ describe('view request lifecycle', () => {
       expect.any(AbortSignal),
     )
     expect(wrapper.text()).not.toContain('通知加载失败')
+  })
+
+  it('skips a fully read page to find unread notices in the default feed', async () => {
+    const read = makeNotice({ id: 'read', title: '已读通知' })
+    const unread = makeNotice({ id: 'unread', title: '未读通知' })
+    mocks.storeState!.readIds = [read.id]
+    mocks.fetchNotices
+      .mockResolvedValueOnce({ items: [read], total: 2, nextCursor: 'cursor-2' })
+      .mockResolvedValueOnce({ items: [unread], total: 2, nextCursor: null })
+
+    const wrapper = shallowMount(Home, { global: { stubs } })
+    wrappers.push(wrapper)
+    await flushPromises()
+
+    expect(wrapper.findAll('.notice-card-stub').map((card) => card.text())).toEqual(['未读通知'])
   })
 
   it('keeps a short offset page eligible for loading more', async () => {
