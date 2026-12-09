@@ -79,14 +79,48 @@ void main() {
       noticeIdFromUri(Uri.parse('$web/n/abc_123'), webBaseUrl: web),
       'abc_123',
     );
+    expect(
+      noticeIdFromUri(
+        Uri.parse('http://notifai.top/#/detail/abc_123'),
+        webBaseUrl: web,
+      ),
+      'abc_123',
+    );
     for (final link in [
       'https://evil.test/#/detail/abc',
       'notifai://detail/abc/def',
       'notifai://detail/%2Fetc',
       'https://user@notifai.top/#/detail/abc',
       'https://notifai.enthusjast.cc/#/detail/abc',
+      'https://notifai.top:444/#/detail/abc',
+      'http://notifai.top:8080/#/detail/abc',
+      'https://notifai.top/elsewhere/#/detail/abc',
     ]) {
       expect(noticeIdFromUri(Uri.parse(link), webBaseUrl: web), isNull);
+    }
+  });
+
+  test('网站入口只匹配配置的站点首页路径', () {
+    for (final link in [
+      'https://notifai.top',
+      'https://notifai.top/',
+      'http://notifai.top/#/',
+    ]) {
+      expect(
+        isWebsiteRootLink(Uri.parse(link), webBaseUrl: defaultWebBase),
+        isTrue,
+      );
+    }
+    for (final link in [
+      'https://notifai.top.evil.test/',
+      'https://user@notifai.top/',
+      'https://notifai.top:444/',
+      'https://notifai.top/.well-known/assetlinks.json',
+    ]) {
+      expect(
+        isWebsiteRootLink(Uri.parse(link), webBaseUrl: defaultWebBase),
+        isFalse,
+      );
     }
   });
 }

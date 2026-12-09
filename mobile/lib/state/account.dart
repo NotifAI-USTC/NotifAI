@@ -4,6 +4,8 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 
 import '../data/account_api.dart';
+import '../data/local_store.dart';
+import 'recommendations.dart';
 import 'user_settings.dart';
 
 enum AccountStatus {
@@ -18,6 +20,23 @@ enum AccountStatus {
 }
 
 typedef AccountSession = ({String userId, String token});
+typedef OidcFlow = ({Uri browserUrl, String proof});
+
+final _oidcReturnLink = Uri.parse('notifai://auth/complete');
+const _maxRevision = 9007199254740991;
+const _draftWriteNotice = '无法保存本机偏好草稿，请检查设备存储后重试。';
+const _draftCleanupNotice = '无法清除本机偏好草稿，重启后将重新检查。';
+
+class _CloudDraft {
+  _CloudDraft(this.value, this.key, this.revision);
+
+  final UserPreferences value;
+  final String key;
+  final int revision;
+}
+
+/// This link carries no credential, and only asks the active flow to check.
+bool isOidcReturnLink(Uri uri) => uri == _oidcReturnLink;
 
 class AccountController extends ChangeNotifier {
   AccountController({
@@ -26,34 +45,59 @@ class AccountController extends ChangeNotifier {
     required this._readSession,
     required this._writeSession,
     required this._openBrowser,
-  }) {
+    LocalStore? draftStore,
+    String? draftNamespace,
+  }) : assert(draftStore == null || (draftNamespace?.isNotEmpty ?? false)),
+       _draftStore = draftStore,
+       _draftPrefix = draftNamespace == null || draftNamespace.isEmpty
+           ? null
+           : 'account-cloud-draft.v1:${Uri.encodeComponent(draftNamespace)}:' {
+    recommendations = RecommendationController(
+      _api,
+      onIdentityFailure: (session, error) {
+        if (_session == session) unawaited(_identityFailure(error));
+      },
+    );
     _settings.addListener(_settingsChanged);
   }
 
   final AccountApi _api;
+  late final RecommendationController recommendations;
   final UserSettings _settings;
   final Future<AccountSession?> Function() _readSession;
   final Future<void> Function(AccountSession?) _writeSession;
   final Future<void> Function(String) _openBrowser;
+  final LocalStore? _draftStore;
+  final String? _draftPrefix;
+  final _oidcBrowserReturns = StreamController<void>.broadcast();
+
+  Stream<void> get oidcBrowserReturns => _oidcBrowserReturns.stream;
+
+  void notifyOidcBrowserReturn() {
+    if (!_disposed) _oidcBrowserReturns.add(null);
+  }
 
   AccountSession? _session;
   AccountUser? _user;
   AccountStatus _status = AccountStatus.guest;
   Timer? _timer;
   bool _busy = false;
+  bool _retiring = false;
   bool _sending = false;
   bool _disposed = false;
   bool _applyingCloud = false;
   int _revision = 0;
   String _baseline = '';
-  ({UserPreferences value, String key})? _draft;
+  _CloudDraft? _draft;
+  Future<bool> _draftWrites = Future<bool>.value(true);
+  Future<bool>? _draftWrite;
   UserPreferences? _importCandidate;
   CloudSnapshot? _conflict;
   String? _notice;
 
   AccountUser? get user => _user;
   AccountStatus get status => _status;
-  bool get busy => _busy || _sending;
+  bool get busy => _busy || _sending || _retiring;
   bool get hasImportCandidate =>
       _settings.profileReady &&
       _importCandidate != null &&
@@ -68,7 +112,98 @@ class AccountController extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
-  String _key(UserPreferences value) => jsonEncode(projectCloudSettings(value));
+  String _key(UserPreferences value) {
+    final settings = projectCloudSettings(value);
+    // JSON object order is immaterial, including numeric-looking notice IDs.
+    for (final key in const ['starredFolderMap', 'customTags']) {
+      final map = settings[key] as Map<String, Object?>;
+      if (map.length > 1) {
+        settings[key] = {for (final id in map.keys.toList()..sort()) id: map[id]};
+      }
+    }
+    return jsonEncode(settings);
+  }
+
+  bool _bounded(String settings) =>
+      settings.length <= maxPreferenceBytes &&
+      (settings.length <= maxPreferenceBytes ~/ 3 ||
+          utf8.encode(settings).length <= maxPreferenceBytes);
+
+  Future<_CloudDraft?> _readDraft(String userId) async {
+    final store = _draftStore;
+    final prefix = _draftPrefix;
+    if (store == null || prefix == null) return null;
+    await _draftWrites;
+    try {
+      final raw = await store.read('$prefix$userId');
+      if (raw is! Map<String, dynamic> || raw.length != 2) return null;
+      final revision = raw['revision'];
+      final settings = raw['settings'];
+      if (revision is! int ||
+          revision < 0 ||
+          revision > _maxRevision ||
+          settings is! String ||
+          !_bounded(settings)) {
+        return null;
+      }
+      final value = parseCloudSettings(jsonDecode(settings));
+      return _CloudDraft(value, _key(value), revision);
+    } on FormatException {
+      return null;
+    } on AccountApiException {
+      return null;
+    }
+  }
+
+  Future<bool>? _persistDraft(AccountSession session, _CloudDraft? draft) {
+    final store = _draftStore;
+    final prefix = _draftPrefix;
+    if (store == null || prefix == null) return null;
+    // Serialize inserts and deletes. Even if the controller is disposed while
+    // a write is queued, the newest edit must follow any earlier cleanup.
+    final write = _draftWrites = _draftWrites.then((_) async {
+      try {
+        if (draft != null && !_bounded(draft.key)) return false;
+        await store.write('$prefix${session.userId}', draft == null ? null : {
+          'revision': draft.revision,
+          'settings': draft.key,
+        });
+        return true;
+      } catch (_) {
+        return false;
+      }
+    });
+    _draftWrite = write;
+    unawaited(write.then((saved) {
+      if (_disposed || _session != session || _draftWrite != write) return;
+      if (saved) {
+        _draftWrite = null;
+        if (_notice != _draftWriteNotice && _notice != _draftCleanupNotice) return;
+        _notice = null;
+      } else {
+        _notice = draft == null ? _draftCleanupNotice : _draftWriteNotice;
+      }
+      _emit();
+    }));
+    return write;
+  }
+
+  void _setDraft(AccountSession session, _CloudDraft draft) {
+    _draft = draft;
+    _persistDraft(session, draft);
+  }
+
+  bool _finishDraft(_CloudDraft draft) {
+    if (!identical(_draft, draft)) return false;
+    _timer?.cancel();
+    _timer = null;
+    _draft = null;
+    _status = AccountStatus.synced;
+    return true;
+  }
+
+  Future<bool>? _clearDraft(AccountSession session, _CloudDraft draft) =>
+      _finishDraft(draft) ? _persistDraft(session, null) : null;
 
   void _rememberGuestPreferences() {
     if (_settings.accountMode || _settings.readOnly) return;
@@ -93,13 +228,14 @@ class AccountController extends ChangeNotifier {
 
   Future<AccountCapabilities> getCapabilities() => _api.getCapabilities();
 
-  Future<String> startOidc() async {
+  Future<OidcFlow> beginOidc() async {
     _requireGuest();
     final flow = await _api.startOidc();
     _requireGuest();
-    await _openBrowser(flow.browserUrl.toString());
-    return flow.proof;
+    return flow;
   }
+
+  Future<void> openOidcInBrowser(Uri url) => _openBrowser(url.toString());
 
   Future<void> finishOidc(String proof, {String? nickname}) => _run(() async {
     _requireGuest();
@@ -192,7 +328,7 @@ class AccountController extends ChangeNotifier {
     } catch (_) {
       _notice = '会话未能保存到系统安全存储，重启后可能需要重新登录。';
     }
-    if (_disposed) return;
+    if (_disposed || _session != session) return;
     try {
       await _loadCloud(session);
     } catch (_) {
@@ -204,37 +340,55 @@ class AccountController extends ChangeNotifier {
 
   Future<void> _loadCloud(AccountSession session) async {
     _status = AccountStatus.loading;
+    recommendations.updateSession(session);
     _emit();
     try {
       final snapshot = await _api.getSettings(session.token, session.userId);
-      if (_disposed) return;
-      _accept(snapshot);
+      if (_disposed || _session != session) return;
+      final stored = await _readDraft(session.userId);
+      if (_disposed || _session != session) return;
+      _observe(snapshot);
+      _draft = stored;
+      _draftWrite = null;
+      if (stored == null) {
+        _status = AccountStatus.synced;
+      } else if (stored.key == _baseline) {
+        await _clearDraft(session, stored);
+        if (_disposed || _session != session) return;
+      } else if (stored.revision == snapshot.revision) {
+        _status = AccountStatus.saving;
+      } else {
+        _status = AccountStatus.conflict;
+        _conflict = snapshot;
+      }
       await _settings.switchProfile(
         account: true,
         accountId: session.userId,
-        cloud: snapshot.settings,
+        cloud: _draft?.value ?? snapshot.settings,
       );
     } on AccountApiException catch (error) {
-      if (!_disposed && !await _identityFailure(error)) rethrow;
+      if (!_disposed && _session == session && !await _identityFailure(error)) {
+        rethrow;
+      }
     }
   }
 
-  void _accept(CloudSnapshot snapshot) {
+  void _observe(CloudSnapshot snapshot, {String? key}) {
     _revision = snapshot.revision;
-    _baseline = _key(snapshot.settings ?? UserPreferences.defaults());
+    _baseline = key ?? _key(snapshot.settings ?? UserPreferences.defaults());
     if (_revision != 0) _importCandidate = null;
     _conflict = null;
-    _draft = null;
-    _status = AccountStatus.synced;
   }
 
   Future<void> signOut() => _run(() async {
     final session = _session;
     if (session == null) return;
+    recommendations.updateSession(null);
     try {
       await _api.logout(session.token, session.userId);
     } on AccountApiException catch (error) {
       if (error.code != 'AUTH_REQUIRED' && error.code != 'ACCOUNT_CHANGED') {
+        if (_user?.id == session.userId) recommendations.updateSession(session);
         rethrow;
       }
     }
@@ -245,11 +399,16 @@ class AccountController extends ChangeNotifier {
     if (error.code != 'AUTH_REQUIRED' && error.code != 'ACCOUNT_CHANGED') {
       return false;
     }
-    await _retire(hasUnsynced ? '登录已失效，未同步的账号偏好已丢弃。' : '登录已失效，请重新登录。');
+    await _retire(
+      hasUnsynced && (_draftStore == null || _draftPrefix == null)
+          ? '登录已失效，未同步的账号偏好已丢弃。'
+          : '登录已失效，请重新登录。',
+    );
     return true;
   }
 
   Future<void> _retire(String? notice) async {
+    _retiring = true;
     _timer?.cancel();
     _timer = null;
     _session = null;
@@ -257,18 +416,25 @@ class AccountController extends ChangeNotifier {
     _revision = 0;
     _baseline = '';
     _draft = null;
+    _draftWrite = null;
     _conflict = null;
     _importCandidate = null;
     _notice = notice;
     _status = AccountStatus.guest;
+    recommendations.updateSession(null);
+    _emit();
     try {
       await _writeSession(null);
     } catch (_) {
       _notice = '无法清除系统安全存储中的会话，请检查设备存储。';
     }
     if (!_disposed) {
-      await _settings.switchProfile(account: false);
-      _emit();
+      try {
+        await _settings.switchProfile(account: false);
+      } finally {
+        _retiring = false;
+        _emit();
+      }
     }
   }
 
@@ -284,7 +450,7 @@ class AccountController extends ChangeNotifier {
     _busy = true;
     try {
       final current = await _api.getSession(session.token);
-      if (!_disposed && current?.id != session.userId) {
+      if (!_disposed && _session == session && current?.id != session.userId) {
         await _identityFailure(const AccountApiException('AUTH_REQUIRED'));
       }
     } on AccountApiException {
@@ -297,26 +463,28 @@ class AccountController extends ChangeNotifier {
   }
 
   void _settingsChanged() {
+    final session = _session;
     if (_disposed ||
         _applyingCloud ||
-        _session == null ||
+        session == null ||
         !_settings.profileReady ||
-        _settings.accountId != _session?.userId) {
+        _settings.accountId != session.userId) {
       return;
     }
     final value = _settings.value;
     final key = _key(value);
-    if (key == _draft?.key) return;
+    final current = _draft;
+    if (key == current?.key) return;
     final stopped =
         _status == AccountStatus.dirty || _status == AccountStatus.conflict;
     if (!_sending && !stopped && key == _baseline) {
-      if (_draft == null) return;
-      _timer?.cancel();
-      _timer = null;
-      _draft = null;
-      _status = AccountStatus.synced;
+      if (current == null) return;
+      _clearDraft(session, current);
     } else {
-      _draft = (value: value, key: key);
+      _setDraft(
+        session,
+        _CloudDraft(value, key, current?.revision ?? _revision),
+      );
       if (!stopped) {
         _status = AccountStatus.saving;
         _timer?.cancel();
@@ -343,28 +511,42 @@ class AccountController extends ChangeNotifier {
     _sending = true;
     _emit();
     try {
+      final write = _draftWrite;
+      final persisted = write == null || await write;
+      if (_disposed || _session != session || !identical(_draft, pending)) {
+        return;
+      }
+      if (!persisted) {
+        _status = AccountStatus.dirty;
+        return;
+      }
       final result = await _api.putSettings(
         session.token,
         session.userId,
-        _revision,
+        pending.revision,
         pending.value,
       );
-      if (_disposed) return;
+      if (_disposed || _session != session) return;
       if (result.settings == null || _key(result.settings!) != pending.key) {
         throw const AccountApiException('INVALID_RESPONSE');
       }
-      _revision = result.revision;
-      _baseline = pending.key;
-      _importCandidate = null;
-      _conflict = null;
-      if (_draft?.key == pending.key) {
-        _timer?.cancel();
-        _timer = null;
-        _draft = null;
-        _status = AccountStatus.synced;
+      _observe(result, key: pending.key);
+      final latest = _draft;
+      if (identical(latest, pending)) {
+        await _clearDraft(session, pending);
+      } else if (latest != null) {
+        // A newer edit may have arrived while PUT was in flight. Only this
+        // confirmed write allows rebasing it, and it needs its own acknowledgement.
+        _setDraft(
+          session,
+          _CloudDraft(latest.value, latest.key, result.revision),
+        );
       }
     } on AccountApiException catch (error) {
-      if (_disposed || await _identityFailure(error)) return;
+      if (_disposed || _session != session) return;
+      if (await _identityFailure(error) || _disposed || _session != session) {
+        return;
+      }
       _timer?.cancel();
       _timer = null;
       if (error.code == 'REVISION_CONFLICT') {
@@ -377,6 +559,7 @@ class AccountController extends ChangeNotifier {
         _conflict = null;
       }
     } catch (_) {
+      if (_disposed || _session != session) return;
       _timer?.cancel();
       _timer = null;
       _status = AccountStatus.dirty;
@@ -398,7 +581,15 @@ class AccountController extends ChangeNotifier {
   }
 
   Future<void> retrySave() async {
-    if (busy || _status != AccountStatus.dirty) return;
+    final session = _session;
+    final pending = _draft;
+    if (busy ||
+        _status != AccountStatus.dirty ||
+        session == null ||
+        pending == null) {
+      return;
+    }
+    if (_draftWrite != null) _persistDraft(session, pending);
     _status = AccountStatus.saving;
     await _flush();
   }
@@ -406,9 +597,17 @@ class AccountController extends ChangeNotifier {
   Future<void> _readConflict(AccountSession session) async {
     try {
       final snapshot = await _api.getSettings(session.token, session.userId);
-      if (!_disposed) _conflict = snapshot;
+      if (_disposed || _session != session) return;
+      final pending = _draft;
+      final key = _key(snapshot.settings ?? UserPreferences.defaults());
+      if (pending != null && pending.key == key) {
+        _observe(snapshot, key: key);
+        await _clearDraft(session, pending);
+      } else {
+        _conflict = snapshot;
+      }
     } on AccountApiException catch (error) {
-      if (!_disposed) {
+      if (!_disposed && _session == session) {
         _conflict = null;
         await _identityFailure(error);
       }
@@ -424,21 +623,43 @@ class AccountController extends ChangeNotifier {
 
   Future<void> useCloudVersion() => _run(() async {
     final session = _session;
-    if (_status != AccountStatus.conflict || session == null) return;
+    final pending = _draft;
+    if (_status != AccountStatus.conflict || session == null || pending == null) {
+      return;
+    }
     final expected = _settings.value;
     CloudSnapshot snapshot;
     try {
       snapshot = await _api.getSettings(session.token, session.userId);
     } on AccountApiException catch (error) {
-      if (!_disposed && !await _identityFailure(error)) rethrow;
+      if (!_disposed && _session == session && !await _identityFailure(error)) {
+        rethrow;
+      }
       return;
     }
-    if (_disposed) return;
+    if (_disposed || _session != session) return;
+    const changed = '偏好在读取云端版本时已更改，请重试';
+    if (!identical(_draft, pending) || !identical(_settings.value, expected)) {
+      throw StateError(changed);
+    }
+    // Do not discard the in-memory version if its durable backup cannot be
+    // removed; otherwise it could be unexpectedly restored on the next launch.
+    final removal = _persistDraft(session, null);
+    if (removal != null && !await removal) throw StateError(_draftCleanupNotice);
+    if (_disposed || _session != session) return;
+    if (!identical(_draft, pending)) throw StateError(changed);
     _applyingCloud = true;
     try {
       await _settings.replaceCloud(snapshot.settings, expected: expected);
+      if (_disposed || _session != session) return;
       _importCandidate = null;
-      _accept(snapshot);
+      _observe(snapshot);
+      _finishDraft(pending);
+    } catch (_) {
+      if (!_disposed && _session == session && identical(_draft, pending)) {
+        await _persistDraft(session, pending);
+      }
+      rethrow;
     } finally {
       _applyingCloud = false;
       _settingsChanged();
@@ -446,10 +667,15 @@ class AccountController extends ChangeNotifier {
   });
 
   Future<void> overwriteCloud() async {
-    if (busy || !canOverwrite) return;
-    _revision = _conflict!.revision;
-    // Compare subsequent edits against the actual known server version.
-    _baseline = _key(_conflict!.settings ?? UserPreferences.defaults());
+    final session = _session;
+    final pending = _draft;
+    if (busy || !canOverwrite || session == null || pending == null) return;
+    final conflict = _conflict!;
+    _observe(conflict);
+    _setDraft(
+      session,
+      _CloudDraft(pending.value, pending.key, conflict.revision),
+    );
     _status = AccountStatus.saving;
     await _flush();
   }
@@ -459,6 +685,8 @@ class AccountController extends ChangeNotifier {
     _disposed = true;
     _timer?.cancel();
     _settings.removeListener(_settingsChanged);
+    unawaited(_oidcBrowserReturns.close());
+    recommendations.dispose();
     _api.dispose();
     super.dispose();
   }

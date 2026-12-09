@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -10,6 +11,7 @@ import 'package:notifai_mobile/state/account.dart';
 import 'package:notifai_mobile/state/user_settings.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+const endpoint = 'session.v1:https://api.notifai.top/api|https://notifai.top';
 const id = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 const token = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
 const accountJson = {'id': id, 'username': 'tester', 'displayName': 'Tester'};
@@ -22,7 +24,10 @@ http.Response snapshot(int revision, UserPreferences? settings) =>
         'settings': settings == null ? null : projectCloudSettings(settings),
       }),
       200,
-      headers: {'etag': '"$revision"', 'content-type': 'application/json; charset=utf-8'},
+      headers: {
+        'etag': '"$revision"',
+        'content-type': 'application/json; charset=utf-8',
+      },
     );
 
 Future<void> waitFor(
@@ -47,6 +52,7 @@ Future<void> waitFor(
 }
 
 void main() {
+  late Directory directory;
   late LocalStore store;
   late UserSettings settings;
   late AccountController account;
@@ -54,16 +60,13 @@ void main() {
   late FutureOr<http.Response> Function(http.Request) handle;
   late String? browserUrl;
 
-  setUp(() async {
-    sqfliteFfiInit();
+  Future<void> openController(String draftNamespace) async {
     store = await LocalStore.open(
-      path: inMemoryDatabasePath,
+      path: '${directory.path}/settings.sqlite',
       factory: databaseFactoryFfi,
     );
     settings = UserSettings(store);
     await settings.initialize();
-    session = null;
-    browserUrl = null;
     account = AccountController(
       api: AccountApi(
         baseUrl: 'https://api.notifai.top/api',
@@ -74,13 +77,33 @@ void main() {
       readSession: () async => session,
       writeSession: (value) async => session = value,
       openBrowser: (url) async => browserUrl = url,
+      draftStore: store,
+      draftNamespace: draftNamespace,
     );
-  });
+  }
 
-  tearDown(() async {
+  Future<void> closeController() async {
     account.dispose();
     settings.dispose();
     await store.close();
+  }
+
+  Future<void> restart({String draftNamespace = endpoint}) async {
+    await closeController();
+    await openController(draftNamespace);
+  }
+
+  setUp(() async {
+    sqfliteFfiInit();
+    directory = await Directory.systemTemp.createTemp('notifai-account-test');
+    session = null;
+    browserUrl = null;
+    await openController(endpoint);
+  });
+
+  tearDown(() async {
+    await closeController();
+    await directory.delete(recursive: true);
   });
 
   test(
@@ -111,13 +134,17 @@ void main() {
           _ => throw StateError('unexpected path ${request.url.path}'),
         };
       };
-      final proof = await account.startOidc();
+      final flow = await account.beginOidc();
       expect(
-        browserUrl,
+        flow.browserUrl.toString(),
         'https://api.notifai.top/api/auth/sso/oidc/start?app=$launch',
       );
+      expect(flow.proof, token);
+      expect(browserUrl, isNull);
+      await account.openOidcInBrowser(flow.browserUrl);
+      expect(browserUrl, flow.browserUrl.toString());
       expect(session, isNull);
-      await account.finishOidc(proof);
+      await account.finishOidc(flow.proof);
       expect(account.status, AccountStatus.synced);
       expect(account.user?.id, id);
       expect(session, (userId: id, token: token));
@@ -262,11 +289,194 @@ void main() {
     session = (userId: id, token: token);
     await account.restore();
     await settings.toggleImportant('local');
-    await waitFor(account, () => account.status == AccountStatus.dirty && !account.busy);
+    await waitFor(
+      account,
+      () => account.status == AccountStatus.dirty && !account.busy,
+    );
     await settings.toggleImportant('local');
     expect(settings.value.importantIds, isEmpty);
     await account.retrySave();
     expect(writes, 2);
     expect(account.status, AccountStatus.conflict);
+  });
+
+  test('latest draft survives reopening storage and an unavailable cloud load', () async {
+    await settings.toggleImportant('guest');
+    final initial = UserPreferences.defaults();
+    final firstPut = Completer<void>();
+    final firstReply = Completer<http.Response>();
+    final revisions = <String?>[];
+    var cloudRevision = 1;
+    var cloudPreferences = initial;
+    var canRead = true;
+    handle = (request) {
+      if (request.url.path.endsWith('/session')) {
+        return http.Response(jsonEncode(accountJson), 200);
+      }
+      if (request.method != 'PUT') {
+        return canRead
+            ? snapshot(cloudRevision, cloudPreferences)
+            : http.Response('{"detail":"ACCOUNT_STORAGE_UNAVAILABLE"}', 503);
+      }
+      revisions.add(request.headers['If-Match']);
+      if (revisions.length == 1) {
+        firstPut.complete();
+        return firstReply.future;
+      }
+      if (revisions.length == 2) throw http.ClientException('Offline');
+      cloudRevision++;
+      cloudPreferences = parseCloudSettings((jsonDecode(request.body) as Map)['settings']);
+      return snapshot(cloudRevision, cloudPreferences);
+    };
+    session = (userId: id, token: token);
+    await account.restore();
+    await settings.toggleImportant('older');
+    await firstPut.future.timeout(const Duration(seconds: 3));
+    await settings.toggleImportant('latest');
+    await settings.toggleImportant('older');
+    cloudRevision = 2;
+    cloudPreferences = initial.copyWith(importantIds: ['older']);
+    firstReply.complete(snapshot(cloudRevision, cloudPreferences));
+    await waitFor(account, () => account.status == AccountStatus.dirty && !account.busy);
+    expect(revisions, ['"1"', '"2"']);
+
+    canRead = false;
+    await restart();
+    await account.restore();
+    expect(account.status, AccountStatus.unavailable);
+    expect(settings.accountMode, isTrue);
+    expect(settings.value.importantIds, isEmpty);
+
+    canRead = true;
+    await account.restore();
+    await waitFor(account, () => account.status == AccountStatus.synced && !account.busy);
+    expect(revisions, ['"1"', '"2"', '"2"']);
+    expect(cloudPreferences.importantIds, ['latest']);
+    expect(settings.value.importantIds, ['latest']);
+  });
+
+  test('restored draft conflicts with a newer revision until explicitly discarded', () async {
+    final initial = UserPreferences.defaults();
+    var cloudRevision = 1;
+    var writes = 0;
+    handle = (request) {
+      if (request.url.path.endsWith('/session')) {
+        return http.Response(jsonEncode(accountJson), 200);
+      }
+      if (request.method == 'PUT') {
+        writes++;
+        throw http.ClientException('Offline');
+      }
+      return snapshot(cloudRevision, cloudRevision == 1
+          ? initial
+          : initial.copyWith(importantIds: ['remote']));
+    };
+    session = (userId: id, token: token);
+    await account.restore();
+    await settings.toggleImportant('local');
+    await waitFor(account, () => account.status == AccountStatus.dirty && !account.busy);
+
+    cloudRevision = 2;
+    await restart();
+    await account.restore();
+    expect(account.status, AccountStatus.conflict);
+    expect(account.canOverwrite, isTrue);
+    expect(settings.value.importantIds, ['local']);
+    expect(writes, 1);
+
+    await account.useCloudVersion();
+    await restart();
+    await account.restore();
+    expect(account.status, AccountStatus.synced);
+    expect(settings.value.importantIds, ['remote']);
+    expect(writes, 1);
+  });
+
+  test('a matching cloud version confirms a draft even after a lost PUT response', () async {
+    var cloudRevision = 1;
+    var cloudPreferences = UserPreferences.defaults();
+    var writes = 0;
+    handle = (request) {
+      if (request.url.path.endsWith('/session')) {
+        return http.Response(jsonEncode(accountJson), 200);
+      }
+      if (request.method == 'PUT') {
+        writes++;
+        cloudRevision++;
+        cloudPreferences = parseCloudSettings((jsonDecode(request.body) as Map)['settings']);
+        throw http.ClientException('Lost response after server commit');
+      }
+      return snapshot(cloudRevision, cloudPreferences);
+    };
+    session = (userId: id, token: token);
+    await account.restore();
+    await settings.toggleImportant('local');
+    await waitFor(account, () => account.status == AccountStatus.dirty && !account.busy);
+
+    await restart();
+    await account.restore();
+    expect(account.status, AccountStatus.synced);
+    expect(account.hasUnsynced, isFalse);
+    expect(settings.value.importantIds, ['local']);
+
+    cloudRevision++;
+    cloudPreferences = cloudPreferences.copyWith(importantIds: ['remote']);
+    await restart();
+    await account.restore();
+    expect(account.status, AccountStatus.synced);
+    expect(settings.value.importantIds, ['remote']);
+    expect(writes, 1);
+  });
+
+  test('draft is not restored for another identity or endpoint after sign-out', () async {
+    const otherId = 'cccccccccccccccccccccccccccccccc';
+    final initial = UserPreferences.defaults();
+    var currentId = id;
+    var cloudRevision = 1;
+    var writes = 0;
+    handle = (request) {
+      if (request.url.path.endsWith('/session')) {
+        return http.Response(jsonEncode({...accountJson, 'id': currentId}), 200);
+      }
+      if (request.url.path.endsWith('/logout')) return http.Response('', 204);
+      if (request.method == 'PUT') {
+        writes++;
+        throw http.ClientException('Offline');
+      }
+      return snapshot(cloudRevision, initial);
+    };
+    session = (userId: id, token: token);
+    await account.restore();
+    await settings.toggleImportant('private-draft');
+    await waitFor(account, () => account.status == AccountStatus.dirty && !account.busy);
+    await account.signOut();
+    expect(settings.accountMode, isFalse);
+    expect(settings.value.importantIds, isEmpty);
+
+    currentId = otherId;
+    session = (userId: id, token: token);
+    await restart();
+    await account.restore();
+    expect(account.status, AccountStatus.guest);
+    expect(settings.value.importantIds, isEmpty);
+    session = (userId: otherId, token: token);
+    await account.restore();
+    expect(account.user?.id, otherId);
+    expect(account.status, AccountStatus.synced);
+    expect(settings.value.importantIds, isEmpty);
+
+    currentId = id;
+    session = (userId: id, token: token);
+    await restart(draftNamespace: 'session.v1:https://other.example/api|https://other.example');
+    await account.restore();
+    expect(account.status, AccountStatus.synced);
+    expect(settings.value.importantIds, isEmpty);
+
+    cloudRevision = 2;
+    await restart();
+    await account.restore();
+    expect(account.status, AccountStatus.conflict);
+    expect(settings.value.importantIds, ['private-draft']);
+    expect(writes, 1);
   });
 }

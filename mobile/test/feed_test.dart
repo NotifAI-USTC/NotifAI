@@ -264,6 +264,81 @@ void main() {
     expect(feed!.visible.map((n) => n.id), ['course', 'award']);
     expect(feed!.keyword, isEmpty);
   });
+
+  test('搜索词和高级筛选可独立更改和清除', () async {
+    await settings.markRead('read-award');
+    final dataset = [
+      notice('course', '课程安排'),
+      notice('read-award', '已读奖学金'),
+      notice('award', '奖学金'),
+    ];
+    handle = (request) async {
+      final keyword = request.uri.queryParameters['keyword'];
+      final items = dataset
+          .where((n) => keyword == null || n.title.contains(keyword))
+          .toList();
+      respond(request, items, items.length);
+    };
+    feed = NoticeFeed(repository, settings);
+    await feed!.apply(const FeedFilters(keyword: '课程', isRead: false));
+    await feed!.search('奖学金');
+    expect(feed!.visible.map((n) => n.id), ['award']);
+    await feed!.search('');
+    expect(feed!.visible.map((n) => n.id), ['course', 'award']);
+    await feed!.apply(const FeedFilters(keyword: '奖学金'));
+    expect(feed!.filters, isNull);
+    expect(feed!.visible.map((n) => n.id), ['read-award', 'award']);
+  });
+  test('标记已读后当前卡片仍保留；刷新隐藏已读，搜索和已读筛选仍能找回', () async {
+    final dataset = [notice('course', '课程安排'), notice('award', '奖学金')];
+    handle = (request) async {
+      final keyword = request.uri.queryParameters['keyword'];
+      final items = dataset
+          .where((n) => keyword == null || n.title.contains(keyword))
+          .toList();
+      respond(request, items, items.length);
+    };
+    feed = NoticeFeed(repository, settings);
+    await feed!.refresh();
+    await settings.markRead('course');
+    expect(feed!.visible.map((n) => n.id), ['course', 'award']);
+
+    await feed!.refresh();
+    expect(feed!.visible.map((n) => n.id), ['award']);
+    await feed!.search('课程');
+    expect(feed!.visible.map((n) => n.id), ['course']);
+    await feed!.apply(const FeedFilters(isRead: true));
+    expect(feed!.visible.map((n) => n.id), ['course']);
+    await feed!.apply(null);
+    expect(feed!.visible.map((n) => n.id), ['award']);
+  });
+
+  test('首页跨过全已读页面；离线缓存同样隐藏已读通知', () async {
+    final firstPage = List.generate(15, (i) => notice('read-$i', '已读通知'));
+    await settings.markLoadedRead(firstPage.map((n) => n.id));
+    var offline = false;
+    handle = (request) async {
+      final page = request.uri.queryParameters['page'];
+      respond(
+        request,
+        page == '1' ? firstPage : [notice('unread', '未读通知')],
+        16,
+        status: offline ? 503 : 200,
+      );
+    };
+    feed = NoticeFeed(repository, settings);
+    await feed!.refresh();
+    expect(feed!.visible.map((n) => n.id), ['unread']);
+    expect(feed!.finished, isTrue);
+
+    feed!.dispose();
+    offline = true;
+    feed = NoticeFeed(repository, settings);
+    await feed!.refresh(useCache: true);
+    expect(feed!.visible.map((n) => n.id), ['unread']);
+    expect(feed!.error, contains('503'));
+  });
+
   test('较慢的旧筛选响应不能覆盖新搜索结果', () async {
     final oldStarted = Completer<void>(), releaseOld = Completer<void>();
     handle = (request) async {
@@ -350,10 +425,12 @@ void main() {
   });
 
   test('仅实时非空目录确认失效来源；全失效不退化为全站请求', () async {
-    await settings.update(settings.value.copyWith(
-      subscriptionMode: 'custom',
-      subscribedDepts: ['旧来源'],
-    ));
+    await settings.update(
+      settings.value.copyWith(
+        subscriptionMode: 'custom',
+        subscribedDepts: ['旧来源'],
+      ),
+    );
     final requests = <Uri>[];
     var known = <Map<String, Object>>[];
     handle = (request) async {
@@ -372,7 +449,9 @@ void main() {
     await feed!.refresh();
     expect(requests.last.queryParametersAll['sources[]'], ['旧来源']);
 
-    known = [{'name': '教务处', 'group': '校级部门', 'noticeCount': 1}];
+    known = [
+      {'name': '教务处', 'group': '校级部门', 'noticeCount': 1},
+    ];
     await repository.sources();
     expect(feed!.applyLiveSourceCatalog(), isTrue);
     final count = requests.length;
@@ -383,7 +462,9 @@ void main() {
     expect(feed!.finished, isTrue);
     expect(settings.value.subscribedDepts, ['旧来源']);
 
-    known = [{'name': '旧来源', 'group': '校级部门', 'noticeCount': 1}];
+    known = [
+      {'name': '旧来源', 'group': '校级部门', 'noticeCount': 1},
+    ];
     await repository.sources();
     expect(feed!.applyLiveSourceCatalog(), isTrue);
     await feed!.refresh();

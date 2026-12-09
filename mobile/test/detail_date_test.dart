@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:notifai_mobile/app.dart';
@@ -25,20 +27,35 @@ class FakeDetailRepository extends NoticeRepository {
     cleanContent: '正文内容',
     lastCrawl: '2026-11-07T16:30:00Z',
   );
+  CachedValue<Notice>? detailCache = CachedValue(notice, DateTime.now());
+  CachedValue<Notice>? summaryCache;
+  Future<Notice> Function(String id)? fetch;
 
   @override
-  Future<CachedValue<Notice>?> cachedDetail(String id) async =>
-      CachedValue(notice, DateTime.now());
+  Future<CachedValue<Notice>?> cachedDetail(String id) async => detailCache;
 
   @override
-  Future<Notice> detail(String id) async => notice;
+  Future<CachedValue<Notice>?> cachedSummary(String id) async => summaryCache;
+
+  @override
+  Future<CachedValue<Notice>?> cachedFeedSummary(String id) async => null;
+
+  @override
+  Future<Notice> detail(String id) async {
+    final load = fetch;
+    if (load != null) return load(id);
+    return notice;
+  }
 }
 
 class NoopSettings extends UserSettings {
   NoopSettings(super.store);
+  final reads = <String>[];
 
   @override
-  Future<void> markRead(String id) async {}
+  Future<void> markRead(String id) async {
+    reads.add(id);
+  }
 }
 
 void main() {
@@ -88,5 +105,125 @@ void main() {
         .toString()
         .substring(0, 16);
     expect(find.text('最近抓取：$local'), findsOneWidget);
+  });
+
+  testWidgets('详情滚动后底部操作保持可见且可打开分享', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(375, 540));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: appTheme(Brightness.dark),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: const TextScaler.linear(1.5)),
+          child: child!,
+        ),
+        home: DetailScreen(services: services, id: 'null-date'),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final share = find.byTooltip('分享通知');
+    expect(share, findsOneWidget);
+    final initial = tester.getCenter(share);
+    expect(initial.dy, greaterThan(460));
+    expect(tester.getSize(share).shortestSide, greaterThanOrEqualTo(48));
+    final scrollable = tester.state<ScrollableState>(
+      find.byType(Scrollable).first,
+    );
+    await tester.drag(find.byType(ListView), const Offset(0, -310));
+    await tester.pumpAndSettle();
+    expect(scrollable.position.pixels, greaterThan(0));
+    expect(tester.getCenter(share), initial);
+    expect(find.byTooltip('置顶通知').hitTestable(), findsOneWidget);
+    expect(find.byTooltip('收藏通知').hitTestable(), findsOneWidget);
+    await tester.tap(share.hitTestable());
+    await tester.pumpAndSettle();
+    expect(find.text('复制链接'), findsOneWidget);
+  });
+
+  testWidgets('打开时立即显示摘要，离线后提示正文未缓存且可重试', (tester) async {
+    final preview = Notice.fromJson({
+      ...FakeDetailRepository.notice.toJson(),
+      'title': '列表上的通知标题',
+      'aiSummary': '可离线查看的摘要',
+      'cleanContent': '',
+    });
+    final pending = Completer<Notice>();
+    var attempts = 0;
+    repository.detailCache = null;
+    repository.fetch = (_) {
+      return ++attempts == 1
+          ? pending.future
+          : Future.value(FakeDetailRepository.notice);
+    };
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: DetailScreen(services: services, id: preview.id, preview: preview),
+      ),
+    );
+    expect(find.text(preview.title), findsOneWidget);
+    expect(find.textContaining('正在尝试获取完整详情'), findsOneWidget);
+
+    pending.completeError(const ApiException('离线'));
+    await tester.pumpAndSettle();
+    expect(find.text(preview.title), findsOneWidget);
+    expect(find.text(preview.aiSummary), findsOneWidget);
+    expect(find.textContaining('正文尚未缓存'), findsOneWidget);
+    expect(find.text('暂无原文内容'), findsNothing);
+
+    await tester.tap(find.text('重试'));
+    await tester.pumpAndSettle();
+    expect(find.text(FakeDetailRepository.notice.title), findsOneWidget);
+    expect(find.textContaining('正文尚未缓存'), findsNothing);
+    expect(settings.reads.toSet(), {preview.id});
+  });
+
+  testWidgets('仅有 ID 时显示对应缓存摘要，不读取其他通知', (tester) async {
+    final summary = Notice.fromJson({
+      ...FakeDetailRepository.notice.toJson(),
+      'id': 'correct',
+      'title': '正确的离线摘要',
+      'cleanContent': '',
+    });
+    repository.summaryCache = CachedValue(summary, DateTime.now());
+    repository.fetch = (_) async => FakeDetailRepository.notice;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: DetailScreen(
+          services: services,
+          id: summary.id,
+          preview: FakeDetailRepository.notice,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text(summary.title), findsOneWidget);
+    expect(find.text(FakeDetailRepository.notice.title), findsNothing);
+    expect(find.textContaining('详情 ID 与请求不一致'), findsOneWidget);
+    expect(settings.reads, [summary.id]);
+  });
+
+  testWidgets('较旧的完整缓存仍优先于列表摘要', (tester) async {
+    final full = FakeDetailRepository.notice;
+    repository.detailCache = CachedValue(full, DateTime.utc(2000));
+    repository.fetch = (_) async => throw const ApiException('离线');
+    final preview = Notice.fromJson({
+      ...full.toJson(),
+      'title': '列表上的新摘要',
+      'cleanContent': '',
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: DetailScreen(services: services, id: full.id, preview: preview),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text(full.title), findsOneWidget);
+    expect(find.text(preview.title), findsNothing);
+    expect(find.textContaining('较旧的详情缓存'), findsOneWidget);
+    expect(find.textContaining('正文尚未缓存'), findsNothing);
   });
 }

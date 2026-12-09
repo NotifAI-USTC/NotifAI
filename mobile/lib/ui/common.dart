@@ -5,10 +5,15 @@ import '../data/models.dart';
 
 void showMessage(BuildContext context, String message, {bool error = false}) {
   if (!context.mounted) return;
+  final colors = error ? Theme.of(context).colorScheme : null;
   ScaffoldMessenger.of(context).showSnackBar(
     SnackBar(
-      content: Text(message),
-      backgroundColor: error ? Theme.of(context).colorScheme.error : null,
+      content: Text(
+        message,
+        style: colors == null ? null : TextStyle(color: colors.onError),
+      ),
+      backgroundColor: colors?.error,
+      closeIconColor: colors?.onError,
       showCloseIcon: true,
     ),
   );
@@ -48,6 +53,9 @@ class ErrorNotice extends StatelessWidget {
             ),
             if (onRetry != null)
               TextButton.icon(
+                style: TextButton.styleFrom(
+                  foregroundColor: Theme.of(context).colorScheme.onErrorContainer,
+                ),
                 onPressed: onRetry,
                 icon: const Icon(Icons.refresh),
                 label: const Text('重试'),

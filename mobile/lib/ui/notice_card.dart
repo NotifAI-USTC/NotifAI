@@ -13,11 +13,15 @@ class NoticeCard extends StatelessWidget {
     required this.services,
     this.onOpen,
     this.showActions = true,
+    this.recommended = false,
+    this.footer,
   });
   final Notice notice;
   final AppServices services;
   final VoidCallback? onOpen;
   final bool showActions;
+  final bool recommended;
+  final Widget? footer;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -44,8 +48,11 @@ class NoticeCard extends StatelessWidget {
                   () => Navigator.push(
                     context,
                     MaterialPageRoute<void>(
-                      builder: (_) =>
-                          DetailScreen(services: services, id: notice.id),
+                      builder: (_) => DetailScreen(
+                        services: services,
+                        id: notice.id,
+                        preview: notice,
+                      ),
                     ),
                   ),
               child: Padding(
@@ -105,6 +112,7 @@ class NoticeCard extends StatelessWidget {
                       spacing: 6,
                       runSpacing: 6,
                       children: [
+                        if (recommended) const _Badge(text: '为你推荐'),
                         if (notice.contentType != null)
                           _Badge(
                             text:
@@ -128,6 +136,11 @@ class NoticeCard extends StatelessWidget {
                 ),
               ),
             ),
+            if (footer != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(8, 0, 8, 4),
+                child: footer,
+              ),
             if (showActions)
               Padding(
                 padding: const EdgeInsets.fromLTRB(8, 0, 8, 4),

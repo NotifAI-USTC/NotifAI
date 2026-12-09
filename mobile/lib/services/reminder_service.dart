@@ -104,8 +104,8 @@ class ReminderService extends ChangeNotifier {
       _error = '本地定时提醒仅支持 Android 和 iOS';
       return;
     }
-    timezone_data.initializeTimeZones();
-    await _updateTimezone();
+    await _updateTimezone(initialize: true);
+    if (_disposed) return;
     final initialized = await _plugin.initialize(
       settings: const InitializationSettings(
         android: AndroidInitializationSettings('ic_stat_notifai'),
@@ -119,8 +119,9 @@ class ReminderService extends ChangeNotifier {
           _openPayload(response.payload),
     );
     if (initialized != true) throw const ReminderException('本地通知插件初始化失败');
-    _ready = true;
     final launch = await _plugin.getNotificationAppLaunchDetails();
+    if (_disposed) return;
+    _ready = true;
     if (launch?.didNotificationLaunchApp == true) {
       // Keep this value until the root navigator has mounted and consumed it.
       _openPayload(launch?.notificationResponse?.payload);
@@ -216,8 +217,9 @@ class ReminderService extends ChangeNotifier {
     if (!_ready) throw ReminderException(_error ?? '本地提醒尚未初始化，请重新启动应用');
   }
 
-  Future<void> _updateTimezone() async {
+  Future<void> _updateTimezone({bool initialize = false}) async {
     final device = await FlutterTimezone.getLocalTimezone();
+    if (initialize) timezone_data.initializeTimeZones();
     tz.setLocalLocation(tz.getLocation(device.identifier));
   }
 

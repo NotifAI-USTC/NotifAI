@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- NotifAI mark from public/icons/icon.svg, centered inside the circular mask. -->
+    <group
+        android:scaleX="0.075"
+        android:scaleY="-0.075"
+        android:translateX="11.25"
+        android:translateY="96">
+        <group android:translateX="799.812" android:translateY="754.007">
+            <path
+                android:fillColor="#0232EE"
+                android:pathData="M0 0a7.207 7.207 0 0 1-8.342-5.555l-76.463-348.938-224.597 428.579c-5.246 9.901-14.447 17.099-25.244 19.746-20.88 5.116-42.043-7.711-47.164-28.598l-124.068-506.179a62 62 0 0 1-.721-3.393c-2.627-14.643.602-29.431 9.095-41.644 8.495-12.212 21.236-20.386 35.878-23.015a56.5 56.5 0 0 1 9.962-.891c11.261 0 22.242 3.422 31.681 9.987 12.212 8.494 20.386 21.235 23.013 35.877l73.525 409.448 227.994-375.735.582-.957a22.07 22.07 0 0 1 15.692-10.329c12.052-1.748 23.315 6.659 25.059 18.728L5.853-8.133A7.215 7.215 0 0 1 0 0Z" />
+        </group>
+        <group android:translateX="808.364" android:translateY="863.74">
+            <path
+                android:fillColor="#0232EE"
+                android:pathData="M0 0c-25.42 0-46.027-20.606-46.027-46.027S-25.42-92.055 0-92.055s46.028 20.607 46.028 46.028S25.421 0 0 0Z" />
+        </group>
+    </group>
+</vector>

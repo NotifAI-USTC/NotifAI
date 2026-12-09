@@ -34,6 +34,54 @@ class CloudSnapshot {
   final UserPreferences? settings;
 }
 
+enum RecommendationInterest { interested, notInterested }
+
+enum RecommendationSource { gorse, fallback }
+
+typedef RecommendationPreferences = ({bool available, bool enabled});
+typedef RecommendationList = ({
+  RecommendationSource? source,
+  List<Notice> items,
+});
+typedef RecommendationFeedback = ({
+  bool enabled,
+  Map<String, RecommendationInterest> items,
+});
+
+const recommendationFeedbackBatchSize = 500;
+
+class RecommendationReasons {
+  const RecommendationReasons({
+    this.source = false,
+    this.categories = const [],
+    this.keyword,
+    this.other = false,
+  });
+
+  final bool source;
+  final List<String> categories;
+  final String? keyword;
+  final bool other;
+
+  Map<String, dynamic> _toJson() {
+    if (!(source || categories.isNotEmpty || keyword != null || other) ||
+        !_validList(
+          categories,
+          categoryNames.containsKey,
+          limit: categoryNames.length,
+        ) ||
+        (keyword != null && !_isText(keyword, 80))) {
+      throw _invalidInput;
+    }
+    return {
+      if (source) 'source': true,
+      if (categories.isNotEmpty) 'categories': categories,
+      'keyword': ?keyword,
+      if (other) 'other': true,
+    };
+  }
+}
+
 class AccountApiException implements Exception {
   const AccountApiException(this.code);
 
@@ -54,6 +102,8 @@ const _deadline = Duration(seconds: 3);
 const _cookie = 'notifai_session';
 const _accountHeader = 'X-NotifAI-Account';
 const _appSsoPath = '/auth/sso/oidc/app';
+const _recommendationSettingsPath = '/me/recommendation-settings';
+const _recommendationFeedbackPath = '/me/recommendation-feedback';
 const _errorStatuses = {
   'INVALID_REVISION': 400,
   'AUTH_REQUIRED': 401,
@@ -61,7 +111,9 @@ const _errorStatuses = {
   'SSO_SIGNUP_REQUIRED': 401,
   'SSO_APP_EXPIRED': 401,
   'ORIGIN_NOT_ALLOWED': 403,
+  'RECOMMENDATIONS_DISABLED': 403,
   'ACCOUNTS_DISABLED': 404,
+  'NOTICE_NOT_FOUND': 404,
   'SSO_PROVIDER_UNAVAILABLE': 404,
   'ACCOUNT_CHANGED': 409,
   'SSO_ALREADY_REGISTERED': 409,
@@ -74,6 +126,7 @@ const _errorStatuses = {
   'REVISION_REQUIRED': 428,
   'LOGIN_RATE_LIMITED': 429,
   'ACCOUNT_STORAGE_UNAVAILABLE': 503,
+  'RECOMMENDATIONS_UNAVAILABLE': 503,
 };
 
 final _opaqueToken = RegExp(r'^[A-Za-z0-9_-]{43}$');
@@ -290,6 +343,166 @@ class AccountApi {
     return snapshot;
   }
 
+  Future<RecommendationPreferences> getRecommendationSettings(
+    String token,
+    String userId,
+  ) => _recommendationSettings('GET', token, userId);
+
+  Future<RecommendationPreferences> putRecommendationSettings(
+    String token,
+    String userId,
+    bool enabled,
+  ) => _recommendationSettings('PUT', token, userId, enabled: enabled);
+
+  Future<RecommendationPreferences> _recommendationSettings(
+    String method,
+    String token,
+    String userId, {
+    bool? enabled,
+  }) async {
+    _checkCredentials(token, userId);
+    final (value, headers) = await _send(
+      method,
+      _recommendationSettingsPath,
+      200,
+      token: token,
+      userId: userId,
+      body: enabled == null ? null : {'enabled': enabled},
+    );
+    if (headers.containsKey('etag') ||
+        value is! Map<String, dynamic> ||
+        !_exactKeys(value, const ['available', 'enabled']) ||
+        value['available'] is! bool ||
+        value['enabled'] is! bool ||
+        (enabled != null && enabled != value['enabled']) ||
+        (enabled == true && value['available'] != true)) {
+      throw _invalidResponse;
+    }
+    return (
+      available: value['available'] as bool,
+      enabled: value['enabled'] as bool,
+    );
+  }
+
+  Future<RecommendationList> getRecommendations(
+    String token,
+    String userId,
+  ) async {
+    _checkCredentials(token, userId);
+    final (value, _) = await _send(
+      'GET',
+      '/me/recommendations',
+      200,
+      token: token,
+      userId: userId,
+    );
+    if (value is! Map<String, dynamic> ||
+        !_exactKeys(value, const ['source', 'items'])) {
+      throw _invalidResponse;
+    }
+    final source = switch (value['source']) {
+      null => null,
+      'gorse' => RecommendationSource.gorse,
+      'fallback' => RecommendationSource.fallback,
+      _ => throw _invalidResponse,
+    };
+    final raw = value['items'];
+    if (raw is! List ||
+        raw.length > 3 ||
+        (source == null && raw.isNotEmpty) ||
+        (source == RecommendationSource.gorse && raw.isEmpty)) {
+      throw _invalidResponse;
+    }
+    if (raw.isEmpty) return (source: source, items: const <Notice>[]);
+    final seen = <String>{};
+    final items = <Notice>[];
+    for (final item in raw) {
+      final notice = _parseRecommendationNotice(item);
+      if (!seen.add(notice.id)) throw _invalidResponse;
+      items.add(notice);
+    }
+    return (source: source, items: List<Notice>.unmodifiable(items));
+  }
+
+  Future<RecommendationFeedback> queryRecommendationFeedback(
+    String token,
+    String userId,
+    List<String> ids,
+  ) async {
+    _checkCredentials(token, userId);
+    if (ids.isEmpty || ids.length > recommendationFeedbackBatchSize) {
+      throw _invalidInput;
+    }
+    final queried = <String>{};
+    if (!ids.every((id) => _isId(id) && queried.add(id))) throw _invalidInput;
+    final (value, _) = await _send(
+      'POST',
+      '$_recommendationFeedbackPath/query',
+      200,
+      token: token,
+      userId: userId,
+      body: {'ids': ids},
+    );
+    if (value is! Map<String, dynamic> ||
+        !_exactKeys(value, const ['enabled', 'items']) ||
+        value['enabled'] is! bool) {
+      throw _invalidResponse;
+    }
+    final enabled = value['enabled'] as bool;
+    final raw = value['items'];
+    if (raw is! Map<String, dynamic> || (!enabled && raw.isNotEmpty)) {
+      throw _invalidResponse;
+    }
+    if (raw.isEmpty) {
+      return (
+        enabled: enabled,
+        items: const <String, RecommendationInterest>{},
+      );
+    }
+    final items = <String, RecommendationInterest>{};
+    for (final MapEntry(key: id, value: interest) in raw.entries) {
+      if (!queried.contains(id)) throw _invalidResponse;
+      items[id] = _parseInterest(interest);
+    }
+    return (
+      enabled: enabled,
+      items: Map<String, RecommendationInterest>.unmodifiable(items),
+    );
+  }
+
+  Future<void> putRecommendationFeedback(
+    String token,
+    String userId,
+    String id,
+    RecommendationInterest? interest, {
+    RecommendationReasons? reasons,
+  }) async {
+    _checkCredentials(token, userId);
+    if (!_isId(id) ||
+        (reasons != null && interest != RecommendationInterest.notInterested)) {
+      throw _invalidInput;
+    }
+    final wireInterest = switch (interest) {
+      null => null,
+      RecommendationInterest.interested => 'interested',
+      RecommendationInterest.notInterested => 'not_interested',
+    };
+    final (value, _) = await _send(
+      'PUT',
+      '$_recommendationFeedbackPath/$id',
+      200,
+      token: token,
+      userId: userId,
+      body: {'interest': wireInterest, 'reasons': ?reasons?._toJson()},
+    );
+    if (value is! Map<String, dynamic> ||
+        !_exactKeys(value, const ['enabled', 'interest']) ||
+        value['enabled'] != true ||
+        value['interest'] != wireInterest) {
+      throw _invalidResponse;
+    }
+  }
+
   Future<(Object?, Map<String, String>)> _send(
     String method,
     String path,
@@ -387,6 +600,66 @@ class AccountApi {
 bool _exactKeys(Map<String, dynamic> value, List<String> keys) =>
     value.length == keys.length && keys.every(value.containsKey);
 
+RecommendationInterest _parseInterest(Object? value) => switch (value) {
+  'interested' => RecommendationInterest.interested,
+  'not_interested' => RecommendationInterest.notInterested,
+  _ => throw _invalidResponse,
+};
+
+const _recommendationNoticeKeys = [
+  'id',
+  'title',
+  'source',
+  'categories',
+  'contentType',
+  'publishDate',
+  'aiSummary',
+  'deadline',
+  'targetAudience',
+  'coreAction',
+  'originUrl',
+  'cleanContent',
+  'firstSeen',
+  'lastCrawl',
+  'attachments',
+];
+
+Notice _parseRecommendationNotice(Object? value) {
+  if (value is! Map<String, dynamic> ||
+      !_exactKeys(value, _recommendationNoticeKeys) ||
+      !_isId(value['id']) ||
+      value['aiSummary'] is! String ||
+      value['targetAudience'] is! String ||
+      value['coreAction'] is! String ||
+      value['originUrl'] is! String ||
+      value['cleanContent'] != '') {
+    throw _invalidResponse;
+  }
+  final attachments = value['attachments'];
+  if (attachments is! List ||
+      attachments.length > 50 ||
+      attachments.any(
+        (item) =>
+            item is! Map<String, dynamic> ||
+            !_exactKeys(item, const ['name', 'url']),
+      )) {
+    throw _invalidResponse;
+  }
+  try {
+    final notice = Notice.fromJson(value);
+    if (notice.publishDate != value['publishDate'] ||
+        notice.deadline != value['deadline'] ||
+        notice.aiSummary != value['aiSummary'] ||
+        notice.targetAudience != value['targetAudience'] ||
+        notice.coreAction != value['coreAction']) {
+      throw _invalidResponse;
+    }
+    return notice;
+  } on DataValidationException {
+    throw _invalidResponse;
+  }
+}
+
 // ECMAScript trim(), also used by the backend for settings and display names.
 final _edgeWhitespace = RegExp(
   r'^[\x09-\x0d\x20\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]|[\x09-\x0d\x20\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]$',
@@ -452,13 +725,18 @@ CloudSnapshot _parseSnapshot(Object? value, String? etag) {
     throw _invalidResponse;
   }
   if (settings == null) return const CloudSnapshot(revision: 0);
+  return CloudSnapshot(
+    revision: revision,
+    settings: parseCloudSettings(settings),
+  );
+}
+
+/// Validates the cloud settings contract before applying its normalization.
+UserPreferences parseCloudSettings(Object? settings) {
   if (settings is! Map<String, dynamic> || !_isCloudSettings(settings)) {
     throw _invalidResponse;
   }
-  return CloudSnapshot(
-    revision: revision,
-    settings: _normalizedPreferences(settings),
-  );
+  return _normalizedPreferences(settings);
 }
 
 const _cloudFields = [

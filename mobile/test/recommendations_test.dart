@@ -1,0 +1,624 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:notifai_mobile/data/account_api.dart';
+import 'package:notifai_mobile/data/local_store.dart';
+import 'package:notifai_mobile/data/models.dart';
+import 'package:notifai_mobile/state/account.dart';
+import 'package:notifai_mobile/state/user_settings.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+const _id = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+const _token = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+const _nextId = 'cccccccccccccccccccccccccccccccc';
+const _nextToken = 'ddddddddddddddddddddddddddddddddddddddddddd';
+const _settings = '/api/me/recommendation-settings';
+const _items = '/api/me/recommendations';
+const _feedback = '/api/me/recommendation-feedback';
+const _query = '$_feedback/query';
+
+http.Response _json(
+  Object? data, {
+  int status = 200,
+  Map<String, String> headers = const {},
+}) => http.Response(
+  jsonEncode(data),
+  status,
+  headers: {'content-type': 'application/json; charset=utf-8', ...headers},
+);
+
+http.Response _preferences(bool enabled, {bool available = true}) =>
+    _json({'available': available, 'enabled': enabled});
+
+http.Response _interest(String? value) =>
+    _json({'enabled': true, 'interest': value});
+
+Map<String, dynamic> _notice(String id) => Notice(
+  id: id,
+  title: '奖学金申请通知',
+  source: '教务处',
+  publishDate: '2026-09-01',
+  categories: const ['scholarship'],
+  originUrl: 'https://www.ustc.edu.cn/news',
+).toJson();
+
+http.Response _candidates(String id) => _json({
+  'source': 'fallback',
+  'items': [_notice(id)],
+});
+
+Matcher _apiError(String code) =>
+    throwsA(isA<AccountApiException>().having((e) => e.code, 'code', code));
+
+void main() {
+  late LocalStore store;
+  late UserSettings userSettings;
+  late AccountApi api;
+  late AccountController account;
+  late AccountSession? stored;
+  late String accountId;
+  late String token;
+  late FutureOr<http.Response> Function(http.Request) handle;
+
+  setUp(() async {
+    sqfliteFfiInit();
+    store = await LocalStore.open(
+      path: inMemoryDatabasePath,
+      factory: databaseFactoryFfi,
+    );
+    userSettings = UserSettings(store);
+    await userSettings.initialize();
+    stored = null;
+    accountId = _id;
+    token = _token;
+    api = AccountApi(
+      baseUrl: 'https://api.notifai.test/api',
+      webBaseUrl: 'https://notifai.test/app',
+      client: MockClient((request) async {
+        final path = request.url.path;
+        if (path == '/api/auth/login') {
+          return _json(
+            {'id': accountId, 'username': 'tester', 'displayName': 'Tester'},
+            headers: {'set-cookie': 'notifai_session=$token; HttpOnly; Secure'},
+          );
+        }
+        if (path == '/api/me/settings') {
+          return _json(
+            {'schemaVersion': 1, 'revision': 0, 'settings': null},
+            headers: {'etag': '"0"'},
+          );
+        }
+        expect(request.url.origin, 'https://api.notifai.test');
+        expect(request.headers['cookie'], 'notifai_session=$token');
+        expect(request.headers['x-notifai-account'], accountId);
+        expect(request.headers['if-match'], isNull);
+        expect(
+          request.headers['origin'],
+          request.method == 'GET' ? null : 'https://notifai.test',
+        );
+        return handle(request);
+      }),
+    );
+    account = AccountController(
+      api: api,
+      settings: userSettings,
+      readSession: () async => stored,
+      writeSession: (value) async => stored = value,
+      openBrowser: (_) async {},
+    );
+  });
+
+  tearDown(() async {
+    account.dispose();
+    userSettings.dispose();
+    await store.close();
+  });
+
+  test('opt-in and reasoned feedback use account-bound routes without eager list loading', () async {
+    final requests = <String>[];
+    final settingsReady = Completer<http.Response>();
+    var optedIn = false;
+    handle = (request) {
+      final path = request.url.path;
+      requests.add('${request.method} $path');
+      if (path == _settings && request.method == 'GET') {
+        return optedIn ? _preferences(true) : settingsReady.future;
+      }
+      if (path == _settings) {
+        expect(jsonDecode(request.body), {'enabled': true});
+        optedIn = true;
+        return _preferences(true);
+      }
+      if (path == _items) return _candidates('a');
+      if (path == _query) {
+        expect(jsonDecode(request.body), {
+          'ids': ['a', 'b'],
+        });
+        return _json({
+          'enabled': true,
+          'items': {'b': 'not_interested'},
+        });
+      }
+      if (path == '$_feedback/a') {
+        final body = jsonDecode(request.body) as Map<String, dynamic>;
+        final interest = body['interest'] as String?;
+        expect(
+          body,
+          interest == null
+              ? {'interest': null}
+              : {
+                  'interest': 'not_interested',
+                  'reasons': {
+                    'source': true,
+                    'categories': ['scholarship'],
+                    'keyword': '奖学金',
+                    'other': true,
+                  },
+                },
+        );
+        return _interest(interest);
+      }
+      throw StateError('Unexpected request: $path');
+    };
+    final rec = account.recommendations;
+    await rec.loadSettings();
+    await rec.refreshRecommendations();
+    expect(requests, isEmpty);
+    await account.signIn('tester', 'password');
+    expect(rec.signedIn, isTrue);
+    expect(requests, isEmpty);
+    final first = rec.loadSettings();
+    final second = rec.loadSettings(force: true);
+    settingsReady.complete(_preferences(false));
+    await Future.wait([first, second]);
+    expect(rec.preferences, (available: true, enabled: false));
+    await rec.refreshRecommendations();
+    await rec.loadFeedback(['a']);
+    expect(requests, ['GET $_settings', 'GET $_settings']);
+    await rec.setEnabled(true);
+    expect(requests, ['GET $_settings', 'GET $_settings', 'PUT $_settings']);
+    await rec.refreshRecommendations();
+    expect(rec.items.single.id, 'a');
+    final items = rec.items;
+    await rec.loadFeedback(['a', 'a', 'b']);
+    expect(rec.isDismissedForFeed('b'), isTrue);
+    await rec.saveFeedback(
+      'a',
+      RecommendationInterest.notInterested,
+      reasons: const RecommendationReasons(
+        source: true,
+        categories: ['scholarship'],
+        keyword: '奖学金',
+        other: true,
+      ),
+    );
+    expect(rec.interest('a'), RecommendationInterest.notInterested);
+    expect(rec.isDismissedForFeed('a'), isFalse);
+    expect(rec.items, same(items));
+    rec.beginFeedRefresh();
+    expect(rec.isDismissedForFeed('a'), isTrue);
+    await rec.saveFeedback('a', null);
+    expect(rec.interest('a'), isNull);
+    expect(rec.isDismissedForFeed('a'), isFalse);
+    expect(requests, [
+      'GET $_settings',
+      'GET $_settings',
+      'PUT $_settings',
+      'GET $_settings',
+      'GET $_items',
+      'POST $_query',
+      'PUT $_feedback/a',
+      'PUT $_feedback/a',
+    ]);
+  });
+
+  test(
+    'malformed wire results never become preferences, notices or feedback',
+    () async {
+      late http.Response response;
+      handle = (_) => response;
+      response = _json(
+        {'available': true, 'enabled': false},
+        headers: {'etag': '"0"'},
+      );
+      await expectLater(
+        api.getRecommendationSettings(_token, _id),
+        _apiError('INVALID_RESPONSE'),
+      );
+      response = _preferences(false);
+      await expectLater(
+        api.putRecommendationSettings(_token, _id, true),
+        _apiError('INVALID_RESPONSE'),
+      );
+      for (final bad in [
+        {'source': 'remote', 'items': []},
+        {
+          'source': null,
+          'items': [_notice('a')],
+        },
+        {'source': 'gorse', 'items': []},
+        {
+          'source': 'fallback',
+          'items': [_notice('a'), _notice('b'), _notice('c'), _notice('d')],
+        },
+        {
+          'source': 'fallback',
+          'items': [_notice('a'), _notice('a')],
+        },
+        {
+          'source': 'fallback',
+          'items': [
+            {..._notice('a'), 'publishDate': '2026-09-01T08:00:00Z'},
+          ],
+        },
+        {
+          'source': 'fallback',
+          'items': [
+            {..._notice('a'), 'private': true},
+          ],
+        },
+        {'source': 'fallback', 'items': [], 'total': 0},
+      ]) {
+        response = _json(bad);
+        await expectLater(
+          api.getRecommendations(_token, _id),
+          _apiError('INVALID_RESPONSE'),
+        );
+      }
+      for (final bad in [
+        {
+          'enabled': true,
+          'items': {'b': 'interested'},
+        },
+        {
+          'enabled': true,
+          'items': {'a': 'neutral'},
+        },
+        {
+          'enabled': false,
+          'items': {'a': 'interested'},
+        },
+        {'enabled': true, 'feedback': {}},
+      ]) {
+        response = _json(bad);
+        await expectLater(
+          api.queryRecommendationFeedback(_token, _id, ['a']),
+          _apiError('INVALID_RESPONSE'),
+        );
+      }
+      response = _json({'enabled': true, 'other': null});
+      await expectLater(
+        api.putRecommendationFeedback(_token, _id, 'a', null),
+        _apiError('INVALID_RESPONSE'),
+      );
+      handle = (_) => fail('Invalid input must never reach the account API');
+      await expectLater(
+        api.queryRecommendationFeedback(_token, _id, ['a', 'a']),
+        _apiError('INVALID_INPUT'),
+      );
+      await expectLater(
+        api.putRecommendationFeedback(_token, _id, '../a', null),
+        _apiError('INVALID_INPUT'),
+      );
+      await expectLater(
+        api.putRecommendationFeedback(
+          _token,
+          _id,
+          'a',
+          RecommendationInterest.interested,
+          reasons: const RecommendationReasons(other: true),
+        ),
+        _apiError('INVALID_INPUT'),
+      );
+      await expectLater(
+        api.putRecommendationFeedback(
+          _token,
+          _id,
+          'a',
+          RecommendationInterest.notInterested,
+          reasons: RecommendationReasons(keyword: '😀' * 41),
+        ),
+        _apiError('INVALID_INPUT'),
+      );
+    },
+  );
+
+  test('feedback queries batch and deduplicate, and late reads cannot override a write or undo', () async {
+    final delayed = Completer<http.Response>();
+    final queries = <List<String>>[];
+    handle = (request) {
+      final body = request.body.isEmpty
+          ? null
+          : jsonDecode(request.body) as Map<String, dynamic>;
+      switch (request.url.path) {
+        case _settings:
+          return _preferences(true);
+        case _query:
+          final ids = (body!['ids'] as List).cast<String>();
+          queries.add(ids);
+          if (queries.length == 3) return delayed.future;
+          return _json({
+            'enabled': true,
+            'items': {if (ids.contains('n0')) 'n0': 'not_interested'},
+          });
+        case '$_feedback/n0' || '$_feedback/n1':
+          return _interest(body!['interest'] as String?);
+        default:
+          throw StateError('Unexpected request: ${request.url.path}');
+      }
+    };
+    await account.signIn('tester', 'password');
+    final rec = account.recommendations;
+    await rec.loadSettings();
+    final first = rec.loadFeedback(List.generate(501, (i) => 'n$i'));
+    final overlapping = rec.loadFeedback(['n100', 'n500', 'n100']);
+    await Future.wait([first, overlapping]);
+    expect(queries.map((ids) => ids.length), [500, 1]);
+    expect(queries.expand((ids) => ids).toSet().length, 501);
+    expect(rec.isDismissedForFeed('n0'), isTrue);
+    final stale = rec.loadFeedback(['n0', 'n1'], force: true);
+    await rec.saveFeedback('n0', null);
+    await rec.saveFeedback('n1', RecommendationInterest.interested);
+    delayed.complete(
+      _json({
+        'enabled': true,
+        'items': {'n0': 'not_interested', 'n1': 'not_interested'},
+      }),
+    );
+    await stale;
+    expect(rec.interest('n0'), isNull);
+    expect(rec.interest('n1'), RecommendationInterest.interested);
+  });
+
+  test(
+    'a dismissal confirmed after feed refresh is not retained in the new feed',
+    () async {
+      final reply = Completer<http.Response>();
+      handle = (request) => switch (request.url.path) {
+        _settings => _preferences(true),
+        '$_feedback/a' => reply.future,
+        _ => throw StateError('Unexpected request: ${request.url.path}'),
+      };
+      await account.signIn('tester', 'password');
+      final rec = account.recommendations;
+      await rec.loadSettings();
+      final save = rec.saveFeedback('a', RecommendationInterest.notInterested);
+      expect(rec.isDismissedForFeed('a'), isFalse);
+      rec.beginFeedRefresh();
+      reply.complete(_interest('not_interested'));
+      await save;
+      expect(rec.isDismissedForFeed('a'), isTrue);
+    },
+  );
+
+  test('opt-out supersedes pending settings, list, feedback query and write responses', () async {
+    final lateSettings = Completer<http.Response>();
+    final lateItems = Completer<http.Response>();
+    final lateQuery = Completer<http.Response>();
+    final lateFeedback = Completer<http.Response>();
+    final disable = Completer<http.Response>();
+    final listStarted = Completer<void>();
+    var delaySettings = false;
+    var delay = false;
+    handle = (request) => switch (request.url.path) {
+      _settings when request.method == 'PUT' => disable.future,
+      _settings => delaySettings ? lateSettings.future : _preferences(true),
+      _items when delay => () {
+        listStarted.complete();
+        return lateItems.future;
+      }(),
+      _items => _candidates('initial'),
+      _query =>
+        delay
+            ? lateQuery.future
+            : _json({
+                'enabled': true,
+                'items': {'initial': 'interested'},
+              }),
+      '$_feedback/a' => lateFeedback.future,
+      _ => throw StateError('Unexpected request: ${request.url.path}'),
+    };
+    await account.signIn('tester', 'password');
+    final rec = account.recommendations;
+    await rec.refreshRecommendations();
+    await rec.loadFeedback(['initial']);
+    expect(rec.items.single.id, 'initial');
+    delay = true;
+    final list = rec.refreshRecommendations();
+    await listStarted.future;
+    delaySettings = true;
+    final readSettings = rec.loadSettings(force: true);
+    final query = rec.loadFeedback(['a']);
+    final write = expectLater(
+      rec.saveFeedback('a', RecommendationInterest.interested),
+      throwsStateError,
+    );
+    final turningOff = rec.setEnabled(false);
+    expect(rec.enabled, isFalse);
+    expect(rec.items, isEmpty);
+    expect(rec.interest('initial'), isNull);
+    disable.complete(_preferences(false));
+    await turningOff;
+    lateSettings.complete(_preferences(true));
+    lateItems.complete(_candidates('late'));
+    lateQuery.complete(
+      _json({
+        'enabled': true,
+        'items': {'a': 'not_interested'},
+      }),
+    );
+    lateFeedback.complete(_interest('interested'));
+    await Future.wait([readSettings, list, query, write]);
+    expect(rec.preferences, (available: true, enabled: false));
+    expect(rec.settingsError, isNull);
+    expect(rec.items, isEmpty);
+    expect(rec.interest('a'), isNull);
+    expect(rec.savingFeedback('a'), isFalse);
+  });
+
+  test(
+    'failed opt-out restores confirmed data; unavailable is not a load error',
+    () async {
+      var available = true;
+      handle = (request) => switch (request.url.path) {
+        _settings when request.method == 'PUT' => _json({
+          'detail': 'ACCOUNT_STORAGE_UNAVAILABLE',
+        }, status: 503),
+        _settings => _preferences(true, available: available),
+        _items => _candidates('a'),
+        _query => _json({
+          'enabled': true,
+          'items': {'a': 'not_interested'},
+        }),
+        _ => throw StateError('Unexpected request: ${request.url.path}'),
+      };
+      await account.signIn('tester', 'password');
+      final rec = account.recommendations;
+      await rec.refreshRecommendations();
+      await rec.loadFeedback(['a']);
+      final original = rec.items;
+      await rec.setEnabled(false);
+      expect(rec.settingsError, isNotNull);
+      expect(rec.items, same(original));
+      expect(rec.isDismissedForFeed('a'), isTrue);
+      available = false;
+      await rec.loadSettings(force: true);
+      expect(rec.preferences, (available: false, enabled: true));
+      expect(rec.settingsError, isNull);
+      expect(rec.enabled, isFalse);
+      expect(rec.items, isEmpty);
+      expect(rec.interest('a'), isNull);
+    },
+  );
+
+  test(
+    'late responses after logout cannot affect a subsequent account',
+    () async {
+      final lateList = Completer<http.Response>();
+      final lateQuery = Completer<http.Response>();
+      final logout = Completer<http.Response>();
+      final listStarted = Completer<void>();
+      final queryStarted = Completer<void>();
+      handle = (request) => switch (request.url.path) {
+        _settings => _preferences(accountId == _id),
+        _items => () {
+          listStarted.complete();
+          return lateList.future;
+        }(),
+        _query => () {
+          queryStarted.complete();
+          return lateQuery.future;
+        }(),
+        '/api/auth/logout' => logout.future,
+        _ => throw StateError('Unexpected request: ${request.url.path}'),
+      };
+      await account.signIn('tester', 'password');
+      final rec = account.recommendations;
+      await rec.loadSettings();
+      final list = rec.refreshRecommendations();
+      final query = rec.loadFeedback(['a']);
+      await Future.wait([listStarted.future, queryStarted.future]);
+      final leaving = account.signOut();
+      expect(rec.signedIn, isFalse);
+      logout.complete(http.Response('', 204));
+      await leaving;
+      accountId = _nextId;
+      token = _nextToken;
+      await account.signIn('tester', 'password');
+      await rec.loadSettings();
+      lateList.complete(_candidates('old'));
+      lateQuery.complete(_json({'detail': 'ACCOUNT_CHANGED'}, status: 409));
+      await Future.wait([list, query]);
+      expect(rec.signedIn, isTrue);
+      expect(stored, (userId: _nextId, token: _nextToken));
+      expect(rec.preferences, (available: true, enabled: false));
+      expect(rec.items, isEmpty);
+    },
+  );
+
+  test(
+    'a disabled feedback query clears data and rechecks the stored opt-in',
+    () async {
+      var remoteEnabled = true;
+      var settingsReads = 0;
+      handle = (request) => switch (request.url.path) {
+        _settings => () {
+          settingsReads++;
+          return _preferences(remoteEnabled);
+        }(),
+        _items => _candidates('a'),
+        _query => _json({
+          'enabled': remoteEnabled,
+          'items': {if (remoteEnabled) 'a': 'interested'},
+        }),
+        _ => throw StateError('Unexpected request: ${request.url.path}'),
+      };
+      await account.signIn('tester', 'password');
+      final rec = account.recommendations;
+      await rec.refreshRecommendations();
+      await rec.loadFeedback(['a']);
+      expect(rec.interest('a'), RecommendationInterest.interested);
+      remoteEnabled = false;
+      await rec.loadFeedback(['a'], force: true);
+      expect(rec.enabled, isFalse);
+      expect(rec.items, isEmpty);
+      expect(rec.interest('a'), isNull);
+      await rec.loadSettings();
+      expect(rec.preferences, (available: true, enabled: false));
+      expect(settingsReads, 2);
+    },
+  );
+
+  test('首页刷新读取 Web 上新开启的推荐设置', () async {
+    var remoteEnabled = false;
+    handle = (request) => switch (request.url.path) {
+      _settings => _preferences(remoteEnabled),
+      _items when remoteEnabled => _candidates('new'),
+      _ => throw StateError('Unexpected request: ${request.url.path}'),
+    };
+    await account.signIn('tester', 'password');
+    final rec = account.recommendations;
+    await rec.refreshRecommendations();
+    expect(rec.items, isEmpty);
+    remoteEnabled = true;
+    await rec.refreshRecommendations();
+    expect(rec.items.single.id, 'new');
+    remoteEnabled = false;
+    await rec.refreshRecommendations();
+    expect(rec.items, isEmpty);
+  });
+
+  test('an active account mismatch retires secure storage and prevents new recommendation requests', () async {
+    var queries = 0;
+    handle = (request) => switch (request.url.path) {
+      _settings => _preferences(true),
+      _query => () {
+        queries++;
+        return _json({'detail': 'ACCOUNT_CHANGED'}, status: 409);
+      }(),
+      _ => throw StateError('Unexpected request: ${request.url.path}'),
+    };
+    await account.signIn('tester', 'password');
+    final rec = account.recommendations;
+    await rec.loadSettings();
+    final retired = Completer<void>();
+    account.addListener(() {
+      if (!account.busy &&
+          account.status == AccountStatus.guest &&
+          !retired.isCompleted) {
+        retired.complete();
+      }
+    });
+    await rec.loadFeedback(['a']);
+    expect(rec.signedIn, isFalse);
+    expect(account.user, isNull);
+    await retired.future;
+    expect(stored, isNull);
+    expect(userSettings.accountMode, isFalse);
+    await rec.loadFeedback(['a']);
+    expect(queries, 1);
+  });
+}

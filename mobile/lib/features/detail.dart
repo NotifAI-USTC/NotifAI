@@ -5,13 +5,21 @@ import 'package:flutter_widget_from_html_core/flutter_widget_from_html_core.dart
 
 import '../app.dart';
 import '../data/models.dart';
+import '../data/notice_repository.dart';
 import '../services/notice_content.dart';
 import '../ui/common.dart';
+import '../ui/notice_quick_actions.dart';
 
 class DetailScreen extends StatefulWidget {
-  const DetailScreen({super.key, required this.services, required this.id});
+  const DetailScreen({
+    super.key,
+    required this.services,
+    required this.id,
+    this.preview,
+  });
   final AppServices services;
   final String id;
+  final Notice? preview;
   @override
   State<DetailScreen> createState() => _DetailScreenState();
 }
@@ -33,10 +41,17 @@ class _DetailScreenState extends State<DetailScreen> {
   @override
   void didUpdateWidget(DetailScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.id != oldWidget.id) {
+    if (widget.services.reminders != oldWidget.services.reminders) {
+      oldWidget.services.reminders.removeListener(_remindersChanged);
+      widget.services.reminders.addListener(_remindersChanged);
+    }
+    if (widget.id != oldWidget.id || widget.services != oldWidget.services) {
       _notice = null;
       _content = null;
+      _cacheMessage = null;
       unawaited(_load());
+    } else if (_notice == null && widget.preview != oldWidget.preview) {
+      _showPreview();
     }
   }
 
@@ -51,13 +66,20 @@ class _DetailScreenState extends State<DetailScreen> {
     if (mounted) setState(() {});
   }
 
-  void _show(Notice notice) {
-    final content = sanitizeNoticeContent(
-      notice.cleanContent,
-      notice.originUrl,
-    );
+  void _showPreview() {
+    final preview = widget.preview;
+    if (preview != null &&
+        preview.id == widget.id &&
+        isValidNoticeId(preview.id)) {
+      _show(preview, full: false);
+    }
+  }
+
+  void _show(Notice notice, {required bool full}) {
     _notice = notice;
-    _content = content;
+    _content = full
+        ? sanitizeNoticeContent(notice.cleanContent, notice.originUrl)
+        : null;
     if (!widget.services.settings.readOnly &&
         !widget.services.settings.value.readIds.contains(notice.id)) {
       unawaited(
@@ -68,11 +90,35 @@ class _DetailScreenState extends State<DetailScreen> {
 
   Future<void> _load() async {
     final sequence = ++_generation;
+    final id = widget.id;
+    final repository = widget.services.repository;
+    bool current() => mounted && sequence == _generation;
+
+    Future<void> showCached(
+      Future<CachedValue<Notice>?> Function(String) read, {
+      required bool full,
+    }) async {
+      final label = full ? '详情' : '摘要';
+      try {
+        final cached = await read(id);
+        if (!current() || cached == null || cached.value.id != id) return;
+        setState(() {
+          _show(cached.value, full: full);
+          final time = cached.savedAt.toLocal().toString().substring(0, 16);
+          _cacheMessage = '${cached.stale ? '较旧的' : '本地'}$label缓存 · $time';
+        });
+      } catch (error) {
+        if (current()) {
+          setState(() => _cacheMessage = '本地$label缓存不可用：$error');
+        }
+      }
+    }
     setState(() {
       _loading = true;
       _error = null;
+      if (_notice == null) _showPreview();
     });
-    if (!isValidNoticeId(widget.id)) {
+    if (!isValidNoticeId(id)) {
       setState(() {
         _loading = false;
         _error = '通知 ID 格式无效';
@@ -80,39 +126,35 @@ class _DetailScreenState extends State<DetailScreen> {
       return;
     }
     try {
-      if (_notice == null) {
-        try {
-          final cached = await widget.services.repository.cachedDetail(
-            widget.id,
-          );
-          if (!mounted || sequence != _generation) return;
-          if (cached != null) {
-            setState(() {
-              _show(cached.value);
-              _cacheMessage =
-                  '${cached.stale ? '较旧的' : '本地'}详情缓存 · ${cached.savedAt.toLocal().toString().substring(0, 16)}';
-            });
-          }
-        } catch (error) {
-          if (!mounted || sequence != _generation) return;
-          setState(() => _cacheMessage = '本地详情缓存不可用，正在从网络重新获取：$error');
-        }
+      if (_content == null) {
+        await showCached(repository.cachedDetail, full: true);
+        if (!current()) return;
       }
-      final notice = await widget.services.repository.detail(widget.id);
-      if (!mounted || sequence != _generation) return;
+      if (_notice == null) {
+        await showCached(repository.cachedSummary, full: false);
+        if (!current()) return;
+      }
+      if (_notice == null) {
+        await showCached(repository.cachedFeedSummary, full: false);
+        if (!current()) return;
+      }
+      final notice = await repository.detail(id);
+      if (!current()) return;
+      if (notice.id != id) throw const ApiException('详情 ID 与请求不一致');
       setState(() {
-        _show(notice);
-        _cacheMessage = widget.services.repository.cacheWarning;
+        _show(notice, full: true);
+        _cacheMessage = repository.cacheWarning;
       });
       unawaited(widget.services.reminders.reconcile());
     } catch (e) {
-      if (mounted && sequence == _generation) {
-        setState(
-          () => _error = '加载通知详情失败：$e${_notice != null ? '；当前显示缓存数据。' : ''}',
-        );
+      if (current()) {
+        setState(() {
+          final fallback = _content == null ? '' : '；当前保留已加载的详情。';
+          _error = '加载通知详情失败：$e$fallback';
+        });
       }
     } finally {
-      if (mounted && sequence == _generation) setState(() => _loading = false);
+      if (current()) setState(() => _loading = false);
     }
   }
 
@@ -233,15 +275,6 @@ class _DetailScreenState extends State<DetailScreen> {
     appBar: AppBar(
       title: const Text('通知详情'),
       actions: [
-        if (_notice != null)
-          IconButton(
-            tooltip: '分享通知',
-            icon: const Icon(Icons.ios_share),
-            onPressed: () => perform(
-              context,
-              () => widget.services.actions.showShareOptions(context, _notice!),
-            ),
-          ),
         IconButton(
           tooltip: '刷新详情',
           icon: const Icon(Icons.refresh),
@@ -263,7 +296,7 @@ class _DetailScreenState extends State<DetailScreen> {
               children: [
                 if (_loading)
                   const LinearProgressIndicator(semanticsLabel: '正在同步详情'),
-                if (_error != null)
+                if (_error != null && (_notice == null || _content != null))
                   ErrorNotice(message: _error!, onRetry: _load),
                 if (_cacheMessage != null)
                   Padding(
@@ -282,6 +315,34 @@ class _DetailScreenState extends State<DetailScreen> {
         ),
       ),
     ),
+    bottomNavigationBar: switch (_notice) {
+      final notice? => Material(
+        color: Theme.of(context).colorScheme.surfaceContainer,
+        child: SafeArea(
+          top: false,
+          child: Center(
+            heightFactor: 1,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 840),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 4,
+                ),
+                child: SizedBox(
+                  width: double.infinity,
+                  child: NoticeQuickActions(
+                    services: widget.services,
+                    notice: notice,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+      null => null,
+    },
   );
   List<Widget> _body(BuildContext context, Notice notice) {
     final theme = Theme.of(context);
@@ -301,6 +362,11 @@ class _DetailScreenState extends State<DetailScreen> {
           color: theme.colorScheme.onSurfaceVariant,
         ),
       ),
+      if (_content == null)
+        if (_error != null)
+          ErrorNotice(message: '正文尚未缓存。$_error', onRetry: _load)
+        else
+          const Text('正文尚未缓存，正在尝试获取完整详情。'),
       if (notice.lastCrawl != null)
         Text(
           '最近抓取：${DateTime.parse(notice.lastCrawl!).toLocal().toString().substring(0, 16)}',
@@ -335,16 +401,6 @@ class _DetailScreenState extends State<DetailScreen> {
                     context,
                     () => widget.services.settings.toggleImportant(notice.id),
                   ),
-                ),
-                OutlinedButton.icon(
-                  icon: Icon(
-                    p.starredIds.contains(notice.id)
-                        ? Icons.star
-                        : Icons.star_border,
-                  ),
-                  label: Text(p.starredIds.contains(notice.id) ? '管理收藏' : '收藏'),
-                  onPressed: () =>
-                      chooseFavorite(context, widget.services, notice),
                 ),
                 if (notice.deadline != null)
                   OutlinedButton.icon(
@@ -446,15 +502,26 @@ class _DetailScreenState extends State<DetailScreen> {
         ],
       ),
       const SizedBox(height: 12),
-      if (_content?.limited == true)
+      if (_content != null) ..._fullBody(context, notice, _content!),
+    ];
+  }
+
+  List<Widget> _fullBody(
+    BuildContext context,
+    Notice notice,
+    NoticeContent content,
+  ) {
+    final theme = Theme.of(context);
+    return [
+      if (content.limited)
         const Padding(
           padding: EdgeInsets.only(bottom: 12),
           child: Text('部分过深或过于复杂的正文结构已安全忽略，可前往官网查看完整内容。'),
         ),
-      if (_content?.html.trim().isNotEmpty == true)
+      if (content.html.trim().isNotEmpty)
         SelectionArea(
           child: HtmlWidget(
-            _content!.html,
+            content.html,
             textStyle: theme.textTheme.bodyLarge?.copyWith(height: 1.75),
             onTapUrl: (url) async {
               await perform(

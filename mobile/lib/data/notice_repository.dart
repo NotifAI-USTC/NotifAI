@@ -44,6 +44,7 @@ class NoticeRepository {
   final http.Client _client;
   final bool _ownsClient;
   Future<void> _cacheTail = Future.value();
+  final _cacheRequests = <String, Object>{};
   bool _disposed = false;
   String? _cacheWarning;
   String? get cacheWarning => _cacheWarning;
@@ -52,6 +53,9 @@ class NoticeRepository {
   Set<String>? get liveSourceNames => _liveSourceNames;
   static const _listLimit = 16 * 1024 * 1024;
   static const _detailLimit = 8 * 1024 * 1024;
+  static const _calendarCacheLimit = 12;
+  static final _monthPattern = RegExp(r'^\d{4}-\d{2}$');
+  static final _weekPattern = RegExp(r'^(\d{4})-W(\d{2})$');
   String get _prefix => 'notice-cache.v1:${_base.toString()}:';
 
   static Uri _validateBase(String value) {
@@ -96,20 +100,36 @@ class NoticeRepository {
       if (!abort.isCompleted) abort.complete();
     }
 
-    final request =
-        http.AbortableRequest(
-            body == null ? 'GET' : 'POST',
-            uri,
-            abortTrigger: abort.future,
-          )
-          ..followRedirects = false
-          ..headers['Accept'] = 'application/json';
-    if (body != null) {
-      request.headers['Content-Type'] = 'application/json; charset=utf-8';
-      request.body = jsonEncode(body);
+    Future<http.StreamedResponse> send() {
+      final request =
+          http.AbortableRequest(
+              body == null ? 'GET' : 'POST',
+              uri,
+              abortTrigger: abort.future,
+            )
+            ..followRedirects = false
+            ..headers['Accept'] = 'application/json';
+      if (body != null) {
+        request.headers['Content-Type'] = 'application/json; charset=utf-8';
+        request.body = jsonEncode(body);
+      }
+      return _client.send(request);
     }
+
     Future<Object?> receive() async {
-      final response = await _client.send(request);
+      var response = await send();
+      // Retry a transient gateway/service failure once, within the original
+      // deadline. Never replay POSTs or ignore a server's Retry-After.
+      if (body == null &&
+          const {502, 503, 504}.contains(response.statusCode) &&
+          !response.headers.containsKey('retry-after')) {
+        await response.stream.listen((_) {}).cancel();
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+        if (_disposed || abort.isCompleted) {
+          throw const ApiException('通知服务连接已关闭');
+        }
+        response = await send();
+      }
       if (response.contentLength != null &&
           response.contentLength! > maxBytes) {
         cancel();
@@ -173,17 +193,19 @@ class NoticeRepository {
 
   Future<Notice> detail(String id) async {
     validatedNoticeId(id);
-    final json = await _request(
-      'notices/${Uri.encodeComponent(id)}',
-      maxBytes: _detailLimit,
-    );
-    final notice = _parse(() {
-      final notice = Notice.fromJson(json);
-      if (notice.id != id) throw const DataValidationException('详情 ID 与请求不一致');
-      return notice;
-    });
-    await _tryCache(() => saveDetail(notice));
-    return notice;
+    return _cacheLatest<Notice>('detail.$id', () async {
+      final json = await _request(
+        'notices/${Uri.encodeComponent(id)}',
+        maxBytes: _detailLimit,
+      );
+      return _parse(() {
+        final notice = Notice.fromJson(json);
+        if (notice.id != id) {
+          throw const DataValidationException('详情 ID 与请求不一致');
+        }
+        return notice;
+      });
+    }, (notice) => _saveDetails([notice]));
   }
 
   Future<List<Notice>> batch(List<String> ids, {bool light = false}) async {
@@ -221,8 +243,12 @@ class NoticeRepository {
     return items;
   }
 
-  Future<List<SourceItem>> sources() =>
-      _sourceRequest ??= _fetchSources().whenComplete(() => _sourceRequest = null);
+  Uri atomFeedUrl({String? sourceId}) => _base
+      .resolve('atom.xml')
+      .replace(queryParameters: sourceId == null ? null : {'source': sourceId});
+
+  Future<List<SourceItem>> sources() => _sourceRequest ??= _fetchSources()
+      .whenComplete(() => _sourceRequest = null);
 
   Future<List<SourceItem>> _fetchSources() async {
     final json = await _request('sources');
@@ -254,38 +280,97 @@ class NoticeRepository {
     return _parse(() => Stats.fromJson(json));
   }
 
-  Future<CalendarResult> calendar({String? month, String? week}) async {
+  static MapEntry<String, String> _calendarRange(String? month, String? week) {
     if ((month == null) == (week == null)) {
       throw const DataValidationException('month 与 week 必须二选一');
     }
     if (month != null) {
-      if (!RegExp(r'^\d{4}-\d{2}$').hasMatch(month)) {
+      if (!_monthPattern.hasMatch(month)) {
         throw const DataValidationException('month 必须使用 YYYY-MM 格式');
       }
       parseDateOnly('$month-01');
+      return MapEntry('month', month);
     }
-    if (week != null) {
-      final match = RegExp(r'^(\d{4})-W(\d{2})$').firstMatch(week);
-      if (match == null) {
-        throw const DataValidationException('week 必须使用 YYYY-Www 格式');
-      }
-      final year = int.parse(match[1]!);
-      final number = int.parse(match[2]!);
-      final jan1 = DateTime.utc(year, 1, 1).weekday;
-      final leap = DateTime.utc(year, 3, 0).day == 29;
-      final max =
-          jan1 == DateTime.thursday || (jan1 == DateTime.wednesday && leap)
-          ? 53
-          : 52;
-      if (year < 2000 || year > 2100 || number < 1 || number > max) {
-        throw const DataValidationException('ISO 周日期无效');
-      }
+    final isoWeek = week!;
+    final match = _weekPattern.firstMatch(isoWeek);
+    if (match == null) {
+      throw const DataValidationException('week 必须使用 YYYY-Www 格式');
     }
-    final json = await _request(
-      'notices/calendar',
-      query: month != null ? {'month': month} : {'week': week},
-    );
-    return _parse(() => CalendarResult.fromJson(json));
+    final year = int.parse(match[1]!);
+    final number = int.parse(match[2]!);
+    final jan1 = DateTime.utc(year, 1, 1).weekday;
+    final leap = DateTime.utc(year, 3, 0).day == 29;
+    final max = jan1 == DateTime.thursday || (jan1 == DateTime.wednesday && leap)
+        ? 53
+        : 52;
+    if (year < 2000 || year > 2100 || number < 1 || number > max) {
+      throw const DataValidationException('ISO 周日期无效');
+    }
+    return MapEntry('week', isoWeek);
+  }
+
+  static String _calendarKey(MapEntry<String, String> range) =>
+      '${range.key}:${range.value}';
+
+  static bool _validCalendarKey(String key) {
+    try {
+      final parts = key.split(':');
+      return parts.length == 2 &&
+          _calendarKey(_calendarRange(
+            parts.first == 'month' ? parts.last : null,
+            parts.first == 'week' ? parts.last : null,
+          )) == key;
+    } on DataValidationException {
+      return false;
+    }
+  }
+
+  Future<CalendarResult> calendar({String? month, String? week}) async {
+    final range = _calendarRange(month, week);
+    final key = _calendarKey(range);
+    return _cacheLatest<CalendarResult>('calendar.$key', () async {
+      final json = await _request(
+        'notices/calendar',
+        query: {range.key: range.value},
+      );
+      return _parse(() => CalendarResult.fromJson(json));
+    }, (result) => _saveCalendar(key, result));
+  }
+
+  Future<CachedValue<CalendarResult>?> cachedCalendar({
+    String? month,
+    String? week,
+  }) => _serial(() async {
+    final key = _calendarKey(_calendarRange(month, week));
+    final raw = await store.read('${_prefix}calendar.$key');
+    if (raw == null) return null;
+    final r = _envelope(raw);
+    final value = validatedRecord(r['value']);
+    final result = CalendarResult.fromJson(value);
+    if (r['range'] != key ||
+        value['total'] == null ||
+        value['truncated'] == null ||
+        result.entries.length != (value['items'] as List).length) {
+      throw const DataValidationException('离线日历范围、条目或计数无效');
+    }
+    return _cached(r, result);
+  });
+
+  Future<void> _saveCalendar(String key, CalendarResult result) async {
+    final index = await _index('calendar', _calendarCacheLimit);
+    index.remove(key);
+    index.add(key);
+    final envelope = _wrap({
+      'items': result.entries.map((entry) => entry.toJson()).toList(),
+      'total': result.total,
+      'truncated': result.truncated,
+    })..['range'] = key;
+    final changes = <String, Object?>{'${_prefix}calendar.$key': envelope};
+    if (index.length > _calendarCacheLimit) {
+      changes['${_prefix}calendar.${index.removeAt(0)}'] = null;
+    }
+    changes['${_prefix}calendar.index'] = index;
+    await store.writeAll(changes);
   }
 
   Future<List<DeadlineEntry>> deadlines({
@@ -334,7 +419,8 @@ class NoticeRepository {
     final items = <String, SourceItem>{};
     for (final raw in json) {
       final item = SourceItem.fromJson(raw);
-      if (!rawNames.add((raw as Map)['name'] as String)) {
+      final rawName = (raw as Map)['name'] as String;
+      if (!rawNames.add(rawName)) {
         throw const DataValidationException('来源目录存在重复名称');
       }
       final previous = items[item.name];
@@ -343,7 +429,12 @@ class NoticeRepository {
           : SourceItem(
               name: item.name,
               group: previous.group,
-              noticeCount: validatedCount(previous.noticeCount + item.noticeCount),
+              noticeCount: validatedCount(
+                previous.noticeCount + item.noticeCount,
+              ),
+              id: rawName == item.name
+                  ? item.id ?? previous.id
+                  : previous.id ?? item.id,
             );
     }
     return List.unmodifiable(items.values);
@@ -380,6 +471,28 @@ class NoticeRepository {
     }
   }
 
+  Future<T> _cacheLatest<T>(
+    String key,
+    Future<T> Function() fetch,
+    Future<void> Function(T) save,
+  ) async {
+    final token = Object();
+    _cacheRequests[key] = token;
+    try {
+      final result = await fetch();
+      if (_cacheRequests[key] == token) {
+        await _tryCache(
+          () => _serial(() async {
+            if (_cacheRequests[key] == token) await save(result);
+          }),
+        );
+      }
+      return result;
+    } finally {
+      if (_cacheRequests[key] == token) _cacheRequests.remove(key);
+    }
+  }
+
   Future<List<String>> _index(String kind, int max) async {
     Object? raw;
     try {
@@ -394,7 +507,8 @@ class NoticeRepository {
           (e) =>
               e is! String ||
               e.isEmpty ||
-              (kind == 'detail' && !isValidNoticeId(e)),
+              (kind == 'detail' && !isValidNoticeId(e)) ||
+              (kind == 'calendar' && !_validCalendarKey(e)),
         ) ||
         raw.toSet().length != raw.length) {
       return _recoverIndex(kind);
@@ -409,6 +523,7 @@ class NoticeRepository {
     final label = switch (kind) {
       'detail' => '详情',
       'summary' => '摘要',
+      'calendar' => '日历',
       _ => '列表',
     };
     _cacheWarning = '离线$label缓存索引损坏，已清理并重置；旧离线内容需重新下载。';
@@ -533,6 +648,26 @@ class NoticeRepository {
 
   Future<CachedValue<NoticePage>?> cachedFeed(NoticeQuery query) =>
       _serial(() => _readFeed(query.cacheKey));
+
+  Future<CachedValue<Notice>?> cachedFeedSummary(String id) => _serial(() async {
+    validatedNoticeId(id);
+    for (final key in (await _index('feed', 20)).reversed) {
+      CachedValue<NoticePage>? page;
+      try {
+        page = await _readFeed(key);
+      } on DataValidationException {
+        continue;
+      } on FormatException {
+        continue;
+      }
+      if (page == null) continue;
+      for (final notice in page.value.items) {
+        if (notice.id == id) return CachedValue(notice, page.savedAt);
+      }
+    }
+    return null;
+  });
+
   Future<void> saveFeed(NoticeQuery query, NoticePage page) =>
       _serial(() async {
         final key = query.cacheKey;

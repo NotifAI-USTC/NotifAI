@@ -420,23 +420,30 @@ class NoticePage {
   };
 }
 
+final _atomSourceId = RegExp(r'^[A-Za-z0-9_]{1,200}$');
+
 class SourceItem {
   const SourceItem({
     required this.name,
     required this.group,
     required this.noticeCount,
+    this.id,
   });
   final String name, group;
+  final String? id;
   final int noticeCount;
   factory SourceItem.fromJson(Object? json) {
     final r = validatedRecord(json);
+    final id = r['id'];
     return SourceItem(
       name: normalizeSource(_text(r['name'], '来源名', 200)),
       group: _text(r['group'], '来源分组', 200),
       noticeCount: validatedCount(r['noticeCount']),
+      id: id is String && _atomSourceId.hasMatch(id) ? id : null,
     );
   }
   Map<String, dynamic> toJson() => {
+    if (id != null) 'id': id,
     'name': name,
     'group': group,
     'noticeCount': noticeCount,

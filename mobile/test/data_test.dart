@@ -386,6 +386,62 @@ void main() {
         await subscription.cancel();
       }
     });
+    test('瞬时网关故障可恢复，但不重放 POST 或违反 Retry-After', () async {
+      var calls = 0;
+      var status = 502;
+      var retryAfter = false;
+      final client = StreamingClient((_) async {
+        calls++;
+        if (calls == 1 || retryAfter || status == 500) {
+          return http.StreamedResponse(
+            Stream.value(utf8.encode('{"error":"unavailable"}')),
+            status,
+            headers: {if (retryAfter) 'retry-after': '60'},
+          );
+        }
+        return jsonResponse(pageJson([noticeJson()]));
+      });
+      final repository = NoticeRepository(
+        store: store,
+        baseUrl: 'https://example.org/api',
+        client: client,
+      );
+      addTearDown(client.close);
+      addTearDown(repository.dispose);
+      expect((await repository.list(NoticeQuery())).items.single.id, 'n1');
+      expect(calls, 2);
+
+      calls = 0;
+      status = 503;
+      retryAfter = true;
+      await expectLater(
+        repository.list(NoticeQuery()),
+        throwsA(
+          isA<ApiException>().having((e) => e.statusCode, 'statusCode', 503),
+        ),
+      );
+      expect(calls, 1);
+
+      calls = 0;
+      retryAfter = false;
+      await expectLater(
+        repository.batch(['n1']),
+        throwsA(
+          isA<ApiException>().having((e) => e.statusCode, 'statusCode', 503),
+        ),
+      );
+      expect(calls, 1);
+
+      calls = 0;
+      status = 500;
+      await expectLater(
+        repository.list(NoticeQuery()),
+        throwsA(
+          isA<ApiException>().having((e) => e.statusCode, 'statusCode', 500),
+        ),
+      );
+      expect(calls, 1);
+    });
     test('API 状态和错误正文保留，目录缓存不掩盖网络错误', () async {
       var fail = false;
       final client = StreamingClient(
@@ -501,12 +557,18 @@ void main() {
       ];
       await expectLater(repository.sources(), throwsA(isA<ApiException>()));
       response = [
-        {'name': '计算机学院', 'group': '二级学院', 'noticeCount': 1},
-        {'name': '计算机科学与技术学院', 'group': '二级学院', 'noticeCount': 2},
+        {
+          'id': 'legacy_cs',
+          'name': '计算机科学与技术学院',
+          'group': '二级学院',
+          'noticeCount': 2,
+        },
+        {'id': 'cs', 'name': '计算机学院', 'group': '二级学院', 'noticeCount': 1},
       ];
       expect((await repository.sources()).map((source) => source.toJson()), [
-        {'name': '计算机学院', 'group': '二级学院', 'noticeCount': 3},
+        {'id': 'cs', 'name': '计算机学院', 'group': '二级学院', 'noticeCount': 3},
       ]);
+      expect((await repository.cachedSources())!.value.single.id, 'cs');
       response = categoryNames.entries
           .map(
             (e) => {
@@ -710,6 +772,140 @@ void main() {
   });
 
   group('有限持久缓存', () {
+    test('重开数据库后按 API 地址和月份或 ISO 周恢复日历快照', () async {
+      final directory = await Directory.systemTemp.createTemp('notifai-calendar-');
+      addTearDown(() => directory.delete(recursive: true));
+      final path = '${directory.path}/cache.sqlite';
+      final writerStore = await LocalStore.open(path: path, factory: databaseFactoryFfi);
+      final client = StreamingClient((request) async {
+        final month = request.url.queryParameters.containsKey('month');
+        return jsonResponse({
+          'items': [noticeJson(month ? 'month-notice' : 'week-notice')],
+          'total': month ? 601 : 1,
+          'truncated': month,
+        });
+      });
+      final writer = NoticeRepository(
+        store: writerStore,
+        baseUrl: 'https://example.org/api',
+        client: client,
+      );
+      late DateTime savedAt;
+      try {
+        await writer.calendar(month: '2026-10');
+        await writer.calendar(week: '2026-W44');
+        savedAt = (await writer.cachedCalendar(month: '2026-10'))!.savedAt;
+      } finally {
+        writer.dispose();
+        client.close();
+        await writerStore.close();
+      }
+
+      final reopened = await LocalStore.open(path: path, factory: databaseFactoryFfi);
+      addTearDown(reopened.close);
+      final reader = NoticeRepository(store: reopened, baseUrl: 'https://example.org/api/');
+      final other = NoticeRepository(store: reopened, baseUrl: 'https://other.example.org/api');
+      addTearDown(reader.dispose);
+      addTearDown(other.dispose);
+      final month = (await reader.cachedCalendar(month: '2026-10'))!;
+      expect(month.value.entries.single.id, 'month-notice');
+      expect(month.value.total, 601);
+      expect(month.value.truncated, isTrue);
+      expect(month.savedAt, savedAt);
+      final week = (await reader.cachedCalendar(week: '2026-W44'))!;
+      expect(week.value.entries.single.id, 'week-notice');
+      expect(week.value.truncated, isFalse);
+      expect(await reader.cachedCalendar(month: '2026-11'), isNull);
+      expect(await other.cachedCalendar(month: '2026-10'), isNull);
+    });
+
+    test('日历只保留近期范围，坏快照和写入故障不影响在线结果', () async {
+      final client = StreamingClient((_) async => jsonResponse(pageJson([noticeJson()])));
+      final repository = NoticeRepository(
+        store: store,
+        baseUrl: 'https://example.org/api',
+        client: client,
+      );
+      addTearDown(repository.dispose);
+      addTearDown(client.close);
+      for (var i = 1; i <= 13; i++) {
+        await repository.calendar(week: '2026-W${i.toString().padLeft(2, '0')}');
+      }
+      expect(await repository.cachedCalendar(week: '2026-W01'), isNull);
+      expect((await repository.cachedCalendar(week: '2026-W02'))!.value.entries.single.id, 'n1');
+
+      final row = (await store.database.query(
+        'kv',
+        columns: ['key'],
+        where: 'key LIKE ?',
+        whereArgs: ['%calendar.week:2026-W13'],
+      )).single;
+      final key = row['key'] as String;
+      final valid = (await store.read(key))! as Map<String, dynamic>;
+      await store.write(key, {...valid, 'range': 'week:2026-W12'});
+      await expectLater(
+        repository.cachedCalendar(week: '2026-W13'),
+        throwsA(isA<DataValidationException>()),
+      );
+      expect((await repository.calendar(week: '2026-W13')).entries.single.id, 'n1');
+      expect((await repository.cachedCalendar(week: '2026-W13'))!.value.entries.single.id, 'n1');
+
+      await store.database.execute(
+        "CREATE TRIGGER reject_calendar BEFORE INSERT ON kv WHEN NEW.key LIKE '%calendar.%' BEGIN SELECT RAISE(ABORT, 'calendar blocked'); END",
+      );
+      expect((await repository.calendar(month: '2026-10')).entries.single.id, 'n1');
+      expect(await repository.cachedCalendar(month: '2026-10'), isNull);
+    });
+
+    test('较晚发起的日历及详情请求不会被迟到响应覆盖缓存', () async {
+      final responses = <Completer<http.StreamedResponse>>[];
+      final client = StreamingClient((_) {
+        final response = Completer<http.StreamedResponse>();
+        responses.add(response);
+        return response.future;
+      });
+      final repository = NoticeRepository(
+        store: store,
+        baseUrl: 'https://example.org/api',
+        client: client,
+      );
+      addTearDown(repository.dispose);
+      addTearDown(client.close);
+
+      final firstCalendar = repository.calendar(month: '2026-10');
+      final secondCalendar = repository.calendar(month: '2026-10');
+      responses.last.complete(jsonResponse(pageJson([noticeJson('new')])));
+      await secondCalendar;
+      responses.first.complete(jsonResponse(pageJson([noticeJson('old')])));
+      await firstCalendar;
+      final calendar = (await repository.cachedCalendar(month: '2026-10'))!.value;
+      expect(calendar.entries.single.id, 'new');
+
+      final firstDetail = repository.detail('n1');
+      final secondDetail = repository.detail('n1');
+      responses.last.complete(jsonResponse({...noticeJson(), 'cleanContent': '新正文'}));
+      await secondDetail;
+      responses[2].complete(jsonResponse({...noticeJson(), 'cleanContent': '旧正文'}));
+      await firstDetail;
+      expect((await repository.cachedDetail('n1'))!.value.cleanContent, '新正文');
+    });
+
+    test('可按 ID 读取持久列表摘要，但不会将它存成完整详情', () async {
+      final repository = NoticeRepository(store: store, baseUrl: 'https://example.org');
+      addTearDown(repository.dispose);
+      final light = Notice.fromJson({
+        ...noticeJson('from-feed'),
+        'cleanContent': '',
+        'attachments': [],
+      });
+      await repository.saveFeed(NoticeQuery(), NoticePage(items: [light], total: 1));
+      final cached = await repository.cachedFeedSummary('from-feed');
+      expect(cached?.value.title, light.title);
+      expect(cached?.value.cleanContent, isEmpty);
+      expect(await repository.cachedDetail('from-feed'), isNull);
+      expect(await repository.cachedFeedSummary('unrelated'), isNull);
+    });
+
     test('轻量列表不能覆盖详情正文，离线合并优先完整详情且保留分页扫描计数', () async {
       final repository = NoticeRepository(
         store: store,

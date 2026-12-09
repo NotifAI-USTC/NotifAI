@@ -19,7 +19,7 @@ test('shows public notices while session discovery is still pending', async ({ p
   await expect(page.getByRole('heading', { name: '欢迎使用 NotifAI-USTC' })).toBeVisible()
 })
 
-test('resumes SSO signup after reload and keeps guest data separate', async ({ page }) => {
+test('resumes SSO signup after reload and keeps guest data separate', async ({ page, baseURL }) => {
   const user = { id: 'a'.repeat(32), username: null, displayName: '科大同学 🌱', futureField: true }
   const formId = 'a'.repeat(32)
   let hasTicket = false
@@ -41,10 +41,10 @@ test('resumes SSO signup after reload and keeps guest data separate', async ({ p
   await page.route('**/api/auth/sso/oidc/start', (route) => {
     if (enrolled) {
       signedIn = true
-      return route.fulfill({ status: 303, headers: { location: '/#/user?sso=ok' } })
+      return route.fulfill({ status: 303, headers: { location: '/index.html#/user?sso=ok' } })
     }
     hasTicket = true
-    return route.fulfill({ status: 303, headers: { location: '/#/user?sso=signup' } })
+    return route.fulfill({ status: 303, headers: { location: '/index.html#/user?sso=signup' } })
   })
   await page.route('**/api/auth/sso/oidc/signup', async (route) => {
     if (!hasTicket) return route.fulfill({ status: 401, json: { detail: 'SSO_SIGNUP_REQUIRED' } })
@@ -78,7 +78,14 @@ test('resumes SSO signup after reload and keeps guest data separate', async ({ p
   await expect(signup).toHaveCount(0)
   expect(registrations).toBe(0)
 
-  await begin()
+  const callback = new URL('/index.html#/user?sso=signup', baseURL)
+  await page.route('https://outside.test/', route => route.fulfill({
+    contentType: 'text/html; charset=utf-8',
+    body: `<a href="${callback.href}">返回 NotifAI</a>`,
+  }))
+  await page.goto('https://outside.test/')
+  await page.getByRole('link', { name: '返回 NotifAI' }).click()
+  await expect(nickname).toBeVisible()
   await page.reload()
   await expect(nickname).toBeVisible()
   await nickname.fill(`  ${user.displayName}  `)

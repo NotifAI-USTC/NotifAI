@@ -179,6 +179,7 @@ class UserPreferences {
     required List<String> importantIds,
     required Map<String, List<String>> customTags,
     required this.darkMode,
+    required this.dynamicColor,
     required List<NoticeFolder> folders,
     required this.notificationEnabled,
   }) : subscribedDepts = List.unmodifiable(subscribedDepts),
@@ -209,6 +210,7 @@ class UserPreferences {
   final List<String> importantIds;
   final Map<String, List<String>> customTags;
   final String darkMode;
+  final bool dynamicColor;
   final List<NoticeFolder> folders;
   final bool notificationEnabled;
 
@@ -225,6 +227,7 @@ class UserPreferences {
     importantIds: [],
     customTags: {},
     darkMode: 'auto',
+    dynamicColor: true,
     folders: defaultFolders,
     notificationEnabled: false,
   );
@@ -288,6 +291,7 @@ class UserPreferences {
       darkMode: const {'auto', 'light', 'dark'}.contains(map['darkMode'])
           ? map['darkMode'] as String
           : 'auto',
+      dynamicColor: map['dynamicColor'] != false,
       folders: folders,
       notificationEnabled: map['notificationEnabled'] == true,
     );
@@ -316,6 +320,7 @@ class UserPreferences {
       'subscriptionMode',
       'categoryMode',
       'darkMode',
+      'dynamicColor',
       'notificationEnabled',
     };
     if (!map.keys.any(
@@ -341,6 +346,9 @@ class UserPreferences {
         !const {'auto', 'light', 'dark'}.contains(map['darkMode'])) {
       throw const FormatException('备份主题无效');
     }
+    if (map.containsKey('dynamicColor') && map['dynamicColor'] is! bool) {
+      throw const FormatException('备份动态配色开关无效');
+    }
     if (map.containsKey('notificationEnabled') &&
         map['notificationEnabled'] is! bool) {
       throw const FormatException('备份提醒开关无效');
@@ -361,6 +369,7 @@ class UserPreferences {
     List<String>? importantIds,
     Map<String, List<String>>? customTags,
     String? darkMode,
+    bool? dynamicColor,
     List<NoticeFolder>? folders,
     bool? notificationEnabled,
   }) {
@@ -380,6 +389,7 @@ class UserPreferences {
       importantIds: importantIds ?? this.importantIds,
       customTags: customTags ?? this.customTags,
       darkMode: darkMode ?? this.darkMode,
+      dynamicColor: dynamicColor ?? this.dynamicColor,
       folders: folders ?? this.folders,
       notificationEnabled: notificationEnabled ?? this.notificationEnabled,
     );
@@ -399,6 +409,7 @@ class UserPreferences {
     'importantIds': [...importantIds],
     'customTags': customTags.map((id, tags) => MapEntry(id, [...tags])),
     'darkMode': darkMode,
+    'dynamicColor': dynamicColor,
     'folders': folders.map((folder) => folder.toJson()).toList(),
     'notificationEnabled': notificationEnabled,
   };
@@ -544,6 +555,7 @@ class UserSettings extends ChangeNotifier {
   ) => cloud.copyWith(
     readIds: device.readIds,
     darkMode: device.darkMode,
+    dynamicColor: device.dynamicColor,
     notificationEnabled: device.notificationEnabled,
   );
 
@@ -604,11 +616,13 @@ class UserSettings extends ChangeNotifier {
       _checkPreferenceBytes(_backupJson(next.toJson()));
       if (!listEquals(next.readIds, _value.readIds) ||
           next.darkMode != _value.darkMode ||
+          next.dynamicColor != _value.dynamicColor ||
           next.notificationEnabled != _value.notificationEnabled) {
         await _store.write(_accountDeviceKey, {
           'schemaVersion': 3,
           'readIds': next.readIds,
           'darkMode': next.darkMode,
+          'dynamicColor': next.dynamicColor,
           'notificationEnabled': next.notificationEnabled,
         });
       }
@@ -893,6 +907,9 @@ class UserSettings extends ChangeNotifier {
     }
     await _commit(_value.copyWith(darkMode: mode));
   });
+
+  Future<void> setDynamicColor(bool enabled) =>
+      _enqueue(() => _commit(_value.copyWith(dynamicColor: enabled)));
 
   Future<void> importBackup(String json) => _enqueue(() async {
     if (_accountMode) throw StateError('请退出账号后再导入本机 JSON 备份');

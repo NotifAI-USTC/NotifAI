@@ -6,6 +6,7 @@ import '../app.dart';
 import '../data/models.dart';
 import 'common.dart';
 import 'notice_card.dart';
+import 'notice_quick_actions.dart';
 
 class HomeNoticeCard extends StatefulWidget {
   const HomeNoticeCard({
@@ -13,10 +14,12 @@ class HomeNoticeCard extends StatefulWidget {
     required this.notice,
     required this.services,
     this.onOpen,
+    this.recommended = false,
   });
   final Notice notice;
   final AppServices services;
   final VoidCallback? onOpen;
+  final bool recommended;
 
   @override
   State<HomeNoticeCard> createState() => _HomeNoticeCardState();
@@ -199,6 +202,12 @@ class _HomeNoticeCardState extends State<HomeNoticeCard> {
                   services: widget.services,
                   onOpen: widget.onOpen,
                   showActions: false,
+                  recommended: widget.recommended,
+                  footer: NoticeQuickActions(
+                    services: widget.services,
+                    notice: widget.notice,
+                    loadFeedback: false,
+                  ),
                 ),
               ),
             ),

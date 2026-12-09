@@ -5,9 +5,11 @@ class UserScreen extends StatefulWidget {
     super.key,
     required this.services,
     required this.onOnboardingReset,
+    this.dynamicColorAvailable = false,
   });
   final AppServices services;
   final VoidCallback onOnboardingReset;
+  final bool dynamicColorAvailable;
 
   @override
   State<UserScreen> createState() => _UserScreenState();
@@ -113,6 +115,11 @@ class _UserScreenState extends State<UserScreen> {
       if (mounted) showMessage(context, '已将 ${notices.length} 条缓存通知标为已读');
     });
   }
+
+  Future<void> _showFeedback() => showDialog<void>(
+    context: context,
+    builder: (_) => _FeedbackDialog(actions: widget.services.actions),
+  );
 
   Future<void> _clearRead() async {
     if (!await _confirm(context, '清除已读记录？', '清除后，之前读过的通知会恢复为未读。收藏和重要标记不会改变。')) {
@@ -367,7 +374,9 @@ class _UserScreenState extends State<UserScreen> {
                       }
                       if (!mounted || _settings.accountMode) return;
                       await _run(
-                        () => widget.services.actions.importPreferences(_settings),
+                        () => widget.services.actions.importPreferences(
+                          _settings,
+                        ),
                       );
                     },
             ),
@@ -483,6 +492,16 @@ class _UserScreenState extends State<UserScreen> {
                 title: Text(choice.$2),
                 secondary: Icon(choice.$3),
               ),
+            if (widget.dynamicColorAvailable)
+              SwitchListTile(
+                secondary: const Icon(Icons.palette_outlined),
+                title: const Text('使用系统动态配色'),
+                subtitle: const Text('跟随 Android 系统调色板；关闭后使用 NotifAI 配色。'),
+                value: _settings.value.dynamicColor,
+                onChanged: _busy || _settings.readOnly
+                    ? null
+                    : (enabled) => _run(() => _settings.setDynamicColor(enabled)),
+              ),
           ],
         ),
       ),
@@ -519,6 +538,8 @@ class _UserScreenState extends State<UserScreen> {
                 allowLogin: !_settings.accountMode,
               ),
             ),
+          if (widget.services.recommendations case final recommendations?)
+            RecommendationSettingsSection(controller: recommendations),
           _Section('订阅与身份', child: _subscriptions()),
           _Section(
             '重要 DDL',
@@ -553,11 +574,9 @@ class _UserScreenState extends State<UserScreen> {
               child: ListTile(
                 leading: const Icon(Icons.feedback_outlined),
                 title: const Text('反馈问题与建议'),
-                subtitle: const Text('打开项目提供的实际反馈渠道'),
-                trailing: const Icon(Icons.open_in_new),
-                onTap: _busy
-                    ? null
-                    : () => _run(widget.services.actions.feedback),
+                subtitle: const Text('查看反馈邮箱，可复制或直接发邮件'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: _busy ? null : _showFeedback,
               ),
             ),
           ),
@@ -565,4 +584,89 @@ class _UserScreenState extends State<UserScreen> {
       ),
     ),
   );
+}
+
+class _FeedbackDialog extends StatefulWidget {
+  const _FeedbackDialog({required this.actions});
+
+  final PlatformActions actions;
+
+  @override
+  State<_FeedbackDialog> createState() => _FeedbackDialogState();
+}
+
+class _FeedbackDialogState extends State<_FeedbackDialog> {
+  bool _busy = false;
+  String? _error;
+
+  Future<void> _copy() async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await widget.actions.copy(PlatformActions.feedbackEmail);
+      if (mounted) showMessage(context, '邮箱已复制');
+    } catch (error) {
+      if (mounted) setState(() => _error = '$error');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _mail() async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await widget.actions.feedback();
+      if (mounted) Navigator.of(context).pop();
+    } catch (error) {
+      if (mounted) setState(() => _error = '$error');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return AlertDialog(
+      icon: const Icon(Icons.email_outlined),
+      title: const Text('意见反馈'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Text('欢迎通过邮件反馈你的想法或建议'),
+          const SizedBox(height: 12),
+          SelectableText(
+            PlatformActions.feedbackEmail,
+            style: Theme.of(context).textTheme.titleMedium
+                ?.copyWith(color: colors.primary, fontWeight: FontWeight.bold),
+          ),
+          if (_error case final error?) ...[
+            const SizedBox(height: 12),
+            Semantics(
+              liveRegion: true,
+              child: Text(error, style: TextStyle(color: colors.error)),
+            ),
+          ],
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: _busy ? null : () => Navigator.of(context).pop(),
+          child: const Text('取消'),
+        ),
+        FilledButton.tonal(
+          onPressed: _busy ? null : _copy,
+          child: const Text('复制邮箱'),
+        ),
+        FilledButton(onPressed: _busy ? null : _mail, child: const Text('发邮件')),
+      ],
+    );
+  }
 }

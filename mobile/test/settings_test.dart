@@ -785,6 +785,24 @@ void main() {
     expect(settings.value.categoryMode, 'all');
   });
 
+  test('动态配色在账号切换后保持隔离，重开设置后恢复设备选择', () async {
+    await settings.setDynamicColor(false);
+    await settings.switchProfile(account: true, accountId: 'student');
+    expect(settings.value.dynamicColor, isTrue);
+    await settings.setDynamicColor(false);
+    await settings.switchProfile(account: true, accountId: 'other');
+    expect(settings.value.dynamicColor, isTrue);
+
+    final reopened = UserSettings(store);
+    addTearDown(reopened.dispose);
+    await reopened.initialize();
+    expect(reopened.value.dynamicColor, isFalse);
+    await reopened.switchProfile(account: true, accountId: 'student');
+    expect(reopened.value.dynamicColor, isFalse);
+    await reopened.switchProfile(account: true, accountId: 'other');
+    expect(reopened.value.dynamicColor, isTrue);
+  });
+
   test('folder and tag association capacity errors cannot silently evict existing facts', () async {
     final folders = List.generate(
       100,

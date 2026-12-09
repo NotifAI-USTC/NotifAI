@@ -7,8 +7,15 @@ export default defineConfig(({ command, mode }) => {
   const env = loadEnv(mode, process.cwd(), 'VITE_')
   const mockRequested = process.env.VITE_USE_MOCK ?? env.VITE_USE_MOCK
   const apiBaseUrl = (process.env.VITE_API_BASE_URL ?? env.VITE_API_BASE_URL)?.trim()
+  const fingerprintConfig = process.env.ANDROID_APP_LINK_SHA256?.trim()
+  const fingerprints = fingerprintConfig
+    ? [...new Set(fingerprintConfig.split(/[\s,]+/).map((value) => value.toUpperCase()))]
+    : []
   const hasApiBaseUrl = isValidApiBaseUrl(apiBaseUrl, 'https://build.notifai.invalid')
   if (command === 'build') {
+    if (fingerprints.some((value) => !/^(?:[0-9A-F]{2}:){31}[0-9A-F]{2}$/.test(value))) {
+      throw new Error('ANDROID_APP_LINK_SHA256 必须为以冒号分隔的 SHA-256 证书指纹')
+    }
     if (mockRequested === 'true') {
       throw new Error('VITE_USE_MOCK=true 仅允许用于开发服务器，生产构建已终止')
     }
@@ -29,6 +36,27 @@ export default defineConfig(({ command, mode }) => {
     plugins: [
       vue(),
       vuetify({ autoImport: true }),
+      {
+        name: 'notifai:android-app-links',
+        apply: 'build',
+        generateBundle() {
+          if (!fingerprints.length) return
+          this.emitFile({
+            type: 'asset',
+            fileName: '.well-known/assetlinks.json',
+            source: JSON.stringify([
+              {
+                relation: ['delegate_permission/common.handle_all_urls'],
+                target: {
+                  namespace: 'android_app',
+                  package_name: 'cc.enthusjast.notifai',
+                  sha256_cert_fingerprints: fingerprints,
+                },
+              },
+            ]),
+          })
+        },
+      },
       {
         name: 'notifai:atom-discovery',
         transformIndexHtml() {

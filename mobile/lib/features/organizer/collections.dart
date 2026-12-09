@@ -347,7 +347,6 @@ class _SavedNoticesState extends State<SavedNotices> {
             NoticeCard(
               notice: notice,
               services: widget.services,
-              onOpen: () => _openNotice(context, widget.services, notice.id),
             ),
           if (hasMore)
             Padding(
@@ -391,7 +390,6 @@ class _SavedNoticesState extends State<SavedNotices> {
           return NoticeCard(
             notice: notice,
             services: widget.services,
-            onOpen: () => _openNotice(context, widget.services, notice.id),
           );
         },
       ),
@@ -422,17 +420,16 @@ class _AgendaEvent {
 
 class _CalendarSnapshot {
   const _CalendarSnapshot(
-    this.entries,
+    this.result,
     this.start,
     this.end, {
-    this.total = 0,
-    this.truncated = false,
+    required this.week,
+    required this.updatedAt,
+    this.cached = false,
   });
-  final List<CalendarEntry> entries;
-  final DateTime start;
-  final DateTime end;
-  final int total;
-  final bool truncated;
+  final CalendarResult result;
+  final DateTime start, end, updatedAt;
+  final bool week, cached;
 }
 
 class _CalendarScreenState extends State<CalendarScreen> {
@@ -440,10 +437,9 @@ class _CalendarScreenState extends State<CalendarScreen> {
   bool _week = false;
   bool _loading = false;
   bool _exporting = false;
-  String? _error;
+  String? _error, _cacheError;
   int _sequence = 0;
   _CalendarSnapshot? _snapshot;
-  final Map<String, _CalendarSnapshot> _memory = {};
 
   DateTime get _start => _week
       ? DateTime(_anchor.year, _anchor.month, _anchor.day - _anchor.weekday + 1)
@@ -470,6 +466,15 @@ class _CalendarScreenState extends State<CalendarScreen> {
   }
 
   @override
+  void didUpdateWidget(CalendarScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.services.repository != oldWidget.services.repository) {
+      _snapshot = null;
+      _load();
+    }
+  }
+
+  @override
   void dispose() {
     _sequence++;
     super.dispose();
@@ -480,37 +485,59 @@ class _CalendarScreenState extends State<CalendarScreen> {
     final start = _start;
     final end = _end;
     final week = _week;
-    final key = '${week ? 'week' : 'month'}:${dateOnly(start)}';
+    final repository = widget.services.repository;
+    final month = week ? null : dateOnly(start).substring(0, 7);
+    final isoWeek = week ? _isoWeek(start) : null;
+    bool current() => mounted && request == _sequence;
+
     setState(() {
       _loading = true;
       _error = null;
-      if (_memory.containsKey(key)) _snapshot = _memory[key];
+      _cacheError = null;
     });
     try {
-      final result = await widget.services.repository.calendar(
-        month: week
-            ? null
-            : '${start.year}-${start.month.toString().padLeft(2, '0')}',
-        week: week ? _isoWeek(start) : null,
-      );
-      if (!mounted || request != _sequence) return;
-      final snapshot = _CalendarSnapshot(
-        result.entries,
-        start,
-        end,
-        total: result.total,
-        truncated: result.truncated,
-      );
+      try {
+        final cached = await repository.cachedCalendar(
+          month: month,
+          week: isoWeek,
+        );
+        if (!current()) return;
+        final shown = _snapshot;
+        if (cached != null &&
+            (shown == null ||
+                shown.start != start ||
+                shown.end != end ||
+                cached.savedAt.isAfter(shown.updatedAt))) {
+          setState(() {
+            _snapshot = _CalendarSnapshot(
+              cached.value,
+              start,
+              end,
+              week: week,
+              updatedAt: cached.savedAt,
+              cached: true,
+            );
+          });
+        }
+      } catch (error) {
+        if (!current()) return;
+        _cacheError = '本地日历缓存不可用：$error';
+      }
+      final result = await repository.calendar(month: month, week: isoWeek);
+      if (!current()) return;
       setState(() {
-        _snapshot = snapshot;
-        _memory.remove(key);
-        _memory[key] = snapshot;
-        if (_memory.length > 12) _memory.remove(_memory.keys.first);
+        _snapshot = _CalendarSnapshot(
+          result,
+          start,
+          end,
+          week: week,
+          updatedAt: DateTime.now(),
+        );
       });
     } catch (error) {
-      if (mounted && request == _sequence) setState(() => _error = '$error');
+      if (current()) setState(() => _error = '$error');
     } finally {
-      if (mounted && request == _sequence) setState(() => _loading = false);
+      if (current()) setState(() => _loading = false);
     }
   }
 
@@ -529,7 +556,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
     bool visible(String date) =>
         date.compareTo(start) >= 0 && date.compareTo(end) <= 0;
     final events = <_AgendaEvent>[];
-    for (final entry in snapshot.entries) {
+    for (final entry in snapshot.result.entries) {
       final publishDate = entry.publishDate;
       final deadline = entry.deadline;
       if (publishDate != null && visible(publishDate)) {
@@ -563,7 +590,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
     setState(() => _exporting = true);
     try {
       await widget.services.actions.exportCalendar(
-        snapshot.entries,
+        snapshot.result.entries,
         rangeStart: dateOnly(snapshot.start),
         rangeEnd: dateOnly(snapshot.end),
       );
@@ -654,9 +681,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
     final snapshot = _snapshot;
     final events = snapshot == null ? <_AgendaEvent>[] : _events(snapshot);
     final oldRange =
-        snapshot != null &&
-        (dateOnly(snapshot.start) != dateOnly(_start) ||
-            dateOnly(snapshot.end) != dateOnly(_end));
+        snapshot != null && (snapshot.start != _start || snapshot.end != _end);
     final grouped = <String, List<_AgendaEvent>>{};
     for (final event in events) {
       grouped.putIfAbsent(event.date, () => []).add(event);
@@ -739,23 +764,34 @@ class _CalendarScreenState extends State<CalendarScreen> {
                   message: '无法加载当前范围通知：$_error',
                   onRetry: _loading ? null : _load,
                 ),
+              if (_error != null && _cacheError != null)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  child: Text(_cacheError!),
+                ),
               if (oldRange)
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: 12),
                   child: Text(
-                    '以下仍显示上次成功内容：${_rangeText(snapshot.start, snapshot.end)}。导出仅包含下方实际显示的日期范围。',
+                    '以下仍显示上次成功内容：${_rangeText(snapshot.start, snapshot.end)}'
+                    '（更新于 ${_localTimestamp(snapshot.updatedAt.toLocal())}）。'
+                    '导出仅包含下方实际显示的日期范围。',
                   ),
                 ),
-              if (_error != null && snapshot != null && !oldRange)
-                const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 12),
-                  child: Text('以下仍显示上次成功加载的内容，当前为缓存范围。'),
-                ),
-              if (snapshot != null && snapshot.truncated)
+              if (snapshot != null &&
+                  (snapshot.cached || _error != null) &&
+                  !oldRange)
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: 12),
                   child: Text(
-                    '${_week ? '本周' : '本月'}通知超过 500 条，仅显示前 500 条（共 ${snapshot.total} 条）。',
+                    '以下显示上次成功加载的内容 · ${_localTimestamp(snapshot.updatedAt.toLocal())}',
+                  ),
+                ),
+              if (snapshot != null && snapshot.result.truncated)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  child: Text(
+                    '${snapshot.week ? '本周' : '本月'}通知超过 500 条，仅显示前 500 条（共 ${snapshot.result.total} 条）。',
                   ),
                 ),
               if (snapshot != null) ...[

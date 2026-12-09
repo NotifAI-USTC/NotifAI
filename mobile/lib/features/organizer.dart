@@ -5,9 +5,11 @@ import 'package:flutter/material.dart';
 
 import '../app.dart';
 import '../data/models.dart';
+import '../services/platform_actions.dart';
 import '../state/user_settings.dart';
 import '../ui/common.dart';
 import '../ui/notice_card.dart';
+import '../ui/recommendations.dart';
 import 'account.dart';
 import 'detail.dart';
 

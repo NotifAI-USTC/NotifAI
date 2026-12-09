@@ -1,7 +1,10 @@
 import 'dart:async';
 
 import 'package:app_links/app_links.dart';
+import 'package:dynamic_color/dynamic_color.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'data/local_store.dart';
@@ -13,6 +16,7 @@ import 'services/notice_link.dart';
 import 'services/platform_actions.dart';
 import 'services/reminder_service.dart';
 import 'state/account.dart';
+import 'state/recommendations.dart';
 import 'state/user_settings.dart';
 
 const defaultApiBase = String.fromEnvironment(
@@ -32,6 +36,7 @@ class AppServices {
     required this.actions,
     required this.reminders,
     this.account,
+    this.recommendations,
   });
   final LocalStore store;
   final NoticeRepository repository;
@@ -39,9 +44,16 @@ class AppServices {
   final PlatformActions actions;
   final ReminderService reminders;
   final AccountController? account;
+  final RecommendationController? recommendations;
 }
 
-ThemeData appTheme(Brightness brightness) {
+final _lightTheme = _brandTheme(Brightness.light);
+final _darkTheme = _brandTheme(Brightness.dark);
+
+ThemeData appTheme(Brightness brightness) =>
+    brightness == Brightness.dark ? _darkTheme : _lightTheme;
+
+ThemeData _brandTheme(Brightness brightness) {
   final dark = brightness == Brightness.dark;
   final scheme =
       ColorScheme.fromSeed(
@@ -51,22 +63,24 @@ ThemeData appTheme(Brightness brightness) {
         primary: dark ? const Color(0xffb7c4ff) : const Color(0xff3857db),
         secondary: dark ? const Color(0xff5ee0b3) : const Color(0xff087f5b),
       );
-  return ThemeData(
-    useMaterial3: true,
-    colorScheme: scheme,
-    scaffoldBackgroundColor: scheme.surface,
-    appBarTheme: AppBarTheme(
-      backgroundColor: scheme.surface,
-      foregroundColor: scheme.onSurface,
-      centerTitle: false,
-    ),
-    inputDecorationTheme: const InputDecorationTheme(
-      border: OutlineInputBorder(),
-      alignLabelWithHint: true,
-    ),
-    visualDensity: VisualDensity.standard,
-  );
+  return _themeFromScheme(scheme);
 }
+
+ThemeData _themeFromScheme(ColorScheme scheme) => ThemeData(
+  useMaterial3: true,
+  colorScheme: scheme,
+  scaffoldBackgroundColor: scheme.surface,
+  appBarTheme: AppBarTheme(
+    backgroundColor: scheme.surface,
+    foregroundColor: scheme.onSurface,
+    centerTitle: false,
+  ),
+  inputDecorationTheme: const InputDecorationTheme(
+    border: OutlineInputBorder(),
+    alignLabelWithHint: true,
+  ),
+  visualDensity: VisualDensity.standard,
+);
 
 class NotifaiApp extends StatefulWidget {
   const NotifaiApp({
@@ -90,6 +104,30 @@ class _NotifaiAppState extends State<NotifaiApp> with WidgetsBindingObserver {
   ({String id, Route<void> route})? _externalDetail;
   bool _deferHome = true;
   bool _navigationQueued = false;
+  ({ThemeData light, ThemeData dark})? _wallpaperThemes;
+
+  Future<void> _loadWallpaperThemes() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      final palette = await DynamicColorPlugin.getCorePalette();
+      if (!mounted || palette == null) return;
+      final light = palette.toColorScheme();
+      final dark = palette.toColorScheme(brightness: Brightness.dark);
+      if (_wallpaperThemes?.light.colorScheme == light &&
+          _wallpaperThemes?.dark.colorScheme == dark) {
+        return;
+      }
+      setState(() {
+        _wallpaperThemes = (
+          light: _themeFromScheme(light),
+          dark: _themeFromScheme(dark),
+        );
+      });
+    } on PlatformException {
+      // Keep the usable palette (or the brand theme) if the platform read fails.
+    }
+  }
+
   @override
   void initState() {
     super.initState();
@@ -98,6 +136,7 @@ class _NotifaiAppState extends State<NotifaiApp> with WidgetsBindingObserver {
     _profileVersion = widget.services.settings.profileVersion;
     widget.services.settings.addListener(_settingsChanged);
     _notificationOpened();
+    unawaited(_loadWallpaperThemes());
     if (widget.handleAppLinks) {
       unawaited(_listenLinks());
     } else {
@@ -132,8 +171,21 @@ class _NotifaiAppState extends State<NotifaiApp> with WidgetsBindingObserver {
   }
 
   void _linkOpened(Uri uri) {
+    if (isOidcReturnLink(uri)) {
+      widget.services.account?.notifyOidcBrowserReturn();
+      return;
+    }
     final id = noticeIdFromUri(uri, webBaseUrl: defaultWebBase);
     if (id == null) {
+      if (isWebsiteRootLink(uri, webBaseUrl: defaultWebBase)) {
+        _pendingNotice = null;
+        setState(() {
+          _deferHome = false;
+          _tab = websiteTabIndex(uri);
+        });
+        _navigator.currentState?.popUntil((route) => route.isFirst);
+        return;
+      }
       _showError('无法识别或不可信的通知链接');
       return;
     }
@@ -175,6 +227,7 @@ class _NotifaiAppState extends State<NotifaiApp> with WidgetsBindingObserver {
     });
     WidgetsBinding.instance.ensureVisualUpdate();
   }
+
   void _flushNavigation() {
     if (_pendingNotice == null || _navigationQueued) return;
     _navigationQueued = true;
@@ -206,6 +259,7 @@ class _NotifaiAppState extends State<NotifaiApp> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      unawaited(_loadWallpaperThemes());
       final account = widget.services.account;
       if (account != null) unawaited(account.checkSession());
       unawaited(widget.services.reminders.reconcile());
@@ -226,13 +280,14 @@ class _NotifaiAppState extends State<NotifaiApp> with WidgetsBindingObserver {
     listenable: widget.services.settings,
     builder: (context, _) {
       final settings = widget.services.settings;
+      final wallpaper = settings.value.dynamicColor ? _wallpaperThemes : null;
       return MaterialApp(
         title: 'NotifAI · 科大通知',
         debugShowCheckedModeBanner: false,
         navigatorKey: _navigator,
         scaffoldMessengerKey: _messenger,
-        theme: appTheme(Brightness.light),
-        darkTheme: appTheme(Brightness.dark),
+        theme: wallpaper?.light ?? appTheme(Brightness.light),
+        darkTheme: wallpaper?.dark ?? appTheme(Brightness.dark),
         themeMode: switch (settings.value.darkMode) {
           'light' => ThemeMode.light,
           'dark' => ThemeMode.dark,
@@ -245,7 +300,9 @@ class _NotifaiAppState extends State<NotifaiApp> with WidgetsBindingObserver {
         home: _deferHome
             ? const SizedBox.expand()
             : _MainShell(
+                key: ValueKey(_profileVersion),
                 services: widget.services,
+                dynamicColorAvailable: _wallpaperThemes != null,
                 index: _tab,
                 onDestinationSelected: (index) => setState(() => _tab = index),
               ),
@@ -263,9 +320,17 @@ class _NotifaiAppState extends State<NotifaiApp> with WidgetsBindingObserver {
                     ),
                     child: Row(
                       children: [
-                        Expanded(child: Text(settings.error!)),
+                        Expanded(
+                          child: Text(
+                            settings.error!,
+                            style: TextStyle(
+                              color: Theme.of(context).colorScheme.onErrorContainer,
+                            ),
+                          ),
+                        ),
                         IconButton(
                           tooltip: '关闭设置提示',
+                          color: Theme.of(context).colorScheme.onErrorContainer,
                           onPressed: settings.clearError,
                           icon: const Icon(Icons.close),
                         ),
@@ -282,15 +347,26 @@ class _NotifaiAppState extends State<NotifaiApp> with WidgetsBindingObserver {
   );
 }
 
-class _MainShell extends StatelessWidget {
+class _MainShell extends StatefulWidget {
   const _MainShell({
+    super.key,
     required this.services,
+    required this.dynamicColorAvailable,
     required this.index,
     required this.onDestinationSelected,
   });
   final AppServices services;
+  final bool dynamicColorAvailable;
   final int index;
   final ValueChanged<int> onDestinationSelected;
+
+  @override
+  State<_MainShell> createState() => _MainShellState();
+}
+
+class _MainShellState extends State<_MainShell> {
+  final _visited = <int>{};
+
   static const _destinations = [
     NavigationDestination(
       icon: Icon(Icons.home_outlined),
@@ -315,18 +391,37 @@ class _MainShell extends StatelessWidget {
   ];
   @override
   Widget build(BuildContext context) {
-    final page = switch (index) {
-      0 =>
-        services.settings.onboarded || services.settings.readOnly
-            ? FeedScreen(services: services)
-            : OnboardingScreen(services: services),
-      1 => CalendarScreen(services: services),
-      2 => FavoritesScreen(services: services),
-      _ => UserScreen(
-        services: services,
-        onOnboardingReset: () => onDestinationSelected(0),
-      ),
-    };
+    final index = widget.index;
+    final services = widget.services;
+    final onDestinationSelected = widget.onDestinationSelected;
+    _visited.add(index);
+    final page = IndexedStack(
+      index: index,
+      children: [
+        for (var tab = 0; tab < _destinations.length; tab++)
+          if (_visited.contains(tab))
+            TickerMode(
+              enabled: tab == index,
+              child: ExcludeFocus(
+                excluding: tab != index,
+                child: switch (tab) {
+                  0 => services.settings.onboarded || services.settings.readOnly
+                      ? FeedScreen(services: services)
+                      : OnboardingScreen(services: services),
+                  1 => CalendarScreen(services: services),
+                  2 => FavoritesScreen(services: services),
+                  _ => UserScreen(
+                    services: services,
+                    dynamicColorAvailable: widget.dynamicColorAvailable,
+                    onOnboardingReset: () => onDestinationSelected(0),
+                  ),
+                },
+              ),
+            )
+          else
+            const SizedBox.shrink(),
+      ],
+    );
     final wide = MediaQuery.sizeOf(context).width >= 720;
     return Scaffold(
       body: SafeArea(
@@ -353,7 +448,7 @@ class _MainShell extends StatelessWidget {
               ),
               const VerticalDivider(width: 1),
             ],
-            Expanded(child: page),
+            Expanded(key: const ValueKey('tab-content'), child: page),
           ],
         ),
       ),

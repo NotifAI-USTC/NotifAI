@@ -10,14 +10,21 @@ on:
       - 'mobile/**'
       - '.github/workflows/mobile-ci.yml'
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     defaults:
       run:
+        shell: bash
         working-directory: mobile
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -30,3 +37,65 @@ jobs:
       - run: flutter pub get
       - run: flutter analyze
       - run: flutter test --concurrency=1
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo udevadm settle
+          [[ -r /dev/kvm && -w /dev/kvm ]]
+      - name: Build emulator debug APK
+        run: >-
+          flutter build apk --debug --no-pub --target-platform=android-x64
+          --dart-define=VITE_API_BASE_URL=https://api.notifai.invalid/api
+          --dart-define=WEB_BASE_URL=https://notifai.invalid
+      - name: Smoke test Android startup offline
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 34
+          target: default
+          arch: x86_64
+          disable-linux-hw-accel: 'false'
+          emulator-options: -no-window -gpu software -no-snapshot -noaudio -no-boot-anim
+          working-directory: mobile
+          # The action runs each input line in its own shell; fold this into one command.
+          script: >-
+            bash -euo pipefail -c '
+            trap "if (( \$? != 0 )); then adb logcat -d -b crash -t 100 || true; fi" EXIT;
+            package=cc.enthusjast.notifai;
+            adb shell cmd connectivity airplane-mode enable;
+            adb shell svc wifi disable;
+            adb install build/app/outputs/flutter-apk/app-debug.apk;
+            adb shell svc power stayon true;
+            adb shell input keyevent KEYCODE_WAKEUP;
+            adb shell wm dismiss-keyguard;
+            activity=$(adb shell cmd package resolve-activity --brief -a android.intent.action.MAIN
+            -c android.intent.category.LAUNCHER -p "$package" | tail -n 1);
+            [[ "$activity" == "$package/"* ]];
+            adb shell am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n "$activity";
+            focus=;
+            for attempt in {1..25}; do
+            focus=$(adb shell dumpsys window displays | grep -F "mCurrentFocus=" || true);
+            if [[ "$focus" == *" $package/"* ]]; then break; fi;
+            sleep 1;
+            done;
+            if [[ "$focus" != *" $package/"* ]]; then echo "No foreground activity: $focus" >&2; exit 1; fi;
+            pid=$(adb shell pidof "$package");
+            dump=/data/local/tmp/notifai-smoke.xml;
+            ready=;
+            for attempt in {1..6}; do
+            ui=$(timeout 8s adb exec-out "rm -f $dump && uiautomator dump $dump >/dev/null && cat $dump") || ui=;
+            if grep -Eq " (text|content-desc)=\"无法启动本地客户端\"" <<< "$ui"; then
+            echo "Flutter rendered the bootstrap error screen." >&2; exit 1; fi;
+            if grep -Eq " (text|content-desc)=\"(欢迎使用 NotifAI|首页)(\"|&#(10|x[Aa]);)" <<< "$ui"; then
+            ready=1; break; fi;
+            sleep 1;
+            done;
+            if [[ -z "$ready" ]]; then echo "Flutter startup UI was not visible in the Android accessibility tree." >&2; exit 1; fi;
+            echo "Flutter startup UI is visible.";
+            sleep 5;
+            focus=$(adb shell dumpsys window displays | grep -F "mCurrentFocus=");
+            printf "Foreground window: %s\n" "$focus";
+            if [[ "$focus" != *" $package/"* || $(adb shell pidof "$package") != "$pid" ]]; then
+            echo "The app did not stay alive and in the foreground after launch." >&2; exit 1; fi;
+            '

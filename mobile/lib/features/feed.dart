@@ -25,14 +25,19 @@ class _FeedScreenState extends State<FeedScreen> {
   final _scroll = ScrollController();
   Timer? _debounce;
   List<DeadlineEntry> _deadlines = [];
-  String? _ddlError;
+  bool _ddlFailed = false;
+  Future<void>? _ddlRequest;
   int _ddlGeneration = 0;
   String _sourceKey = '';
 
   @override
   void initState() {
     super.initState();
-    feed = NoticeFeed(widget.services.repository, widget.services.settings);
+    feed = NoticeFeed(
+      widget.services.repository,
+      widget.services.settings,
+      recommendations: widget.services.recommendations,
+    );
     _scroll.addListener(_loadNearEnd);
     widget.services.settings.addListener(_settingsChanged);
     unawaited(feed.refresh(useCache: true));
@@ -70,14 +75,25 @@ class _FeedScreenState extends State<FeedScreen> {
     await Future.wait([feed.refresh(useCache: true), _loadOverview()]);
   }
 
-  Future<void> _loadOverview() async {
-    final sequence = ++_ddlGeneration;
+  Future<void> _loadOverview() {
     final sources = feed.subscribedSources;
-    _sourceKey = jsonEncode(sources);
+    final key = jsonEncode(sources);
+    final pending = _ddlRequest;
+    if (key == _sourceKey && pending != null) return pending;
+    _sourceKey = key;
+    final sequence = ++_ddlGeneration;
+    final request = _fetchOverview(sources, sequence).whenComplete(() {
+      if (sequence == _ddlGeneration) _ddlRequest = null;
+    });
+    _ddlRequest = request;
+    return request;
+  }
+
+  Future<void> _fetchOverview(List<String>? sources, int sequence) async {
+    if (_ddlFailed) setState(() => _ddlFailed = false);
     if (sources?.isEmpty == true) {
       setState(() {
         _deadlines = [];
-        _ddlError = null;
       });
       return;
     }
@@ -91,18 +107,20 @@ class _FeedScreenState extends State<FeedScreen> {
       if (mounted && sequence == _ddlGeneration) {
         setState(() {
           _deadlines = entries;
-          _ddlError = null;
         });
       }
-    } catch (error) {
+    } on Exception {
       if (mounted && sequence == _ddlGeneration) {
-        setState(() => _ddlError = '近期截止通知加载失败：$error');
+        setState(() => _ddlFailed = true);
       }
     }
   }
 
-  Future<void> _refresh() =>
-      Future.wait([feed.refresh(useCache: true), _loadOverview(), _loadSourceCatalog()]);
+  Future<void> _refresh() => Future.wait([
+    feed.refresh(useCache: true),
+    _loadOverview(),
+    _loadSourceCatalog(),
+  ]);
   @override
   void dispose() {
     _ddlGeneration++;
@@ -115,26 +133,32 @@ class _FeedScreenState extends State<FeedScreen> {
   }
 
   Future<void> _filter() async {
-    _debounce?.cancel();
-    final result = await Navigator.push<Object>(
+    FocusScope.of(context).unfocus();
+    final result = await Navigator.push<FeedFilters>(
       context,
       MaterialPageRoute(
         builder: (_) => _FilterScreen(
           services: widget.services,
-          filters: feed.filters ?? FeedFilters(keyword: _search.text),
+          filters: feed.filters ?? const FeedFilters(),
+          keyword: _search.text,
         ),
       ),
     );
     if (!mounted || result == null) return;
-    if (result == 'reset') {
-      _search.clear();
-      await feed.apply(null);
-    }
-    if (result is FeedFilters) {
-      _search.text = result.keyword;
-      await feed.apply(result);
-    }
+    _debounce?.cancel();
+    _search.text = result.keyword;
+    await feed.apply(result);
+    _scrollToTop();
+  }
+
+  void _scrollToTop() {
     if (_scroll.hasClients) _scroll.jumpTo(0);
+  }
+
+  void _searchFor(String text) {
+    _debounce?.cancel();
+    unawaited(feed.search(text));
+    _scrollToTop();
   }
 
   @override
@@ -149,11 +173,25 @@ class _FeedScreenState extends State<FeedScreen> {
             builder: (context, _) {
               final visible = feed.visible;
               final p = widget.services.settings.value;
+              final recommendation = widget.services.recommendations;
+              final recommendedIds =
+                  feed.isBrowsingDefault &&
+                      recommendation?.enabled == true &&
+                      recommendation!.items.isNotEmpty
+                  ? {
+                      for (final item in recommendation.items)
+                        if (!p.pinnedIds.contains(item.id)) item.id,
+                    }
+                  : const <String>{};
+              final feedbackIndices = recommendation?.enabled == true
+                  ? {for (var i = 0; i < visible.length; i++) visible[i].id: i}
+                  : null;
               final activeSources = feed.subscribedSources?.toSet();
               final deadlines = _deadlines
                   .where(
                     (entry) =>
-                        (activeSources == null || activeSources.contains(entry.source)) &&
+                        (activeSources == null ||
+                            activeSources.contains(entry.source)) &&
                         !p.blacklistKeywords.any(
                           (word) =>
                               '${entry.title} ${entry.source} ${entry.aiSummary}'
@@ -165,44 +203,51 @@ class _FeedScreenState extends State<FeedScreen> {
               return Column(
                 children: [
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
                     child: Row(
                       children: [
                         Expanded(
-                          child: TextField(
-                            controller: _search,
-                            maxLength: 200,
-                            textInputAction: TextInputAction.search,
-                            decoration: InputDecoration(
-                              labelText: '搜索通知',
-                              counterText: '',
-                              prefixIcon: const Icon(Icons.search),
-                              suffixIcon: _search.text.isNotEmpty
-                                  ? IconButton(
-                                      tooltip: '清空搜索',
-                                      icon: const Icon(Icons.close),
-                                      onPressed: () {
-                                        _debounce?.cancel();
-                                        _search.clear();
-                                        unawaited(feed.search(''));
-                                      },
-                                    )
-                                  : null,
+                          child: ValueListenableBuilder(
+                            valueListenable: _search,
+                            builder: (context, value, _) => TextField(
+                              controller: _search,
+                              maxLength: 200,
+                              textInputAction: TextInputAction.search,
+                              decoration: InputDecoration(
+                                labelText: '搜索通知',
+                                counterText: '',
+                                filled: true,
+                                border: const OutlineInputBorder(
+                                  borderRadius: BorderRadius.all(
+                                    Radius.circular(24),
+                                  ),
+                                  borderSide: BorderSide.none,
+                                ),
+                                prefixIcon: const Icon(Icons.search),
+                                suffixIcon: value.text.isNotEmpty
+                                    ? IconButton(
+                                        tooltip: '清空搜索',
+                                        icon: const Icon(Icons.close),
+                                        onPressed: () {
+                                          _search.clear();
+                                          _searchFor('');
+                                        },
+                                      )
+                                    : null,
+                              ),
+                              onChanged: (text) {
+                                _debounce?.cancel();
+                                _debounce = Timer(
+                                  const Duration(milliseconds: 350),
+                                  () => _searchFor(text),
+                                );
+                              },
+                              onSubmitted: _searchFor,
                             ),
-                            onChanged: (text) {
-                              _debounce?.cancel();
-                              _debounce = Timer(
-                                const Duration(milliseconds: 350),
-                                () => feed.search(text),
-                              );
-                            },
-                            onSubmitted: (text) {
-                              _debounce?.cancel();
-                              unawaited(feed.search(text));
-                            },
                           ),
                         ),
-                        IconButton(
+                        const SizedBox(width: 8),
+                        IconButton.filledTonal(
                           tooltip: '高级搜索',
                           isSelected: feed.filters != null,
                           onPressed: _filter,
@@ -211,6 +256,25 @@ class _FeedScreenState extends State<FeedScreen> {
                       ],
                     ),
                   ),
+                  if (feed.filters != null)
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                        child: InputChip(
+                          label: const Text('高级筛选已启用'),
+                          onPressed: _filter,
+                          onDeleted: () {
+                            _debounce?.cancel();
+                            unawaited(
+                              feed.apply(FeedFilters(keyword: _search.text)),
+                            );
+                            _scrollToTop();
+                          },
+                          deleteButtonTooltipMessage: '清除高级筛选',
+                        ),
+                      ),
+                    ),
                   if (feed.loading && visible.isNotEmpty)
                     const LinearProgressIndicator(semanticsLabel: '正在更新通知'),
                   Expanded(
@@ -218,6 +282,8 @@ class _FeedScreenState extends State<FeedScreen> {
                       onRefresh: _refresh,
                       child: CustomScrollView(
                         controller: _scroll,
+                        keyboardDismissBehavior:
+                            ScrollViewKeyboardDismissBehavior.onDrag,
                         physics: const AlwaysScrollableScrollPhysics(),
                         slivers: [
                           SliverToBoxAdapter(
@@ -234,33 +300,25 @@ class _FeedScreenState extends State<FeedScreen> {
                               ),
                             ),
                           ),
-                          if (_ddlError != null)
+                          if (_ddlFailed && feed.error == null)
                             SliverToBoxAdapter(
                               child: Padding(
                                 padding: const EdgeInsets.symmetric(
                                   horizontal: 12,
                                 ),
-                                child: ErrorNotice(
-                                  message: _ddlError!,
-                                  onRetry: _loadOverview,
-                                ),
-                              ),
-                            ),
-                          if (feed.filters != null)
-                            SliverToBoxAdapter(
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 16,
-                                ),
-                                child: Align(
-                                  alignment: Alignment.centerLeft,
-                                  child: InputChip(
-                                    label: const Text('高级筛选已启用'),
-                                    onDeleted: () {
-                                      _search.clear();
-                                      unawaited(feed.apply(null));
-                                    },
-                                    deleteButtonTooltipMessage: '清除高级筛选',
+                                child: Semantics(
+                                  liveRegion: true,
+                                  child: ListTile(
+                                    title: Text(
+                                      deadlines.isEmpty
+                                          ? '近期截止通知暂不可用'
+                                          : '近期截止通知未更新，显示上次结果',
+                                    ),
+                                    trailing: IconButton(
+                                      tooltip: '重试加载近期截止通知',
+                                      icon: const Icon(Icons.refresh),
+                                      onPressed: _loadOverview,
+                                    ),
                                   ),
                                 ),
                               ),
@@ -282,8 +340,10 @@ class _FeedScreenState extends State<FeedScreen> {
                                   horizontal: 12,
                                 ),
                                 child: ErrorNotice(
-                                  message: feed.error!,
-                                  onRetry: _refresh,
+                                  message: _ddlFailed
+                                      ? '${feed.error}\n近期截止通知也未更新。'
+                                      : feed.error!,
+                                  onRetry: feed.loading ? null : _refresh,
                                 ),
                               ),
                             ),
@@ -296,14 +356,50 @@ class _FeedScreenState extends State<FeedScreen> {
                                 ),
                               ),
                             ),
+                          if ((feed.isBrowsingDefault
+                                  ? recommendation?.listError
+                                  : null)
+                              case final message?)
+                            SliverToBoxAdapter(
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                ),
+                                child: ErrorNotice(
+                                  message: message,
+                                  onRetry:
+                                      recommendation!.refreshRecommendations,
+                                ),
+                              ),
+                            ),
+                          if (feed.feedbackError case final message?)
+                            SliverToBoxAdapter(
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                ),
+                                child: ErrorNotice(
+                                  message: message,
+                                  onRetry: feed.retryFeedback,
+                                ),
+                              ),
+                            ),
                           if (feed.loading && visible.isEmpty)
                             const SliverToBoxAdapter(child: LoadingView()),
                           SliverList.builder(
                             itemCount: visible.length,
+                            findChildIndexCallback: feedbackIndices == null
+                                ? null
+                                : (key) =>
+                                      feedbackIndices[(key as ValueKey<String>)
+                                          .value],
                             itemBuilder: (context, index) => HomeNoticeCard(
                               key: ValueKey(visible[index].id),
                               notice: visible[index],
                               services: widget.services,
+                              recommended: recommendedIds.contains(
+                                visible[index].id,
+                              ),
                             ),
                           ),
                           if (!feed.loading &&
@@ -317,9 +413,11 @@ class _FeedScreenState extends State<FeedScreen> {
                                     : '已扫描的数据暂无匹配项',
                                 message: feed.subscribedSources?.isEmpty == true
                                     ? '已订阅的来源当前均不可用，可在订阅管理中调整。'
-                                    : feed.finished
-                                    ? '试试调整来源、分类或关键词。'
-                                    : '本地筛选可能需要继续读取后续页面。',
+                                    : !feed.finished
+                                    ? '本地筛选可能需要继续读取后续页面。'
+                                    : feed.isBrowsingDefault
+                                    ? '首页刷新时隐藏已读通知，你仍可以搜索或在已读历史中查看。'
+                                    : '试试调整来源、分类或关键词。',
                               ),
                             ),
                           if (!feed.finished &&
@@ -364,16 +462,24 @@ class _FeedScreenState extends State<FeedScreen> {
 }
 
 class _FilterScreen extends StatefulWidget {
-  const _FilterScreen({required this.services, required this.filters});
+  const _FilterScreen({
+    required this.services,
+    required this.filters,
+    required this.keyword,
+  });
   final AppServices services;
   final FeedFilters filters;
+  final String keyword;
   @override
   State<_FilterScreen> createState() => _FilterScreenState();
 }
 
 class _FilterScreenState extends State<_FilterScreen> {
+  static const _historyLimit = 10;
+  static const _keywordLimit = 200;
+
   late final TextEditingController _keyword = TextEditingController(
-    text: widget.filters.keyword,
+    text: widget.keyword,
   );
   late final TextEditingController _tags = TextEditingController(
     text: widget.filters.tags.join('，'),
@@ -389,11 +495,188 @@ class _FilterScreenState extends State<_FilterScreen> {
   List<CategoryItem> _catalog = [];
   String? _error;
   bool _loading = true;
+  late final String? _historyKey = widget.services.settings.profileReady
+      ? 'search-history.v1:${widget.services.settings.accountId ?? 'guest'}'
+      : null;
+  late Future<List<String>> _history;
+  bool _writingHistory = false;
+  int _resetVersion = 0;
+
   @override
   void initState() {
     super.initState();
+    _history = _readHistory();
     unawaited(_load());
   }
+
+  Future<List<String>> _readHistory() async {
+    final key = _historyKey;
+    if (key == null) return const [];
+    final Object? stored;
+    try {
+      stored = await widget.services.store.read(key);
+    } on FormatException {
+      return const [];
+    }
+    if (stored is! List) return const [];
+    final terms = <String>{};
+    for (final candidate in stored.whereType<String>()) {
+      final term = candidate.trim();
+      if (term.isEmpty || term.length > _keywordLimit) continue;
+      terms.add(term);
+      if (terms.length == _historyLimit) break;
+    }
+    return terms.toList();
+  }
+
+  Future<void> _clearHistory() async {
+    setState(() => _writingHistory = true);
+    await perform(context, () async {
+      await widget.services.store.write(_historyKey!, null);
+      if (mounted) setState(() => _history = Future.value(const []));
+    });
+    if (mounted) setState(() => _writingHistory = false);
+  }
+
+  void _resetDraft() {
+    _keyword.clear();
+    _tags.clear();
+    setState(() {
+      _source = _type = _from = _to = null;
+      _deadline = _read = _starred = null;
+      _categories.clear();
+      _resetVersion++;
+    });
+  }
+
+  Future<void> _submit() async {
+    if (_writingHistory) return;
+    final keyword = _keyword.text.trim();
+    if (keyword.length > _keywordLimit) {
+      showMessage(context, '关键词不能超过 200 个字符。', error: true);
+      return;
+    }
+    final filters = FeedFilters(
+      keyword: keyword,
+      source: _source,
+      contentType: _type,
+      categories: _categories.toList(),
+      dateFrom: _from,
+      dateTo: _to,
+      hasDeadline: _deadline,
+      isRead: _read,
+      isStarred: _starred,
+      tags: _tags.text
+          .split(RegExp('[,，]'))
+          .map((s) => s.trim())
+          .where((s) => s.isNotEmpty)
+          .toSet()
+          .toList(),
+    );
+    final key = _historyKey;
+    if (keyword.isNotEmpty && key != null) {
+      setState(() => _writingHistory = true);
+      try {
+        final history = await _history;
+        if (history.isEmpty || history.first != keyword) {
+          await widget.services.store.write(
+            key,
+            [
+              keyword,
+              ...history.where((term) => term != keyword),
+            ].take(_historyLimit).toList(),
+          );
+        }
+      } catch (_) {
+        if (mounted) showMessage(context, '搜索历史未能保存。', error: true);
+      } finally {
+        if (mounted) setState(() => _writingHistory = false);
+      }
+    }
+    if (mounted && ModalRoute.isCurrentOf(context) == true) {
+      Navigator.pop(context, filters);
+    }
+  }
+
+  Widget _keywordField() => ValueListenableBuilder(
+    valueListenable: _keyword,
+    builder: (context, value, _) => Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        TextField(
+          controller: _keyword,
+          maxLength: _keywordLimit,
+          textInputAction: TextInputAction.search,
+          onSubmitted: (_) => _submit(),
+          decoration: InputDecoration(
+            labelText: '关键词',
+            suffixIcon: value.text.isEmpty
+                ? null
+                : IconButton(
+                    tooltip: '清空关键词',
+                    onPressed: _keyword.clear,
+                    icon: const Icon(Icons.close),
+                  ),
+          ),
+        ),
+        FutureBuilder<List<String>>(
+          future: _history,
+          builder: (context, snapshot) {
+            if (value.text.trim().isNotEmpty) return const SizedBox.shrink();
+            if (snapshot.hasError) return const Text('搜索历史暂不可用。');
+            final history = snapshot.data;
+            if (history == null || history.isEmpty) {
+              return const SizedBox.shrink();
+            }
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Semantics(
+                      header: true,
+                      child: Text(
+                        '搜索历史',
+                        style: Theme.of(context).textTheme.titleSmall,
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: _writingHistory ? null : _clearHistory,
+                      child: const Text('清空搜索历史'),
+                    ),
+                  ],
+                ),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  children: [
+                    for (final term in history)
+                      ActionChip(
+                        label: Text(
+                          term,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        onPressed: _writingHistory
+                            ? null
+                            : () => _keyword.value = TextEditingValue(
+                                text: term,
+                                selection: TextSelection.collapsed(
+                                  offset: term.length,
+                                ),
+                              ),
+                      ),
+                  ],
+                ),
+              ],
+            );
+          },
+        ),
+      ],
+    ),
+  );
 
   Future<void> _load() async {
     setState(() {
@@ -401,30 +684,54 @@ class _FilterScreenState extends State<_FilterScreen> {
       _error = null;
     });
     final repository = widget.services.repository;
+    final (sourcesFailed, categoriesFailed) = await (
+      _loadCatalog(
+        repository.sources,
+        repository.cachedSources,
+        _sources,
+        (items) => _sources = items,
+      ),
+      _loadCatalog(
+        repository.categories,
+        repository.cachedCategories,
+        _catalog,
+        (items) => _catalog = items,
+      ),
+    ).wait;
+    if (!mounted) return;
+    setState(() {
+      _loading = false;
+      _error = switch ((sourcesFailed, categoriesFailed)) {
+        (true, true) => '来源和分类目录暂未更新，仍可使用已加载的筛选项。',
+        (true, false) => '来源目录暂未更新，仍可按分类筛选。',
+        (false, true) => '分类目录暂未更新，仍可按来源筛选。',
+        (false, false) => null,
+      };
+    });
+  }
+
+  Future<bool> _loadCatalog<T>(
+    Future<List<T>> Function() fetch,
+    Future<CachedValue<List<T>>?> Function() cache,
+    List<T> current,
+    ValueChanged<List<T>> update,
+  ) async {
     try {
-      final results = await Future.wait<Object>([
-        repository.sources(),
-        repository.categories(),
-      ]);
-      if (mounted) {
-        setState(() {
-          _sources = results[0] as List<SourceItem>;
-          _catalog = results[1] as List<CategoryItem>;
-        });
+      final items = await fetch();
+      if (mounted) setState(() => update(items));
+      return false;
+    } on Exception {
+      if (current.isEmpty) {
+        try {
+          final snapshot = await cache();
+          if (mounted && snapshot != null) {
+            setState(() => update(snapshot.value));
+          }
+        } on Exception {
+          // A broken cache for this catalog must not discard the other catalog.
+        }
       }
-    } catch (e) {
-      final sources = await repository.cachedSources();
-      final categories = await repository.cachedCategories();
-      if (mounted) {
-        setState(() {
-          _sources = sources?.value ?? [];
-          _catalog = categories?.value ?? [];
-          _error =
-              '筛选目录加载失败，${_sources.isNotEmpty || _catalog.isNotEmpty ? '当前显示缓存目录' : '请重试'}：$e';
-        });
-      }
-    } finally {
-      if (mounted) setState(() => _loading = false);
+      return true;
     }
   }
 
@@ -458,6 +765,7 @@ class _FilterScreenState extends State<_FilterScreen> {
 
   Widget _triState(String label, bool? value, ValueChanged<bool?> changed) =>
       DropdownButtonFormField<String>(
+        key: ValueKey((label, _resetVersion)),
         initialValue: value == null
             ? 'any'
             : value
@@ -477,7 +785,7 @@ class _FilterScreenState extends State<_FilterScreen> {
       title: const Text('高级搜索'),
       actions: [
         TextButton(
-          onPressed: () => Navigator.pop(context, 'reset'),
+          onPressed: _writingHistory ? null : _resetDraft,
           child: const Text('重置'),
         ),
       ],
@@ -487,124 +795,132 @@ class _FilterScreenState extends State<_FilterScreen> {
         alignment: Alignment.topCenter,
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 640),
-          child: ListView(
-            padding: const EdgeInsets.all(20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              TextField(
-                controller: _keyword,
-                maxLength: 200,
-                decoration: const InputDecoration(labelText: '关键词'),
-              ),
-              const SizedBox(height: 16),
-              if (_loading)
-                const LinearProgressIndicator(semanticsLabel: '正在加载筛选目录'),
-              if (_error != null) ErrorNotice(message: _error!, onRetry: _load),
-              DropdownButtonFormField<String>(
-                initialValue: _source ?? '',
-                isExpanded: true,
-                decoration: const InputDecoration(labelText: '来源'),
-                items: [
-                  const DropdownMenuItem(value: '', child: Text('全部订阅来源')),
-                  for (final name in {
-                    ..._sources.map((source) => source.name),
-                    ?_source,
-                  })
-                    DropdownMenuItem(
-                      value: name,
-                      child: Text(name, overflow: TextOverflow.ellipsis),
+              Expanded(
+                child: ListView(
+                  padding: const EdgeInsets.all(20),
+                  children: [
+                    _keywordField(),
+                    const SizedBox(height: 16),
+                    if (_loading)
+                      const LinearProgressIndicator(semanticsLabel: '正在加载筛选目录'),
+                    if (_error != null)
+                      ErrorNotice(message: _error!, onRetry: _load),
+                    DropdownButtonFormField<String>(
+                      key: ValueKey(('来源', _resetVersion)),
+                      initialValue: _source ?? '',
+                      isExpanded: true,
+                      decoration: const InputDecoration(labelText: '来源'),
+                      items: [
+                        const DropdownMenuItem(
+                          value: '',
+                          child: Text('全部订阅来源'),
+                        ),
+                        for (final name in {
+                          ..._sources.map((source) => source.name),
+                          ?_source,
+                        })
+                          DropdownMenuItem(
+                            value: name,
+                            child: Text(name, overflow: TextOverflow.ellipsis),
+                          ),
+                      ],
+                      onChanged: (value) =>
+                          setState(() => _source = value == '' ? null : value),
                     ),
-                ],
-                onChanged: (value) =>
-                    setState(() => _source = value == '' ? null : value),
-              ),
-              const SizedBox(height: 16),
-              DropdownButtonFormField<String>(
-                initialValue: _type ?? '',
-                decoration: const InputDecoration(labelText: '内容类型'),
-                items: [
-                  const DropdownMenuItem(value: '', child: Text('全部（含未分析）')),
-                  for (final type in contentTypeNames.entries)
-                    DropdownMenuItem(value: type.key, child: Text(type.value)),
-                ],
-                onChanged: (value) =>
-                    setState(() => _type = value == '' ? null : value),
-              ),
-              const SizedBox(height: 20),
-              Text('通知分类', style: Theme.of(context).textTheme.titleMedium),
-              const Text('多选为“或”；不选表示全部，临时覆盖长期分类偏好。'),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                runSpacing: 4,
-                children: [
-                  for (final category in _catalog)
-                    FilterChip(
-                      label: Text(category.name),
-                      selected: _categories.contains(category.key),
-                      onSelected: (checked) => setState(() {
-                        if (checked) {
-                          _categories.add(category.key);
-                        } else {
-                          _categories.remove(category.key);
-                        }
-                      }),
+                    const SizedBox(height: 16),
+                    DropdownButtonFormField<String>(
+                      key: ValueKey(('内容类型', _resetVersion)),
+                      initialValue: _type ?? '',
+                      decoration: const InputDecoration(labelText: '内容类型'),
+                      items: [
+                        const DropdownMenuItem(
+                          value: '',
+                          child: Text('全部（含未分析）'),
+                        ),
+                        for (final type in contentTypeNames.entries)
+                          DropdownMenuItem(
+                            value: type.key,
+                            child: Text(type.value),
+                          ),
+                      ],
+                      onChanged: (value) =>
+                          setState(() => _type = value == '' ? null : value),
                     ),
-                ],
-              ),
-              const SizedBox(height: 16),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('发布日期范围'),
-                subtitle: Text(_from == null ? '不限' : '$_from 至 $_to'),
-                onTap: _chooseDates,
-                trailing: _from == null
-                    ? const Icon(Icons.date_range)
-                    : IconButton(
-                        tooltip: '清除日期范围',
-                        onPressed: () => setState(() {
-                          _from = null;
-                          _to = null;
-                        }),
-                        icon: const Icon(Icons.clear),
+                    const SizedBox(height: 20),
+                    Text(
+                      '通知分类',
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                    const Text('多选为“或”；不选表示全部，临时覆盖长期分类偏好。'),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      children: [
+                        for (final category in _catalog)
+                          FilterChip(
+                            label: Text(category.name),
+                            selected: _categories.contains(category.key),
+                            onSelected: (checked) => setState(() {
+                              if (checked) {
+                                _categories.add(category.key);
+                              } else {
+                                _categories.remove(category.key);
+                              }
+                            }),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('发布日期范围'),
+                      subtitle: Text(_from == null ? '不限' : '$_from 至 $_to'),
+                      onTap: _chooseDates,
+                      trailing: _from == null
+                          ? const Icon(Icons.date_range)
+                          : IconButton(
+                              tooltip: '清除日期范围',
+                              onPressed: () => setState(() {
+                                _from = null;
+                                _to = null;
+                              }),
+                              icon: const Icon(Icons.clear),
+                            ),
+                    ),
+                    const SizedBox(height: 16),
+                    _triState(
+                      '具有截止日期',
+                      _deadline,
+                      (value) => _deadline = value,
+                    ),
+                    const SizedBox(height: 16),
+                    _triState('已读', _read, (value) => _read = value),
+                    const SizedBox(height: 16),
+                    _triState('已收藏', _starred, (value) => _starred = value),
+                    const SizedBox(height: 16),
+                    TextField(
+                      controller: _tags,
+                      maxLength: 1000,
+                      decoration: const InputDecoration(
+                        labelText: '标签筛选',
+                        helperText: '用逗号分隔；通知须同时包含这些标签。',
                       ),
-              ),
-              const SizedBox(height: 16),
-              _triState('具有截止日期', _deadline, (value) => _deadline = value),
-              const SizedBox(height: 16),
-              _triState('已读', _read, (value) => _read = value),
-              const SizedBox(height: 16),
-              _triState('已收藏', _starred, (value) => _starred = value),
-              const SizedBox(height: 16),
-              TextField(
-                controller: _tags,
-                maxLength: 1000,
-                decoration: const InputDecoration(
-                  labelText: '标签筛选',
-                  helperText: '用逗号分隔；通知须同时包含这些标签。',
+                    ),
+                  ],
                 ),
               ),
-              const SizedBox(height: 24),
-              FilledButton.icon(
-                icon: const Icon(Icons.search),
-                label: const Text('搜索'),
-                onPressed: () => Navigator.pop(
-                  context,
-                  FeedFilters(
-                    keyword: _keyword.text.trim(),
-                    source: _source,
-                    contentType: _type,
-                    categories: _categories.toList(),
-                    dateFrom: _from,
-                    dateTo: _to,
-                    hasDeadline: _deadline,
-                    isRead: _read,
-                    isStarred: _starred,
-                    tags: _tags.text
-                        .split(RegExp('[,，]'))
-                        .map((s) => s.trim())
-                        .where((s) => s.isNotEmpty)
-                        .toSet()
-                        .toList(),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 48),
+                  child: FilledButton.icon(
+                    icon: const Icon(Icons.search),
+                    label: const Text('搜索'),
+                    onPressed: _writingHistory ? null : _submit,
                   ),
                 ),
               ),

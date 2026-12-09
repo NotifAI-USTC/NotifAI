@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:html/parser.dart' as html;
@@ -215,6 +216,20 @@ class PlatformActions {
     // and arbitrary custom schemes / credentials are never forwarded.
     if (!await launchUrl(uri, mode: LaunchMode.externalApplication)) {
       throw const PlatformActionException('无法打开链接，请检查是否安装了可用的浏览器或阅读器');
+    }
+  }
+
+  Future<void> openAccountAuthentication(String value) async {
+    final uri = _httpUri(value);
+    // url_launcher's Android in-app mode may fall back to WebView. SSO must not.
+    if (defaultTargetPlatform == TargetPlatform.android &&
+        await const MethodChannel('notifai/oidc')
+                .invokeMethod<bool>('openCustomTab', uri.toString()) ==
+            true) {
+      return;
+    }
+    if (!await launchUrl(uri, mode: LaunchMode.externalApplication)) {
+      throw const PlatformActionException('无法打开统一身份认证页面');
     }
   }
 

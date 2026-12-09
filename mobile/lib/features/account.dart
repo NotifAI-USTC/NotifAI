@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -248,26 +250,37 @@ class _AccountLoginDialogState extends State<_AccountLoginDialog> {
   final _username = TextEditingController();
   final _password = TextEditingController();
   final _nickname = TextEditingController();
+  late final AppLifecycleListener _lifecycle;
+  late final StreamSubscription<void> _browserReturns;
   String? _ssoProof;
   bool _needsNickname = false;
   AccountCapabilities? _capabilities;
   String? _error;
   bool _discovering = true;
   bool _submitting = false;
-  bool _openingWeb = false;
+  bool _openingBrowser = false;
+  bool _checkingSso = false;
+  bool _checkOnResume = false;
+  bool _returnedDuringLaunch = false;
   bool _showPassword = false;
 
-  bool get _inProgress => _submitting || _openingWeb;
+  bool get _inProgress => _submitting || _openingBrowser || _checkingSso;
   bool get _blocked => _inProgress || widget.account.busy;
 
   @override
   void initState() {
     super.initState();
+    _lifecycle = AppLifecycleListener(onResume: _resumeAuthentication);
+    _browserReturns = widget.account.oidcBrowserReturns.listen((_) {
+      _browserReturned();
+    });
     _discover();
   }
 
   @override
   void dispose() {
+    _lifecycle.dispose();
+    unawaited(_browserReturns.cancel());
     _username.dispose();
     _password.dispose();
     _nickname.dispose();
@@ -331,9 +344,97 @@ class _AccountLoginDialogState extends State<_AccountLoginDialog> {
     }
   }
 
+  void _resetSso() {
+    setState(() {
+      _ssoProof = null;
+      _needsNickname = false;
+      _checkOnResume = false;
+      _nickname.clear();
+      _error = null;
+    });
+  }
+
+  void _ssoFailed(AccountApiException error) {
+    if (!mounted) return;
+    setState(() {
+      if (error.code == 'SSO_SIGNUP_REQUIRED') {
+        _needsNickname = true;
+        return;
+      }
+      if (const {
+        'SSO_APP_EXPIRED',
+        'SSO_ALREADY_REGISTERED',
+        'ACCOUNT_CHANGED',
+      }.contains(error.code)) {
+        _ssoProof = null;
+        _needsNickname = false;
+        _checkOnResume = false;
+      }
+      _error = switch (error.code) {
+        'SSO_APP_PENDING' => '认证尚未完成。请完成校园认证后重试。',
+        'SSO_APP_EXPIRED' => '认证失败或已过期，请重新发起。',
+        'SSO_ALREADY_REGISTERED' => '此身份已有账号，请重新发起登录。',
+        'ACCOUNT_CHANGED' => '当前登录状态已改变，请重新登录。',
+        'INVALID_INPUT' => '昵称须为 1–32 个字符，且不能含控制字符。',
+        'LOGIN_RATE_LIMITED' => '尝试次数过多，请稍后再试。',
+        'SSO_PROVIDER_UNAVAILABLE' ||
+        'ACCOUNTS_DISABLED' => '此服务暂不支持 App 统一身份认证。',
+        _ => '统一身份认证暂不可用，请检查网络后重试。',
+      };
+    });
+  }
+
+  void _resumeAuthentication() {
+    if (_checkOnResume) _browserReturned();
+  }
+
+  void _browserReturned() {
+    if (!mounted ||
+        ModalRoute.isCurrentOf(context) != true ||
+        _needsNickname ||
+        _ssoProof == null) {
+      return;
+    }
+    _checkOnResume = false;
+    if (_openingBrowser) {
+      _returnedDuringLaunch = true;
+      return;
+    }
+    unawaited(_redeem());
+  }
+
   Future<void> _sso() async {
     if (_blocked) return;
+    if (_ssoProof != null) return _redeem();
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _openingBrowser = true;
+      _error = null;
+    });
+    try {
+      final flow = await widget.account.beginOidc();
+      if (!mounted) return;
+      _ssoProof = flow.proof;
+      _checkOnResume = true;
+      await widget.account.openOidcInBrowser(flow.browserUrl);
+    } on AccountApiException catch (error) {
+      _ssoFailed(error);
+    } catch (_) {
+      _ssoProof = null;
+      _checkOnResume = false;
+      if (mounted) setState(() => _error = '无法打开统一身份认证页面，请重试。');
+    } finally {
+      if (mounted) setState(() => _openingBrowser = false);
+    }
+    if (_returnedDuringLaunch) {
+      _returnedDuringLaunch = false;
+      if (mounted) await _redeem();
+    }
+  }
+
+  Future<void> _redeem() async {
     final proof = _ssoProof;
+    if (proof == null || _blocked) return;
     final nickname = _needsNickname ? _nickname.text.trim() : null;
     if (nickname != null && (nickname.isEmpty || nickname.runes.length > 32)) {
       setState(() => _error = '请输入 1–32 个字符的昵称');
@@ -341,47 +442,19 @@ class _AccountLoginDialogState extends State<_AccountLoginDialog> {
     }
     FocusScope.of(context).unfocus();
     setState(() {
-      _openingWeb = true;
+      _checkingSso = true;
+      _checkOnResume = false;
       _error = null;
     });
     try {
-      if (proof == null) {
-        final started = await widget.account.startOidc();
-        if (mounted) setState(() => _ssoProof = started);
-      } else {
-        await widget.account.finishOidc(proof, nickname: nickname);
-        if (mounted) Navigator.of(context).pop();
-      }
+      await widget.account.finishOidc(proof, nickname: nickname);
+      if (mounted) Navigator.of(context).pop();
     } on AccountApiException catch (error) {
-      if (!mounted) return;
-      setState(() {
-        if (error.code == 'SSO_SIGNUP_REQUIRED') {
-          _needsNickname = true;
-          return;
-        }
-        if (const {
-          'SSO_APP_EXPIRED',
-          'SSO_ALREADY_REGISTERED',
-          'ACCOUNT_CHANGED',
-        }.contains(error.code)) {
-          _ssoProof = null;
-          _needsNickname = false;
-        }
-        _error = switch (error.code) {
-          'SSO_APP_PENDING' => '尚未完成统一身份认证，请在浏览器完成后再继续。',
-          'SSO_APP_EXPIRED' => '认证失败或已过期，请重新发起。',
-          'SSO_ALREADY_REGISTERED' => '此身份已有账号，请重新发起登录。',
-          'INVALID_INPUT' => '昵称须为 1–32 个字符，且不能含控制字符。',
-          'LOGIN_RATE_LIMITED' => '尝试次数过多，请稍后再试。',
-          'SSO_PROVIDER_UNAVAILABLE' ||
-          'ACCOUNTS_DISABLED' => '此服务暂不支持 App 统一身份认证。',
-          _ => '统一身份认证暂不可用，请检查网络后重试。',
-        };
-      });
+      _ssoFailed(error);
     } catch (_) {
-      if (mounted) setState(() => _error = '无法打开系统浏览器，请重试。');
+      if (mounted) setState(() => _error = '统一身份认证暂不可用，请检查网络后重试。');
     } finally {
-      if (mounted) setState(() => _openingWeb = false);
+      if (mounted) setState(() => _checkingSso = false);
     }
   }
 
@@ -503,7 +576,8 @@ class _AccountLoginDialogState extends State<_AccountLoginDialog> {
                     decoration: const InputDecoration(labelText: '账号昵称'),
                   )
                 else if (_ssoProof != null)
-                  const Text('在系统浏览器完成认证后，返回这里继续登录。'),
+                  const Text('在浏览器完成认证后返回 NotifAI。若未自动登录，可点「继续登录」。'),
+                const Text('请在系统浏览器的校园认证页面输入校园密码，NotifAI 不会读取或保存。'),
                 OutlinedButton(
                   onPressed: _blocked ? null : _sso,
                   child: Text(
@@ -516,14 +590,7 @@ class _AccountLoginDialogState extends State<_AccountLoginDialog> {
                 ),
                 if (_ssoProof != null)
                   TextButton(
-                    onPressed: _blocked
-                        ? null
-                        : () => setState(() {
-                            _ssoProof = null;
-                            _needsNickname = false;
-                            _nickname.clear();
-                            _error = null;
-                          }),
+                    onPressed: _blocked ? null : _resetSso,
                     child: const Text('重新发起认证'),
                   ),
               ],

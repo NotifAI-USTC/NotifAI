@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -30,10 +31,14 @@ Future<AppServices> createAppServices({
     await settings.initialize();
     final actions = PlatformActions(webBaseUrl: webBase);
     const secrets = FlutterSecureStorage(
-      iOptions: IOSOptions(accessibility: KeychainAccessibility.unlocked_this_device),
+      iOptions: IOSOptions(
+        accessibility: KeychainAccessibility.unlocked_this_device,
+      ),
     );
     final apiUri = Uri.parse(apiBase.trim());
-    final sessionBase = apiUri.replace(path: apiUri.path.replaceFirst(RegExp(r'/+$'), ''));
+    final sessionBase = apiUri.replace(
+      path: apiUri.path.replaceFirst(RegExp(r'/+$'), ''),
+    );
     final sessionKey = 'session.v1:$sessionBase|${Uri.parse(webBase).origin}';
     final account = AccountController(
       api: AccountApi(baseUrl: apiBase, webBaseUrl: webBase),
@@ -46,27 +51,33 @@ Future<AppServices> createAppServices({
             value['userId'] is! String ||
             value['token'] is! String ||
             !RegExp(r'^[a-f0-9]{32}$').hasMatch(value['userId'] as String) ||
-            !RegExp(r'^[A-Za-z0-9_-]{43}$').hasMatch(value['token'] as String)) {
+            !RegExp(r'^[A-Za-z0-9_-]{43}$')
+                .hasMatch(value['token'] as String)) {
           throw const FormatException('本机会话格式无效');
         }
-        return (userId: value['userId'] as String, token: value['token'] as String);
+        return (
+          userId: value['userId'] as String,
+          token: value['token'] as String,
+        );
       },
       writeSession: (session) => session == null
           ? secrets.delete(key: sessionKey)
           : secrets.write(
               key: sessionKey,
-              value: jsonEncode({'userId': session.userId, 'token': session.token}),
+              value: jsonEncode({
+                'userId': session.userId,
+                'token': session.token,
+              }),
             ),
-      openBrowser: actions.openUrl,
+      openBrowser: actions.openAccountAuthentication,
+      draftStore: store,
+      draftNamespace: sessionKey,
     );
     await account.initialize();
     final reminders = ReminderService(store, repository, settings);
-    try {
-      await reminders.initialize();
-    } catch (_) {
-      // Reading notices remains available. The real initialization error is
-      // retained by ReminderService and shown in notification settings.
-    }
+    // Queue initialization first, but don't gate the public feed on native
+    // calls. Explicit reminder actions use the same serial queue.
+    unawaited(reminders.initialize().then<void>((_) {}, onError: (Object _) {}));
     return AppServices(
       store: store,
       repository: repository,
@@ -74,6 +85,7 @@ Future<AppServices> createAppServices({
       actions: actions,
       reminders: reminders,
       account: account,
+      recommendations: account.recommendations,
     );
   } catch (_) {
     await store.close();

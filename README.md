@@ -99,6 +99,14 @@ pnpm run check
 
 在 GitHub 仓库的 Settings → Pages 中选择从 `gh-pages` 分支部署即可启用站点。
 
+### Android App Links
+
+安装兼容版本并允许「打开支持的链接」后，从其他应用点击 `https://notifai.top/` 可打开 NotifAI；`https://notifai.top/#/detail/<通知 ID>` 打开对应通知。未安装 App 时照常访问网站。浏览器地址栏直接输入或站内点击是否跳转由浏览器决定。
+
+发布时，在 GitHub 仓库变量 `ANDROID_APP_LINK_SHA256` 填入实际安装包的**签名证书 SHA-256 指纹**（冒号分隔的 32 字节；多个指纹以逗号分隔）。使用 Google Play App Signing 时取应用签名证书，不是上传证书；自行分发时可用 `apksigner verify --print-certs <APK>` 查看。不要把调试证书加入正式网站。构建将生成 `dist/.well-known/assetlinks.json`；部署后确认 `https://notifai.top/.well-known/assetlinks.json` 直接返回 `200 application/json`，不经重定向。可在 Android 12+ 运行 `adb shell pm get-app-links cc.enthusjast.notifai` 查看域名验证状态。
+
+启用网站关联前先部署使用 `/index.html#/user` 回跳的新版账号 API，确保 Web 统一身份认证不会被首页 App Link 截走。
+
 ### Atom 订阅
 
 在阅读器中添加 <https://api.notifai.top/api/atom.xml>，也可以输入 <https://notifai.top> 让支持自动发现的阅读器查找订阅。订阅无需登录，包含按发布日期排序的最新 50 条公开校园通知；每条通知链接到站内详情，有摘要和正文时会一并提供，正文为纯文本。
@@ -131,11 +139,11 @@ Web 默认提供登录入口，游客仍可浏览通知。维护者按 [后端�
 
 游客偏好和账号偏好分开保存。使用 NotifAI 密码登录且云端为空时，可主动选择「导入本机偏好」，不会删除游客数据；SSO 注册不导入游客偏好。已读记录、主题及浏览器提醒授权和开关不跨设备同步；账号模式不提供 JSON 导入。另一设备先保存时不会自动合并或覆盖；到个人中心选择使用云端版本或明确确认覆盖。网络失败时未同步草稿留在当前页面，可重试；关闭页面可能丢失草稿。
 
-Flutter App 支持 NotifAI 密码账号，与同一后端的 Web 同步上述偏好。从游客引导首步或「我的 → 账号与同步」登录；Android 与 iOS 分别使用系统安全存储保存 App 会话。App 的 `WEB_BASE_URL` 的 Origin 须与后端 `NOTIFAI_ACCOUNT_WEB_ORIGIN` 一致，并与 `VITE_API_BASE_URL` 指向同一部署。已保存的会话在验证或读取云端偏好失败时不会套用游客偏好，但仍可浏览公共公告。已读、主题、通知开关和提醒计划留在本机，并按游客或账号隔离；未同步草稿仅保留在当前 App 进程。
+Flutter App 支持 NotifAI 密码账号，与同一后端的 Web 同步上述偏好。从游客引导首步或「我的 → 账号与同步」登录；Android 与 iOS 分别使用系统安全存储保存 App 会话。App 的 `WEB_BASE_URL` 的 Origin 须与后端 `NOTIFAI_ACCOUNT_WEB_ORIGIN` 一致，并与 `VITE_API_BASE_URL` 指向同一部署。已保存的会话在验证或读取云端偏好失败时不会套用游客偏好，但仍可浏览公共公告。已读、外观和提醒留在本机，并按游客或账号隔离；App 重开后可继续同步本机草稿，云端版本冲突仍需手动处理。Android 12 及以上受支持设备默认使用系统动态配色，可在「我的 → 外观」关闭。
 
 App 的首次使用引导只显示在首页。首次通过通知链接或提醒打开 App 可直接查看详情，返回首页后再设置偏好；也可从「我的」重新开始引导。
 
-后端启用 OIDC 后，App 可选择「使用统一身份认证」，在系统浏览器完成校园认证，再返回 App 点「继续登录」。首次登录未绑定身份时在 App 填写昵称；已有绑定使用原账号。此功能需要同时升级账号 API 和 App，不共享浏览器会话。
+后端启用 OIDC 后，App 可选择「使用统一身份认证」。Android 优先使用浏览器的 Custom Tabs，无法使用时打开系统浏览器；不在 App 的 WebView 中加载校园登录页。校园密码只在浏览器中输入。认证结束后点「返回 NotifAI」，或手动切回 App；未自动接续时点「继续登录」。首次登录未绑定身份时填写昵称，已有绑定仍使用原账号。App 会话独立于浏览器；退出 NotifAI 不会退出浏览器中的校园会话。
 
 ## 页面路由
 

@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
 import '../data/models.dart';
 import '../data/notice_repository.dart';
+import 'recommendations.dart';
 import 'user_settings.dart';
 
 class FeedFilters {
@@ -23,20 +25,37 @@ class FeedFilters {
   final String? source, contentType, dateFrom, dateTo;
   final List<String> categories, tags;
   final bool? hasDeadline, isRead, isStarred;
+
+  bool get hasConstraints =>
+      source != null ||
+      contentType != null ||
+      categories.isNotEmpty ||
+      dateFrom != null ||
+      dateTo != null ||
+      hasDeadline != null ||
+      isRead != null ||
+      isStarred != null ||
+      tags.isNotEmpty;
 }
 
 class NoticeFeed extends ChangeNotifier {
-  NoticeFeed(this.repository, this.settings) {
+  NoticeFeed(this.repository, this.settings, {this.recommendations}) {
     _availableSources = repository.liveSourceNames;
     _preferenceKey = _preferencesKey();
     settings.addListener(_onPreferences);
+    if (recommendations != null) {
+      recommendations!.addListener(_recommendationsChanged);
+      _recommendationsChanged();
+    }
   }
   final NoticeRepository repository;
   final UserSettings settings;
+  final RecommendationController? recommendations;
   final List<Notice> _items = [];
   FeedFilters? filters;
   String keyword = '';
   String? error, cacheMessage;
+  String? feedbackError;
   bool loading = false, finished = false, scanPaused = false;
   int total = 0, invalidItemCount = 0;
   int _generation = 0, _nextPage = 1;
@@ -44,7 +63,11 @@ class NoticeFeed extends ChangeNotifier {
   bool _cursorMode = false, _disposed = false;
   late String _preferenceKey;
   Set<String>? _availableSources;
+  Set<String> _hiddenReadIds = const {};
+  List<Notice> _recommendationItems = const [];
+  bool _feedbackEnabled = false;
   List<Notice> get loaded => List.unmodifiable(_items);
+  bool get isBrowsingDefault => filters == null && keyword.trim().isEmpty;
 
   // null means all sources; an empty custom intersection means no results.
   List<String>? get subscribedSources {
@@ -69,6 +92,7 @@ class NoticeFeed extends ChangeNotifier {
   String _preferencesKey() {
     final p = settings.value;
     return jsonEncode([
+      settings.profileVersion,
       subscribedSources,
       p.categoryMode,
       p.subscribedCategories,
@@ -88,12 +112,58 @@ class NoticeFeed extends ChangeNotifier {
     }
   }
 
+  void _recommendationsChanged() {
+    final controller = recommendations!;
+    final enabled = controller.enabled;
+    final items = controller.items;
+    final justEnabled = enabled && !_feedbackEnabled;
+    final itemsChanged = !identical(items, _recommendationItems);
+    _feedbackEnabled = enabled;
+    _recommendationItems = items;
+    if (!enabled) {
+      feedbackError = null;
+    } else if (justEnabled || itemsChanged) {
+      // Candidate cards may be absent from the ordinary page refresh.
+      unawaited(
+        _loadFeedback([
+          if (justEnabled) ..._items,
+          ...items,
+        ], force: itemsChanged),
+      );
+    }
+    _notify();
+  }
+
+  Future<void> _loadFeedback(
+    Iterable<Notice> items, {
+    bool force = false,
+  }) async {
+    final controller = recommendations;
+    if (controller == null || !controller.enabled || items.isEmpty) return;
+    final generation = _generation;
+    try {
+      await controller.loadFeedback(
+        items.map((notice) => notice.id),
+        force: force,
+      );
+    } catch (_) {
+      if (_current(generation) && controller.enabled) {
+        feedbackError = '未能同步兴趣标记，请重试。';
+        _notify();
+      }
+    }
+  }
+
+  Future<void> retryFeedback() async {
+    feedbackError = null;
+    _notify();
+    await _loadFeedback([..._items, ..._recommendationItems], force: true);
+  }
+
   NoticeQuery get query {
     final p = settings.value;
     return NoticeQuery(
-      keyword: (filters?.keyword ?? keyword).trim().isEmpty
-          ? null
-          : (filters?.keyword ?? keyword).trim(),
+      keyword: keyword.trim().isEmpty ? null : keyword.trim(),
       source: filters?.source,
       contentType: filters?.contentType,
       categories:
@@ -110,10 +180,21 @@ class NoticeFeed extends ChangeNotifier {
     );
   }
 
-  bool _matches(Notice n, NoticeQuery q) {
-    final p = settings.value;
+  bool _hiddenOnDefault(String id) =>
+      _hiddenReadIds.contains(id) ||
+      (recommendations?.isDismissedForFeed(id) == true && isBrowsingDefault);
+
+  bool _blacklisted(Notice n) {
+    final words = settings.value.blacklistKeywords;
+    if (words.isEmpty) return false;
     final text = '${n.title} ${normalizeSource(n.source)} ${n.aiSummary}'
         .toLowerCase();
+    return words.any((word) => text.contains(word.toLowerCase()));
+  }
+
+  bool _matches(Notice n, NoticeQuery q) {
+    if (_hiddenOnDefault(n.id)) return false;
+    final p = settings.value;
     // The server searches full content; light responses omit that content, so
     // keyword matches cannot be rechecked against only the visible fields.
     return (q.source == null || normalizeSource(n.source) == q.source) &&
@@ -131,7 +212,7 @@ class NoticeFeed extends ChangeNotifier {
             p.readIds.contains(n.id) == filters!.isRead) &&
         (filters?.isStarred == null ||
             p.starredIds.contains(n.id) == filters!.isStarred) &&
-        !p.blacklistKeywords.any((word) => text.contains(word.toLowerCase())) &&
+        !_blacklisted(n) &&
         (filters?.tags.every(
               (tag) => (p.customTags[n.id] ?? const []).contains(tag),
             ) ??
@@ -139,10 +220,23 @@ class NoticeFeed extends ChangeNotifier {
   }
 
   List<Notice> get visible {
-    if (subscribedSources?.isEmpty == true) return const [];
+    final featured = isBrowsingDefault && _feedbackEnabled
+        ? [
+            for (final item in _recommendationItems)
+              if (!_hiddenOnDefault(item.id) && !_blacklisted(item)) item,
+          ]
+        : const <Notice>[];
+    final featuredIds = featured.isEmpty
+        ? const <String>{}
+        : {for (final item in featured) item.id};
     final q = query;
-    final entries = _items.where((n) => _matches(n, q)).toList();
-    final order = {for (var i = 0; i < _items.length; i++) _items[i].id: i};
+    final entries = [
+      ...featured,
+      if (subscribedSources?.isEmpty != true)
+        for (final item in _items)
+          if (!featuredIds.contains(item.id) && _matches(item, q)) item,
+    ];
+    final order = {for (var i = 0; i < entries.length; i++) entries[i].id: i};
     final pins = {
       for (var i = 0; i < settings.value.pinnedIds.length; i++)
         settings.value.pinnedIds[i]: i,
@@ -159,12 +253,11 @@ class NoticeFeed extends ChangeNotifier {
 
   Future<void> search(String text) async {
     keyword = text;
-    filters = null;
     await refresh(useCache: true, clear: true);
   }
 
   Future<void> apply(FeedFilters? next) async {
-    filters = next;
+    filters = next?.hasConstraints == true ? next : null;
     keyword = next?.keyword ?? '';
     _preferenceKey = _preferencesKey();
     await refresh(useCache: true, clear: true);
@@ -172,6 +265,17 @@ class NoticeFeed extends ChangeNotifier {
 
   Future<void> refresh({bool useCache = false, bool clear = false}) async {
     final generation = ++_generation;
+    // Keep cards marked read during this load visible until the next refresh.
+    _hiddenReadIds = isBrowsingDefault
+        ? settings.value.readIds.toSet()
+        : const {};
+    feedbackError = null;
+    if (isBrowsingDefault) {
+      recommendations?.beginFeedRefresh();
+      if (recommendations case final controller?) {
+        unawaited(Future.microtask(controller.refreshRecommendations));
+      }
+    }
     if (subscribedSources?.isEmpty == true) {
       // Omitting sources[] would otherwise request every source.
       _items.clear();
@@ -198,9 +302,10 @@ class NoticeFeed extends ChangeNotifier {
         if (!_current(generation)) return;
         if (cached != null) {
           _items.addAll(cached.value.items);
+          unawaited(_loadFeedback(cached.value.items));
           total = cached.value.total;
           cacheMessage =
-              '显示${cached.stale ? '较旧的' : ''}本地缓存（${cached.savedAt.toLocal().toString().substring(0, 16)}），正在同步。';
+              '显示${cached.stale ? '较旧的' : ''}本地缓存（${cached.savedAt.toLocal().toString().substring(0, 16)}）。';
           _notify();
         }
       } catch (e) {
@@ -220,6 +325,8 @@ class NoticeFeed extends ChangeNotifier {
   }
 
   bool _mayFilterLocally(NoticeQuery q) {
+    if (_hiddenReadIds.isNotEmpty) return true;
+    if (isBrowsingDefault && _feedbackEnabled) return true;
     final f = filters;
     final preferences = settings.value;
     if (preferences.blacklistKeywords.isNotEmpty) return true;
@@ -276,6 +383,7 @@ class NoticeFeed extends ChangeNotifier {
       _items
         ..clear()
         ..addAll(merged.values);
+      unawaited(_loadFeedback(batch, force: replacing && isBrowsingDefault));
       _nextPage = page;
       _cursor = cursor;
       _cursorMode = cursorMode;
@@ -319,6 +427,7 @@ class NoticeFeed extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    recommendations?.removeListener(_recommendationsChanged);
     _generation++;
     settings.removeListener(_onPreferences);
     super.dispose();

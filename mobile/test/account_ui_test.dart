@@ -1,15 +1,27 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:notifai_mobile/data/account_api.dart';
 import 'package:notifai_mobile/features/account.dart';
+import 'package:notifai_mobile/services/platform_actions.dart';
 import 'package:notifai_mobile/state/account.dart';
 
 class _GuestAccount extends ChangeNotifier implements AccountController {
   final attempt = Completer<void>();
+  final returns = StreamController<void>.broadcast();
+  Future<void> Function()? onOpenBrowser;
+  Completer<void>? redeemGate;
+  bool browserFinished = true;
+  int ssoFinishes = 0;
   int webOpens = 0;
   int loginAttempts = 0;
+
+  OidcFlow get _flow => (
+    browserUrl: Uri.parse('https://api.example.test/api/auth/sso/oidc/start'),
+    proof: 'app-proof',
+  );
 
   @override
   AccountUser? get user => null;
@@ -28,14 +40,32 @@ class _GuestAccount extends ChangeNotifier implements AccountController {
       const AccountCapabilities(hasOidc: true);
 
   @override
-  Future<String> startOidc() async {
+  Future<OidcFlow> beginOidc() async => _flow;
+
+  @override
+  Stream<void> get oidcBrowserReturns => returns.stream;
+
+  @override
+  void dispose() {
+    unawaited(returns.close());
+    super.dispose();
+  }
+
+  @override
+  Future<void> openOidcInBrowser(Uri url) async {
     webOpens++;
-    return 'app-proof';
+    expect(url, _flow.browserUrl);
+    await onOpenBrowser?.call();
   }
 
   @override
   Future<void> finishOidc(String proof, {String? nickname}) async {
     expect(proof, 'app-proof');
+    ssoFinishes++;
+    await redeemGate?.future;
+    if (!browserFinished) {
+      throw const AccountApiException('SSO_APP_PENDING');
+    }
     if (nickname == null) {
       throw const AccountApiException('SSO_SIGNUP_REQUIRED');
     }
@@ -93,6 +123,37 @@ class _ConflictedAccount extends _GuestAccount {
 }
 
 void main() {
+  testWidgets('Android 优先打开 Custom Tab，不可用时只打开外部浏览器', (tester) async {
+    const native = MethodChannel('notifai/oidc');
+    const launcher = MethodChannel('plugins.flutter.io/url_launcher');
+    const url = 'https://api.example.test/api/auth/sso/oidc/start?app=launch';
+    final messenger = tester.binding.defaultBinaryMessenger;
+    var tabAvailable = true;
+    var externalOpens = 0;
+    messenger.setMockMethodCallHandler(native, (call) async {
+      expect(call.method, 'openCustomTab');
+      expect(call.arguments, url);
+      return tabAvailable;
+    });
+    messenger.setMockMethodCallHandler(launcher, (call) async {
+      expect(call.method, 'launch');
+      expect(call.arguments['url'], url);
+      externalOpens++;
+      return true;
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(native, null);
+      messenger.setMockMethodCallHandler(launcher, null);
+    });
+
+    final actions = PlatformActions(webBaseUrl: 'https://app.notifai.test');
+    await actions.openAccountAuthentication(url);
+    expect(externalOpens, 0);
+    tabAvailable = false;
+    await actions.openAccountAuthentication(url);
+    expect(externalOpens, 1);
+  }, variant: const TargetPlatformVariant({TargetPlatform.android}));
+
   testWidgets(
     'small, large-text login keeps errors local and protects busy back',
     (tester) async {
@@ -161,7 +222,61 @@ void main() {
     },
   );
 
-  testWidgets('SSO 返回后为新身份填写昵称并完成登录', (tester) async {
+  test('SSO 返回链接只接受固定地址，不接受任何附加参数', () {
+    expect(isOidcReturnLink(Uri.parse('notifai://auth/complete')), isTrue);
+    for (final url in [
+      'notifai://detail/complete',
+      'notifai://auth/other',
+      'notifai://auth/complete?proof=fake',
+      'notifai://auth/complete#fragment',
+      'notifai://user@auth/complete',
+      'https://auth/complete',
+    ]) {
+      expect(isOidcReturnLink(Uri.parse(url)), isFalse, reason: url);
+    }
+  });
+
+  testWidgets('浏览器回调与返回前台重叠时仅兑换一次，新身份填写昵称登录', (tester) async {
+    final account = _GuestAccount()..redeemGate = Completer<void>();
+    addTearDown(account.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: AccountPanel(account: account)),
+      ),
+    );
+    Future<void> tap(String text) async {
+      final button = find.text(text);
+      await tester.ensureVisible(button);
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+    }
+
+    await tap('登录 NotifAI');
+    account.returns.add(null);
+    await tester.pumpAndSettle();
+    expect(account.ssoFinishes, 0);
+    await tap('使用统一身份认证');
+    expect(account.webOpens, 1);
+    expect(account.ssoFinishes, 0);
+    account.returns.add(null);
+    await tester.pump();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    account.returns.add(null);
+    await tester.pump();
+    expect(account.ssoFinishes, 1);
+    account.redeemGate!.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('继续登录'), findsNothing);
+    final nickname = find.widgetWithText(TextField, '账号昵称');
+    await tester.ensureVisible(nickname);
+    await tester.enterText(nickname, '科大同学');
+    await tap('创建账号并登录');
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(account.loginAttempts, 0);
+  });
+
+  testWidgets('浏览器启动后手动返回 App 也会自动接续', (tester) async {
     final account = _GuestAccount();
     addTearDown(account.dispose);
     await tester.pumpWidget(
@@ -179,13 +294,76 @@ void main() {
     await tap('登录 NotifAI');
     await tap('使用统一身份认证');
     expect(account.webOpens, 1);
+    expect(account.ssoFinishes, 0);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(account.ssoFinishes, 1);
+    expect(find.text('账号昵称'), findsOneWidget);
+  });
+
+  testWidgets('外部浏览器在启动回执前返回，回到 App 后仍会接续', (tester) async {
+    final account = _GuestAccount()
+      ..browserFinished = false
+      ..onOpenBrowser = () async {
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.inactive,
+        );
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+      };
+    addTearDown(account.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: AccountPanel(account: account)),
+      ),
+    );
+    Future<void> tap(String text) async {
+      final button = find.text(text);
+      await tester.ensureVisible(button);
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+    }
+
+    await tap('登录 NotifAI');
+    await tap('使用统一身份认证');
+    expect(account.ssoFinishes, 1);
+    expect(find.textContaining('认证尚未完成'), findsOneWidget);
+    expect(find.text('账号昵称'), findsNothing);
+    account.browserFinished = true;
     await tap('继续登录');
-    final nickname = find.widgetWithText(TextField, '账号昵称');
-    await tester.ensureVisible(nickname);
-    await tester.enterText(nickname, '科大同学');
-    await tap('创建账号并登录');
-    expect(find.byType(AlertDialog), findsNothing);
-    expect(account.loginAttempts, 0);
+    expect(find.text('账号昵称'), findsOneWidget);
+    await tap('重新发起认证');
+    expect(find.text('使用统一身份认证'), findsOneWidget);
+    expect(find.textContaining('认证尚未完成'), findsNothing);
+  });
+
+  testWidgets('无法打开系统浏览器时可重新发起，不兑换失败流程', (tester) async {
+    final account = _GuestAccount()
+      ..onOpenBrowser = () async => throw StateError('No browser');
+    addTearDown(account.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: AccountPanel(account: account)),
+      ),
+    );
+    Future<void> tap(String text) async {
+      final button = find.text(text);
+      await tester.ensureVisible(button);
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+    }
+
+    await tap('登录 NotifAI');
+    await tap('使用统一身份认证');
+    expect(account.ssoFinishes, 0);
+    expect(find.textContaining('无法打开统一身份认证页面'), findsOneWidget);
+    expect(find.text('继续登录'), findsNothing);
+    account.onOpenBrowser = null;
+    await tap('使用统一身份认证');
+    expect(account.webOpens, 2);
+    expect(find.text('继续登录'), findsOneWidget);
   });
 
   testWidgets('cloud overwrite requires readable revision and confirmation', (

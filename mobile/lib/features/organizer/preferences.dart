@@ -347,6 +347,12 @@ class _PreferenceEditorState extends State<_PreferenceEditor> {
     ],
   );
 
+  Future<void> _copyAtom({String? sourceId}) => perform(context, () async {
+    final url = widget.services.repository.atomFeedUrl(sourceId: sourceId);
+    await widget.services.actions.copy(url.toString());
+    if (mounted) showMessage(context, '已复制 Atom 链接');
+  });
+
   Widget _sourceChoices(List<SourceItem> items, String group) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -359,29 +365,43 @@ class _PreferenceEditorState extends State<_PreferenceEditor> {
           ),
         ),
         for (final item in items)
-          CheckboxListTile(
-            contentPadding: EdgeInsets.zero,
-            title: Text(item.name),
-            subtitle: Text('${item.noticeCount} 条通知'),
-            value: _allSources || _selectedSources.contains(item.name),
-            onChanged: _saving
-                ? null
-                : (selected) => setState(() {
-                    if (_allSources) {
-                      _selectedSources = _sources
-                          .map((item) => item.name)
-                          .toList();
-                      _allSources = false;
-                    }
-                    if (selected == true) {
-                      if (!_selectedSources.contains(item.name)) {
-                        _selectedSources.add(item.name);
-                      }
-                    } else {
-                      _selectedSources.remove(item.name);
-                    }
-                    _draftTouched = true;
-                  }),
+          Row(
+            children: [
+              Expanded(
+                child: CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(item.name),
+                  subtitle: Text('${item.noticeCount} 条通知'),
+                  value: _allSources || _selectedSources.contains(item.name),
+                  onChanged: _saving
+                      ? null
+                      : (selected) => setState(() {
+                          if (_allSources) {
+                            _selectedSources = _sources
+                                .map((item) => item.name)
+                                .toList();
+                            _allSources = false;
+                          }
+                          if (selected == true) {
+                            if (!_selectedSources.contains(item.name)) {
+                              _selectedSources.add(item.name);
+                            }
+                          } else {
+                            _selectedSources.remove(item.name);
+                          }
+                          _draftTouched = true;
+                        }),
+                ),
+              ),
+              if (item.id case final id? when !widget.onboarding) ...[
+                const SizedBox(width: 8),
+                IconButton(
+                  tooltip: '复制${item.name}的 Atom 链接',
+                  onPressed: () => _copyAtom(sourceId: id),
+                  icon: const Icon(Icons.rss_feed),
+                ),
+              ],
+            ],
           ),
       ],
     );
@@ -622,6 +642,18 @@ class _PreferenceEditorState extends State<_PreferenceEditor> {
                 ),
               ],
             ] else ...[
+              _Section(
+                'Atom 订阅',
+                description: '把链接添加到阅读器即可订阅公开通知，无需登录，不影响 App 内的关注设置。',
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: OutlinedButton.icon(
+                    onPressed: _copyAtom,
+                    icon: const Icon(Icons.rss_feed),
+                    label: const Text('复制全部通知的 Atom 链接'),
+                  ),
+                ),
+              ),
               _sourcesSection(),
               _categoriesSection(),
               _keywordsSection(),

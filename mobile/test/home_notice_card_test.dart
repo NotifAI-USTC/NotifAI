@@ -66,10 +66,17 @@ void main() {
   Future<void> swipe(WidgetTester tester, double x) async {
     await tester.drag(find.byType(Dismissible), Offset(x, 0));
     await tester.pumpAndSettle();
-    await tester.runAsync(() async {
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-    });
-    await tester.pumpAndSettle();
+  }
+
+  // Widget frames use fake time; SQLite completes on another isolate.
+  Future<void> settleWrite(
+    WidgetTester tester,
+    bool Function() completed,
+  ) async {
+    for (var attempt = 0; attempt < 10 && !completed(); attempt++) {
+      await tester.runAsync(() => store.read(settingsStorageKey));
+      await tester.pumpAndSettle();
+    }
   }
 
   testWidgets('左滑持久切换已读和未读，不改变收藏重要或移除卡片', (tester) async {
@@ -80,10 +87,24 @@ void main() {
     });
     var opened = false;
     await render(tester, open: () => opened = true);
+    final title = find.text('选课安排');
+    final restingX = tester.getCenter(title).dx;
     await swipe(tester, -600);
+    await settleWrite(
+      tester,
+      () =>
+          settings.value.readIds.contains('one') &&
+          tester.getCenter(title).dx == restingX,
+    );
     expect(settings.value.readIds, containsAll(['other', 'one']));
     expect(find.text('选课安排'), findsOneWidget);
     await swipe(tester, -600);
+    await settleWrite(
+      tester,
+      () =>
+          !settings.value.readIds.contains('one') &&
+          tester.getCenter(title).dx == restingX,
+    );
     expect(settings.value.readIds, ['other']);
     expect(settings.value.starredIds, ['one']);
     expect(settings.value.importantIds, ['one']);
@@ -98,27 +119,44 @@ void main() {
     await render(tester);
     await swipe(tester, 80);
     expect(settings.value.pinnedIds, isEmpty);
+    final title = find.text('选课安排');
+    final restingX = tester.getCenter(title).dx;
     await swipe(tester, 600);
+    await settleWrite(
+      tester,
+      () =>
+          settings.value.pinnedIds.contains('one') &&
+          tester.getCenter(title).dx < restingX + 30,
+    );
     expect(settings.value.pinnedIds, ['one']);
-    expect(find.byIcon(Icons.push_pin), findsOneWidget);
+    expect(find.byTooltip('取消置顶通知'), findsOneWidget);
     expect(settings.value.readIds, isEmpty);
     await swipe(tester, 600);
+    await settleWrite(
+      tester,
+      () =>
+          settings.value.pinnedIds.isEmpty &&
+          tester.getCenter(title).dx == restingX,
+    );
     expect(settings.value.pinnedIds, isEmpty);
     expect(find.text('选课安排'), findsOneWidget);
   });
-  testWidgets('长按弹出菜单，收藏和标签实际写入，分享仍可选择方式', (tester) async {
-    await render(tester);
-    expect(find.byType(IconButton), findsNothing);
-    await tester.longPress(find.text('选课安排'));
+  testWidgets('小按钮直接操作而不打开详情，长按仍能管理标签', (tester) async {
+    var opened = false;
+    await render(tester, open: () => opened = true);
+    final pin = find.byTooltip('置顶通知');
+    expect(tester.getSize(pin).shortestSide, greaterThanOrEqualTo(48));
+    await tester.tap(pin);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('收藏通知'));
+    await settleWrite(tester, () => settings.value.pinnedIds.contains('one'));
+    expect(find.byTooltip('取消置顶通知'), findsOneWidget);
+    await tester.tap(find.byTooltip('收藏通知'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('默认收藏'));
-    await tester.runAsync(() async {
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-    });
     await tester.pumpAndSettle();
+    await settleWrite(tester, () => settings.value.starredIds.contains('one'));
     expect(settings.value.starredIds, ['one']);
+    expect(find.byTooltip('管理收藏'), findsOneWidget);
     await tester.longPress(find.text('选课安排'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('管理标签'));
@@ -127,18 +165,18 @@ void main() {
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), '课程');
     await tester.tap(find.text('保存'));
-    await tester.runAsync(() async {
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-    });
     await tester.pumpAndSettle();
+    await settleWrite(
+      tester,
+      () => settings.value.customTags.containsKey('one'),
+    );
     expect(settings.value.customTags['one'], ['课程']);
     Navigator.of(tester.element(find.text('通知标签'))).pop();
     await tester.pumpAndSettle();
-    await tester.longPress(find.text('选课安排'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('分享通知'));
+    await tester.tap(find.byTooltip('分享通知'));
     await tester.pumpAndSettle();
     expect(find.text('复制链接'), findsOneWidget);
+    expect(opened, isFalse);
   });
   testWidgets('分享二维码使用新公开域名并保留网页详情地址', (tester) async {
     await render(tester);
@@ -160,18 +198,14 @@ void main() {
     await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
     await tester.sendKeyEvent(LogicalKeyboardKey.keyR);
     await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
-    await tester.runAsync(() async {
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-    });
     await tester.pumpAndSettle();
+    await settleWrite(tester, () => settings.value.readIds.contains('one'));
     expect(settings.value.readIds, ['one']);
     await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
     await tester.sendKeyEvent(LogicalKeyboardKey.keyP);
     await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
-    await tester.runAsync(() async {
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-    });
     await tester.pumpAndSettle();
+    await settleWrite(tester, () => settings.value.pinnedIds.contains('one'));
     expect(settings.value.pinnedIds, ['one']);
     await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
     await tester.sendKeyEvent(LogicalKeyboardKey.f10);
@@ -189,6 +223,10 @@ void main() {
       ),
     );
     await swipe(tester, -600);
+    await settleWrite(
+      tester,
+      () => find.byType(SnackBar).evaluate().isNotEmpty,
+    );
     expect(settings.value.readIds, isEmpty);
     expect(find.text('选课安排'), findsOneWidget);
     expect(find.byType(SnackBar), findsOneWidget);
