@@ -139,11 +139,27 @@ Web 默认提供登录入口，游客仍可浏览通知。维护者按 [后端�
 
 游客偏好和账号偏好分开保存。使用 NotifAI 密码登录且云端为空时，可主动选择「导入本机偏好」，不会删除游客数据；SSO 注册不导入游客偏好。已读记录、主题及浏览器提醒授权和开关不跨设备同步；账号模式不提供 JSON 导入。另一设备先保存时不会自动合并或覆盖；到个人中心选择使用云端版本或明确确认覆盖。网络失败时未同步草稿留在当前页面，可重试；关闭页面可能丢失草稿。
 
-Flutter App 支持 NotifAI 密码账号，与同一后端的 Web 同步上述偏好。从游客引导首步或「我的 → 账号与同步」登录；Android 与 iOS 分别使用系统安全存储保存 App 会话。App 的 `WEB_BASE_URL` 的 Origin 须与后端 `NOTIFAI_ACCOUNT_WEB_ORIGIN` 一致，并与 `VITE_API_BASE_URL` 指向同一部署。已保存的会话在验证或读取云端偏好失败时不会套用游客偏好，但仍可浏览公共公告。已读、外观和提醒留在本机，并按游客或账号隔离；App 重开后可继续同步本机草稿，云端版本冲突仍需手动处理。Android 12 及以上受支持设备默认使用系统动态配色，可在「我的 → 外观」关闭。
+Flutter App 支持 NotifAI 密码账号，与同一后端的 Web 同步上述偏好。从游客引导首步或「我的 → 账号与同步」登录；Android、iOS、HarmonyOS 均使用各自的系统安全存储保存 App 会话。App 的 `WEB_BASE_URL` 的 Origin 须与后端 `NOTIFAI_ACCOUNT_WEB_ORIGIN` 一致，并与 `VITE_API_BASE_URL` 指向同一部署。已保存的会话在验证或读取云端偏好失败时不会套用游客偏好，但仍可浏览公共公告。已读、外观和提醒留在本机，并按游客或账号隔离；App 重开后可继续同步本机草稿，云端版本冲突仍需手动处理。Android 12 及以上受支持设备默认使用系统动态配色，可在「我的 → 外观」关闭。
 
 App 的首次使用引导只显示在首页。首次通过通知链接或提醒打开 App 可直接查看详情，返回首页后再设置偏好；也可从「我的」重新开始引导。
 
 后端启用 OIDC 后，App 可选择「使用统一身份认证」。Android 优先使用浏览器的 Custom Tabs，无法使用时打开系统浏览器；不在 App 的 WebView 中加载校园登录页。校园密码只在浏览器中输入。认证结束后点「返回 NotifAI」，或手动切回 App；未自动接续时点「继续登录」。首次登录未绑定身份时填写昵称，已有绑定仍使用原账号。App 会话独立于浏览器；退出 NotifAI 不会退出浏览器中的校园会话。
+
+### 构建 HarmonyOS 客户端
+
+`mobile/ohos` 是面向 HarmonyOS 5.0.5（API 17）及以上手机、平板的客户端，与 Android、iOS 共用 `mobile/lib`。请使用 [CPF-Flutter 的 HarmonyOS SDK `3.47.9+ohos-0.0.1-canary`](https://gitcode.com/CPF-Flutter/flutter_flutter/tree/3.47.9%2Bohos-0.0.1-canary)（Dart 3.13.7），不是普通的 Flutter SDK。安装 DevEco Studio 和 **HarmonyOS** SDK，将 DevEco 的 `ohpm`、`hvigorw`、`hdc` 加入 PATH，并设置 `DEVECO_SDK_HOME` 或 `HOS_SDK_HOME` 指向 DevEco 的 `sdk` 目录。
+
+Android 保留 Material 3 与系统动态配色；HarmonyOS 使用社区 Flutter 组件库 [`harmony_ui`](https://pub.dev/packages/harmony_ui) 的主题令牌、标题栏与光感材质，参考[华为底部页签设计规范](https://developer.huawei.com/consumer/cn/doc/design-guides/bottomtab-0000001956787789)。页面、业务状态和路由仍由 Flutter 共用；平板宽屏继续使用侧边导航。
+
+```bash
+cd mobile
+flutter pub get
+flutter build hap --debug --no-codesign
+```
+
+Flutter 会生成 `GeneratedPluginRegistrant.ets` 并准备引擎；不要在首次构建前用 Hvigor 单独编译 `ohos` 目录。真机部署前，在 DevEco 为 `cc.enthusjast.notifai` 配置签名，再运行 `flutter run -d <device-id>`。不要提交本地签名材料或签名配置中的私有路径和密码。
+
+通知分享仍使用网页版链接；HarmonyOS 注册 `notifai://detail/<notice-id>` 与 `notifai://auth/complete`，不接管未配置域名关联的 HTTPS 链接。截止提醒需要系统通知权限；设备上的代理提醒权限还可能要求在 AppGallery Connect 开通能力并更新签名描述文件。提醒数量受设备系统限制，不是远程推送。
 
 ## 页面路由
 

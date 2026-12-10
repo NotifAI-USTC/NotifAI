@@ -595,7 +595,10 @@ class _PreferenceEditorState extends State<_PreferenceEditor> {
   Widget build(BuildContext context) {
     final steps = ['选择身份', '关注来源', '学院与分类', '关键词'];
     return Scaffold(
-      appBar: AppBar(title: Text(widget.onboarding ? '欢迎使用 NotifAI' : '订阅管理')),
+      appBar: adaptivePageBar(
+        context,
+        title: Text(widget.onboarding ? '欢迎使用 NotifAI' : '订阅管理'),
+      ),
       body: _PageBody(
         child: ListView(
           controller: _scroll,

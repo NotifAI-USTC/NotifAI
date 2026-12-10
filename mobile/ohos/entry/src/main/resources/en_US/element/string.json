@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "USTC campus notices"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "NotifAI campus notices client"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "NotifAI"
+    }
+  ]
+}

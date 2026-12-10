@@ -1,0 +1,10 @@
+{
+  "modelVersion": "5.1.0",
+  "name": "notifai",
+  "version": "1.0.0",
+  "description": "NotifAI campus notices client",
+  "main": "",
+  "author": "",
+  "license": "",
+  "dependencies": {}
+}

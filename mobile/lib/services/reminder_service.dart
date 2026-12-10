@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_timezone/flutter_timezone.dart';
 import 'package:timezone/data/latest.dart' as timezone_data;
@@ -11,6 +12,7 @@ import '../data/models.dart';
 import '../data/notice_repository.dart';
 import '../state/user_settings.dart';
 import 'reminder_rules.dart';
+import 'runtime_platform.dart';
 
 export 'reminder_rules.dart' show ReminderPlan;
 
@@ -27,8 +29,9 @@ class ReminderService extends ChangeNotifier {
   final LocalStore _store;
   final NoticeRepository _repository;
   final UserSettings _settings;
-  final FlutterLocalNotificationsPlugin _plugin =
+  late final FlutterLocalNotificationsPlugin _plugin =
       FlutterLocalNotificationsPlugin();
+  static const _harmonyChannel = MethodChannel('notifai/reminders');
   final ValueNotifier<String?> openedNotice = ValueNotifier(null);
   static const _storageKey = 'reminders.v1';
   static const _details = NotificationDetails(
@@ -75,7 +78,8 @@ class ReminderService extends ChangeNotifier {
 
   bool get supported =>
       !kIsWeb &&
-      (defaultTargetPlatform == TargetPlatform.android ||
+      (isHarmonyOS ||
+          defaultTargetPlatform == TargetPlatform.android ||
           defaultTargetPlatform == TargetPlatform.iOS);
   bool get permissionGranted => _permissionGranted;
   String? get error => _error;
@@ -101,31 +105,35 @@ class ReminderService extends ChangeNotifier {
   Future<void> initialize() => _serial(() async {
     if (_ready) return;
     if (!supported) {
-      _error = '本地定时提醒仅支持 Android 和 iOS';
+      _error = '本地定时提醒仅支持 Android、iOS 和 HarmonyOS';
       return;
     }
-    await _updateTimezone(initialize: true);
-    if (_disposed) return;
-    final initialized = await _plugin.initialize(
-      settings: const InitializationSettings(
-        android: AndroidInitializationSettings('ic_stat_notifai'),
-        iOS: DarwinInitializationSettings(
-          requestAlertPermission: false,
-          requestBadgePermission: false,
-          requestSoundPermission: false,
+    if (!isHarmonyOS) {
+      await _updateTimezone(initialize: true);
+      if (_disposed) return;
+      final initialized = await _plugin.initialize(
+        settings: const InitializationSettings(
+          android: AndroidInitializationSettings('ic_stat_notifai'),
+          iOS: DarwinInitializationSettings(
+            requestAlertPermission: false,
+            requestBadgePermission: false,
+            requestSoundPermission: false,
+          ),
         ),
-      ),
-      onDidReceiveNotificationResponse: (response) =>
-          _openPayload(response.payload),
-    );
-    if (initialized != true) throw const ReminderException('本地通知插件初始化失败');
-    final launch = await _plugin.getNotificationAppLaunchDetails();
-    if (_disposed) return;
-    _ready = true;
-    if (launch?.didNotificationLaunchApp == true) {
-      // Keep this value until the root navigator has mounted and consumed it.
-      _openPayload(launch?.notificationResponse?.payload);
+        onDidReceiveNotificationResponse: (response) =>
+            _openPayload(response.payload),
+      );
+      if (initialized != true) {
+        throw const ReminderException('本地通知插件初始化失败');
+      }
+      final launch = await _plugin.getNotificationAppLaunchDetails();
+      if (_disposed) return;
+      if (launch?.didNotificationLaunchApp == true) {
+        // Keep this value until the root navigator has mounted and consumed it.
+        _openPayload(launch?.notificationResponse?.payload);
+      }
     }
+    _ready = true;
     _observeSettings();
     _settings.addListener(_settingsChanged);
     _listening = true;
@@ -218,6 +226,7 @@ class ReminderService extends ChangeNotifier {
   }
 
   Future<void> _updateTimezone({bool initialize = false}) async {
+    if (isHarmonyOS) return; // The native schedule uses the saved instant.
     final device = await FlutterTimezone.getLocalTimezone();
     if (initialize) timezone_data.initializeTimeZones();
     tz.setLocalLocation(tz.getLocation(device.identifier));
@@ -225,7 +234,11 @@ class ReminderService extends ChangeNotifier {
 
   Future<bool> _readPermission() async {
     final previous = _permissionGranted;
-    if (defaultTargetPlatform == TargetPlatform.android) {
+    if (isHarmonyOS) {
+      _permissionGranted =
+          await _harmonyChannel.invokeMethod<bool>('isNotificationEnabled') ==
+          true;
+    } else if (defaultTargetPlatform == TargetPlatform.android) {
       _permissionGranted =
           await _plugin
               .resolvePlatformSpecificImplementation<
@@ -247,7 +260,9 @@ class ReminderService extends ChangeNotifier {
 
   Future<bool> requestPermission() => _serial(() async {
     _requireReady();
-    if (defaultTargetPlatform == TargetPlatform.android) {
+    if (isHarmonyOS) {
+      await _harmonyChannel.invokeMethod<void>('requestPermission');
+    } else if (defaultTargetPlatform == TargetPlatform.android) {
       await _plugin
           .resolvePlatformSpecificImplementation<
             AndroidFlutterLocalNotificationsPlugin
@@ -272,10 +287,21 @@ class ReminderService extends ChangeNotifier {
   }
 
   Future<void> _scheduleSystem(ReminderPlan plan) async {
+    final body = '截止日期：${plan.deadline}。点击查看通知详情。';
+    if (isHarmonyOS) {
+      await _harmonyChannel.invokeMethod<void>('schedule', <Object>[
+        plan.notificationId,
+        plan.id,
+        plan.title,
+        body,
+        plan.when.millisecondsSinceEpoch.toString(),
+      ]);
+      return;
+    }
     await _plugin.zonedSchedule(
       id: plan.notificationId,
       title: plan.title,
-      body: '截止日期：${plan.deadline}。点击查看通知详情。',
+      body: body,
       scheduledDate: tz.TZDateTime.from(plan.when, tz.local),
       notificationDetails: _details,
       androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
@@ -288,6 +314,18 @@ class ReminderService extends ChangeNotifier {
       throw const ReminderException('系统未保留提醒计划，请检查通知权限和设备限制');
     }
   }
+
+  Future<Iterable<int>> _pendingSystemPlanIds() async {
+    if (isHarmonyOS) {
+      return (await _harmonyChannel.invokeListMethod<int>('pending'))!;
+    }
+    final pending = await _plugin.pendingNotificationRequests();
+    return pending.map((item) => item.id);
+  }
+
+  Future<void> _cancelSystemPlan(int id) => isHarmonyOS
+      ? _harmonyChannel.invokeMethod<void>('cancel', id)
+      : _plugin.cancel(id: id);
 
   Future<void> _persist(List<ReminderPlan> next) async {
     await _store.write(_loadedKey!, {
@@ -343,7 +381,7 @@ class ReminderService extends ChangeNotifier {
       // fails, restore the old OS state instead of claiming the new plan saved.
       try {
         if (previous == null) {
-          await _plugin.cancel(id: plan.notificationId);
+          await _cancelSystemPlan(plan.notificationId);
         } else {
           await _scheduleSystem(previous);
         }
@@ -361,7 +399,7 @@ class ReminderService extends ChangeNotifier {
     ReminderPlan plan, {
     bool restoreOnFailure = true,
   }) async {
-    await _plugin.cancel(id: plan.notificationId);
+    await _cancelSystemPlan(plan.notificationId);
     try {
       await _persist(_plans.where((item) => item.id != plan.id).toList());
     } catch (failure) {
@@ -398,13 +436,13 @@ class ReminderService extends ChangeNotifier {
     List<String> failures,
   ) async {
     try {
-      final pending = await _plugin.pendingNotificationRequests();
-      for (final request in pending) {
-        if (request.id < 100 || expected.contains(request.id)) continue;
+      final pending = await _pendingSystemPlanIds();
+      for (final id in pending) {
+        if (id < 100 || expected.contains(id)) continue;
         try {
-          await _plugin.cancel(id: request.id);
+          await _cancelSystemPlan(id);
         } catch (failure) {
-          failures.add('取消系统提醒 ${request.id} 失败：$failure');
+          failures.add('取消系统提醒 $id 失败：$failure');
         }
       }
     } catch (failure) {
@@ -573,12 +611,18 @@ class ReminderService extends ChangeNotifier {
       throw const ReminderException('请先启用本地通知提醒');
     }
     await _requirePermission();
-    await _plugin.show(
-      id: 1,
-      title: 'NotifAI 测试提醒',
-      body: '本设备通知通道已调用。这不是新通知后台推送；实际显示仍受系统勿扰和省电策略影响。',
-      notificationDetails: _details,
-    );
+    const title = 'NotifAI 测试提醒';
+    const body = '本设备通知通道已调用。这不是新通知后台推送；实际显示仍受系统勿扰和省电策略影响。';
+    if (isHarmonyOS) {
+      await _harmonyChannel.invokeMethod<void>('sendTest', [title, body]);
+    } else {
+      await _plugin.show(
+        id: 1,
+        title: title,
+        body: body,
+        notificationDetails: _details,
+      );
+    }
     _error = null;
   });
 

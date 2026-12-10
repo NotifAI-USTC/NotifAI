@@ -13,6 +13,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../data/models.dart';
 import '../state/user_settings.dart';
 import 'ics.dart';
+import 'runtime_platform.dart';
 
 class PlatformActionException implements Exception {
   const PlatformActionException(this.message);
@@ -24,7 +25,14 @@ class PlatformActionException implements Exception {
 enum _ShareAction { system, link, content, text, qr }
 
 class PlatformActions {
-  PlatformActions({required String webBaseUrl}) {
+  PlatformActions({required String webBaseUrl})
+    : this._(webBaseUrl, isHarmonyOS);
+
+  @visibleForTesting
+  PlatformActions.forHarmonyOS({required String webBaseUrl})
+    : this._(webBaseUrl, true);
+
+  PlatformActions._(String webBaseUrl, this._harmonyOS) {
     final uri = _httpUri(webBaseUrl);
     if (uri.scheme != 'https' || uri.hasQuery || uri.hasFragment) {
       throw const PlatformActionException('公开网页地址必须是不含查询参数和片段的 HTTPS 地址');
@@ -35,6 +43,9 @@ class PlatformActions {
   }
 
   late final Uri _webBase;
+  final bool _harmonyOS;
+  static const _harmonyChannel = MethodChannel('notifai/platform_actions');
+  static const _oversizeBackup = PlatformActionException('偏好文件不能超过 5 MiB');
   static const feedbackEmail = 'cuijunxi@mail.ustc.edu.cn';
 
   static Uri _httpUri(String value) {
@@ -78,13 +89,28 @@ class PlatformActions {
 
   Future<void> shareNotice(Notice notice, {Rect? origin}) async {
     try {
+      final text = shareText(notice);
+      final anchor = _shareOrigin(origin);
+      if (_harmonyOS) {
+        final ratio = WidgetsBinding
+            .instance.platformDispatcher.views.first.devicePixelRatio;
+        await _harmonyChannel.invokeMethod<void>('shareText', {
+          'text': text,
+          'title': notice.title,
+          'left': anchor.left * ratio,
+          'top': anchor.top * ratio,
+          'width': anchor.width * ratio,
+          'height': anchor.height * ratio,
+        });
+        return;
+      }
       // A dismissed sheet is not an error. Even a successful result only means
       // a destination was selected, not that the recipient received anything.
       await SharePlus.instance.share(
         ShareParams(
-          text: shareText(notice),
+          text: text,
           subject: notice.title,
-          sharePositionOrigin: _shareOrigin(origin),
+          sharePositionOrigin: anchor,
         ),
       );
     } on PlatformException catch (error) {
@@ -214,22 +240,34 @@ class PlatformActions {
     }
     // External applications only: attachments never execute inside our app,
     // and arbitrary custom schemes / credentials are never forwarded.
-    if (!await launchUrl(uri, mode: LaunchMode.externalApplication)) {
-      throw const PlatformActionException('无法打开链接，请检查是否安装了可用的浏览器或阅读器');
-    }
+    await _openExternal(uri, '无法打开链接，请检查是否安装了可用的浏览器或阅读器');
   }
 
   Future<void> openAccountAuthentication(String value) async {
     final uri = _httpUri(value);
     // url_launcher's Android in-app mode may fall back to WebView. SSO must not.
-    if (defaultTargetPlatform == TargetPlatform.android &&
+    if (!_harmonyOS &&
+        defaultTargetPlatform == TargetPlatform.android &&
         await const MethodChannel('notifai/oidc')
                 .invokeMethod<bool>('openCustomTab', uri.toString()) ==
             true) {
       return;
     }
+    await _openExternal(uri, '无法打开统一身份认证页面');
+  }
+
+  Future<void> _openExternal(Uri uri, String failure) async {
+    if (_harmonyOS) {
+      try {
+        await _harmonyChannel.invokeMethod<void>('openExternal', uri.toString());
+        return;
+      } on PlatformException {
+        // Do not surface the external URL (which may contain SSO state).
+        throw PlatformActionException(failure);
+      }
+    }
     if (!await launchUrl(uri, mode: LaunchMode.externalApplication)) {
-      throw const PlatformActionException('无法打开统一身份认证页面');
+      throw PlatformActionException(failure);
     }
   }
 
@@ -242,11 +280,9 @@ class PlatformActions {
   }
 
   Future<void> exportPreferences(UserSettings settings) async {
-    final bytes = Uint8List.fromList(utf8.encode(settings.exportBackup()));
-    if (bytes.length > maxPreferenceBytes) {
-      throw const PlatformActionException('偏好文件不能超过 5 MiB');
-    }
-    await FilePicker.saveFile(
+    final bytes = utf8.encoder.convert(settings.exportBackup());
+    if (bytes.length > maxPreferenceBytes) throw _oversizeBackup;
+    await _saveDocument(
       fileName: 'notifai-settings-${dateOnly(DateTime.now())}.json',
       bytes: bytes,
       mimeType: 'application/json',
@@ -255,32 +291,55 @@ class PlatformActions {
   }
 
   Future<void> importPreferences(UserSettings settings) async {
-    final file = await FilePicker.pickFile(
-      dialogTitle: '导入 NotifAI 偏好设置',
-      type: FileType.custom,
-      allowedExtensions: const ['json'],
-    );
-    if (file == null) return;
-    final knownLength = file.lengthSync();
-    if (knownLength != null && knownLength > maxPreferenceBytes) {
-      throw const PlatformActionException('偏好文件不能超过 5 MiB');
-    }
-    final bytes = BytesBuilder(copy: false);
-    await for (final chunk in file.readAsByteStream()) {
-      if (bytes.length + chunk.length > maxPreferenceBytes) {
-        throw const PlatformActionException('偏好文件不能超过 5 MiB');
-      }
-      bytes.add(chunk);
-    }
+    final bytes = await _pickPreferenceBytes();
+    if (bytes == null) return;
     if (bytes.isEmpty) throw const PlatformActionException('偏好文件为空');
     String json;
     try {
-      json = utf8.decode(bytes.takeBytes(), allowMalformed: false);
+      json = utf8.decode(bytes, allowMalformed: false);
     } on FormatException {
       throw const PlatformActionException('偏好文件必须为有效的 UTF-8 编码');
     }
     if (json.startsWith('\uFEFF')) json = json.substring(1);
     await settings.importBackup(json);
+  }
+
+  Future<Uint8List?> _pickPreferenceBytes() async {
+    if (_harmonyOS) {
+      try {
+        final bytes = await _harmonyChannel.invokeMethod<Uint8List>(
+          'pickPreferences',
+          maxPreferenceBytes,
+        );
+        if (bytes != null && bytes.length > maxPreferenceBytes) {
+          throw _oversizeBackup;
+        }
+        return bytes;
+      } on PlatformException catch (error) {
+        if (error.code == 'file_too_large') throw _oversizeBackup;
+        throw PlatformActionException(
+          '无法读取偏好文件：${error.message ?? error.code}',
+        );
+      }
+    }
+    final file = await FilePicker.pickFile(
+      dialogTitle: '导入 NotifAI 偏好设置',
+      type: FileType.custom,
+      allowedExtensions: const ['json'],
+    );
+    if (file == null) return null;
+    final knownLength = file.lengthSync();
+    if (knownLength != null && knownLength > maxPreferenceBytes) {
+      throw _oversizeBackup;
+    }
+    final bytes = BytesBuilder(copy: false);
+    await for (final chunk in file.readAsByteStream()) {
+      if (bytes.length + chunk.length > maxPreferenceBytes) {
+        throw _oversizeBackup;
+      }
+      bytes.add(chunk);
+    }
+    return bytes.takeBytes();
   }
 
   Future<void> exportCalendar(
@@ -293,24 +352,50 @@ class PlatformActions {
       rangeStart: rangeStart,
       rangeEnd: rangeEnd,
     );
-    await FilePicker.saveFile(
+    await _saveDocument(
       fileName: 'notifai-calendar-$rangeStart.ics',
-      bytes: Uint8List.fromList(utf8.encode(content)),
+      bytes: utf8.encoder.convert(content),
       mimeType: 'text/calendar',
       dialogTitle: '导出当前范围日历',
     );
   }
 
-  Future<void> feedback() async {
-    if (!await launchUrl(
-      Uri(
-        scheme: 'mailto',
-        path: feedbackEmail,
-        queryParameters: const {'subject': 'NotifAI 意见反馈'},
-      ),
-      mode: LaunchMode.externalApplication,
-    )) {
-      throw const PlatformActionException('未找到邮件应用，请发送邮件至 $feedbackEmail');
+  Future<void> _saveDocument({
+    required String fileName,
+    required Uint8List bytes,
+    required String mimeType,
+    required String dialogTitle,
+  }) async {
+    if (_harmonyOS) {
+      try {
+        await _harmonyChannel.invokeMethod<void>('saveDocument', {
+          'name': fileName,
+          'bytes': bytes,
+        });
+      } on PlatformException catch (error) {
+        throw PlatformActionException(
+          '无法保存文件：${error.message ?? error.code}',
+        );
+      }
+      return;
     }
+    await FilePicker.saveFile(
+      fileName: fileName,
+      bytes: bytes,
+      mimeType: mimeType,
+      dialogTitle: dialogTitle,
+    );
+  }
+
+  Future<void> feedback() async {
+    final uri = Uri(
+      scheme: 'mailto',
+      path: feedbackEmail,
+      query: _harmonyOS
+          ? 'subject=${Uri.encodeComponent('NotifAI 意见反馈')}'
+          : null,
+      queryParameters: _harmonyOS ? null : const {'subject': 'NotifAI 意见反馈'},
+    );
+    await _openExternal(uri, '未找到邮件应用，请发送邮件至 $feedbackEmail');
   }
 }

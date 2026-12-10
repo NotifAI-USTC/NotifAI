@@ -9,6 +9,7 @@ import '../data/notice_repository.dart';
 import '../state/notice_feed.dart';
 import '../ui/common.dart';
 import '../ui/deadline_notice_bar.dart';
+import '../ui/harmony_design.dart';
 import '../ui/home_notice_card.dart';
 import 'detail.dart';
 
@@ -781,7 +782,8 @@ class _FilterScreenState extends State<_FilterScreen> {
       );
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(
+    appBar: adaptivePageBar(
+      context,
       title: const Text('高级搜索'),
       actions: [
         TextButton(

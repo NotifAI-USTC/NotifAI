@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "中国科学技术大学校园通知"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "NotifAI 校园通知客户端"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "NotifAI"
+    }
+  ]
+}

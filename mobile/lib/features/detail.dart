@@ -8,6 +8,7 @@ import '../data/models.dart';
 import '../data/notice_repository.dart';
 import '../services/notice_content.dart';
 import '../ui/common.dart';
+import '../ui/harmony_design.dart';
 import '../ui/notice_quick_actions.dart';
 
 class DetailScreen extends StatefulWidget {
@@ -247,7 +248,10 @@ class _DetailScreenState extends State<DetailScreen> {
       context,
       MaterialPageRoute(
         builder: (context) => Scaffold(
-          appBar: AppBar(title: Text(alt?.isNotEmpty == true ? alt! : '通知图片')),
+          appBar: adaptivePageBar(
+            context,
+            title: Text(alt?.isNotEmpty == true ? alt! : '通知图片'),
+          ),
           body: SafeArea(
             child: InteractiveViewer(
               minScale: .5,
@@ -272,7 +276,8 @@ class _DetailScreenState extends State<DetailScreen> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(
+    appBar: adaptivePageBar(
+      context,
       title: const Text('通知详情'),
       actions: [
         IconButton(

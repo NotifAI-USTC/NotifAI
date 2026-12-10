@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'app.dart';
@@ -11,8 +13,11 @@ import 'data/local_store.dart';
 import 'data/notice_repository.dart';
 import 'services/platform_actions.dart';
 import 'services/reminder_service.dart';
+import 'services/runtime_platform.dart';
 import 'state/account.dart';
 import 'state/user_settings.dart';
+
+const _harmonySessions = MethodChannel('notifai/session');
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -40,11 +45,19 @@ Future<AppServices> createAppServices({
       path: apiUri.path.replaceFirst(RegExp(r'/+$'), ''),
     );
     final sessionKey = 'session.v1:$sessionBase|${Uri.parse(webBase).origin}';
+    final harmonySessionKey = isHarmonyOS
+        ? sha256.convert(utf8.encode(sessionKey)).toString()
+        : null;
     final account = AccountController(
       api: AccountApi(baseUrl: apiBase, webBaseUrl: webBase),
       settings: settings,
       readSession: () async {
-        final raw = await secrets.read(key: sessionKey);
+        final raw = harmonySessionKey == null
+            ? await secrets.read(key: sessionKey)
+            : await _harmonySessions.invokeMethod<String>(
+                'read',
+                harmonySessionKey,
+              );
         if (raw == null) return null;
         final value = jsonDecode(raw);
         if (value is! Map<String, dynamic> ||
@@ -60,15 +73,20 @@ Future<AppServices> createAppServices({
           token: value['token'] as String,
         );
       },
-      writeSession: (session) => session == null
-          ? secrets.delete(key: sessionKey)
-          : secrets.write(
-              key: sessionKey,
-              value: jsonEncode({
-                'userId': session.userId,
-                'token': session.token,
-              }),
-            ),
+      writeSession: (session) {
+        final encoded = session == null
+            ? null
+            : jsonEncode({'userId': session.userId, 'token': session.token});
+        if (harmonySessionKey != null) {
+          return _harmonySessions.invokeMethod<void>('write', [
+            harmonySessionKey,
+            encoded,
+          ]);
+        }
+        return encoded == null
+            ? secrets.delete(key: sessionKey)
+            : secrets.write(key: sessionKey, value: encoded);
+      },
       openBrowser: actions.openAccountAuthentication,
       draftStore: store,
       draftNamespace: sessionKey,

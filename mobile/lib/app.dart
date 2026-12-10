@@ -15,9 +15,11 @@ import 'features/organizer.dart';
 import 'services/notice_link.dart';
 import 'services/platform_actions.dart';
 import 'services/reminder_service.dart';
+import 'services/runtime_platform.dart';
 import 'state/account.dart';
 import 'state/recommendations.dart';
 import 'state/user_settings.dart';
+import 'ui/harmony_design.dart';
 
 const defaultApiBase = String.fromEnvironment(
   'VITE_API_BASE_URL',
@@ -50,8 +52,11 @@ class AppServices {
 final _lightTheme = _brandTheme(Brightness.light);
 final _darkTheme = _brandTheme(Brightness.dark);
 
-ThemeData appTheme(Brightness brightness) =>
-    brightness == Brightness.dark ? _darkTheme : _lightTheme;
+ThemeData appTheme(Brightness brightness) => isHarmonyOS
+    ? harmonyTheme(brightness)
+    : brightness == Brightness.dark
+    ? _darkTheme
+    : _lightTheme;
 
 ThemeData _brandTheme(Brightness brightness) {
   final dark = brightness == Brightness.dark;
@@ -107,7 +112,9 @@ class _NotifaiAppState extends State<NotifaiApp> with WidgetsBindingObserver {
   ({ThemeData light, ThemeData dark})? _wallpaperThemes;
 
   Future<void> _loadWallpaperThemes() async {
-    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    if (kIsWeb || isHarmonyOS || defaultTargetPlatform != TargetPlatform.android) {
+      return;
+    }
     try {
       final palette = await DynamicColorPlugin.getCorePalette();
       if (!mounted || palette == null) return;
@@ -339,7 +346,11 @@ class _NotifaiAppState extends State<NotifaiApp> with WidgetsBindingObserver {
                   ),
                 ),
               ),
-            Expanded(child: child ?? const SizedBox.shrink()),
+            Expanded(
+              child: isHarmonyOS && child != null
+                  ? HarmonyDesignScope(child: child)
+                  : child ?? const SizedBox.shrink(),
+            ),
           ],
         ),
       );
@@ -454,11 +465,20 @@ class _MainShellState extends State<_MainShell> {
       ),
       bottomNavigationBar: wide
           ? null
-          : NavigationBar(
-              selectedIndex: index,
-              onDestinationSelected: onDestinationSelected,
-              destinations: _destinations,
-            ),
+          : _bottomNavigation(index, onDestinationSelected),
     );
   }
+
+  Widget _bottomNavigation(int index, ValueChanged<int> onDestinationSelected) =>
+      isHarmonyOS
+      ? HarmonyTabBar(
+          selectedIndex: index,
+          onDestinationSelected: onDestinationSelected,
+          destinations: _destinations,
+        )
+      : NavigationBar(
+          selectedIndex: index,
+          onDestinationSelected: onDestinationSelected,
+          destinations: _destinations,
+        );
 }
