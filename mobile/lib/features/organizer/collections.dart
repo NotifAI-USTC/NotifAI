@@ -38,6 +38,7 @@ class _SavedNoticesState extends State<SavedNotices> {
   List<String> _unavailable = [];
   bool _loading = false;
   int _sequence = 0;
+  int? _profileVersion;
   Timer? _loadTimer;
 
   UserSettings get _settings => widget.services.settings;
@@ -78,7 +79,38 @@ class _SavedNoticesState extends State<SavedNotices> {
     super.dispose();
   }
 
+  @override
+  void didUpdateWidget(SavedNotices oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.services != widget.services ||
+        oldWidget.important != widget.important ||
+        oldWidget.readHistory != widget.readHistory) {
+      oldWidget.services.settings.removeListener(_settingsChanged);
+      _settings.addListener(_settingsChanged);
+      _profileVersion = null;
+      _settingsChanged(debounce: false);
+    }
+  }
+
   void _settingsChanged({bool debounce = true}) {
+    if (_profileVersion != _settings.profileVersion || !_settings.profileReady) {
+      _profileVersion = _settings.profileVersion;
+      _sequence++;
+      _loadTimer?.cancel();
+      _loadedIds.clear();
+      _notices.clear();
+      _visibleIds = [];
+      _allIds = [];
+      _folder = null;
+      _unavailable = [];
+      _loading = false;
+      _error = _cacheMessage = null;
+      debounce = false;
+      if (!_settings.profileReady) {
+        setState(() {});
+        return;
+      }
+    }
     final folderMissing =
         _folder != null &&
         !_settings.value.folders.any((folder) => folder.id == _folder);
@@ -98,6 +130,7 @@ class _SavedNoticesState extends State<SavedNotices> {
   }
 
   void _updateWindow(List<String> next, {bool debounce = false}) {
+    _sequence++;
     final previous = _visibleIds.toSet();
     final current = next.toSet();
     for (final id in previous.difference(current)) {
@@ -108,7 +141,7 @@ class _SavedNoticesState extends State<SavedNotices> {
     if (_loadedIds.isEmpty && next.isNotEmpty) {
       _loadedIds.addAll(next.take(_pageSize));
     } else {
-      _loadedIds.addAll(current.difference(previous));
+      _loadedIds.addAll(current.difference(previous).take(_pageSize));
     }
     _notices.removeWhere((id, _) => !_loadedIds.contains(id));
     _unavailable = _unavailable.where(_loadedIds.contains).toList();
@@ -154,8 +187,11 @@ class _SavedNoticesState extends State<SavedNotices> {
   int get _unloadedCount =>
       _visibleIds.where((id) => !_loadedIds.contains(id)).length;
 
-  Future<void> _loadWindow() async {
+  Future<void> _refresh() => _loadWindow(refresh: true);
+
+  Future<void> _loadWindow({bool refresh = false}) async {
     _loadTimer?.cancel();
+    if (!_settings.profileReady) return;
     if (_loadedIds.isEmpty) {
       if (mounted) {
         setState(() {
@@ -168,76 +204,73 @@ class _SavedNoticesState extends State<SavedNotices> {
       return;
     }
     final request = ++_sequence;
+    bool current() => mounted && request == _sequence && _settings.profileReady &&
+        _profileVersion == _settings.profileVersion;
+    final repository = widget.services.repository;
     final ids = _visibleIds.where(_loadedIds.contains).toList();
+    final unavailable = _unavailable.toSet();
     setState(() {
       _loading = true;
       _error = null;
     });
-    final errors = <String>[];
-    var cachedCount = 0;
+    final errors = <String>{};
     var staleCount = 0;
-    final missing = <String>[];
-    // Only the current window is read; a cold offline launch still shows
-    // whatever detail or summary data is already on disk.
+    final query = <String>[];
     for (final id in ids) {
-      if (!mounted || request != _sequence) return;
-      if (_notices.containsKey(id)) continue;
-      try {
-        var cached = await widget.services.repository.cachedDetail(id);
-        if (!mounted || request != _sequence) return;
-        if (cached == null) {
-          cached = await widget.services.repository.cachedSummary(id);
-          if (!mounted || request != _sequence) return;
+      if (!_notices.containsKey(id) && !unavailable.contains(id)) {
+        try {
+          final cached = await repository.cachedNotice(id);
+          if (!current()) return;
+          if (cached != null) {
+            _notices[id] = cached.value;
+            if (cached.metadata.stale) staleCount++;
+          }
+        } catch (error) {
+          if (!current()) return;
+          if (errors.isEmpty) errors.add('读取离线缓存失败：$error');
         }
-        if (cached != null) {
-          _notices[id] = cached.value;
-          cachedCount++;
-          if (cached.stale) staleCount++;
-        } else {
-          missing.add(id);
-        }
-      } catch (error) {
-        missing.add(id);
-        if (errors.isEmpty) errors.add('读取离线缓存失败：$error');
+      }
+      // Pagination only requests new uncached items. A user refresh must
+      // verify the whole loaded window, even when all rows are on disk.
+      if (refresh || !_notices.containsKey(id) && !unavailable.contains(id)) {
+        query.add(id);
       }
     }
-    if (!mounted || request != _sequence) return;
-    if (cachedCount > 0) {
-      setState(() {
-        _cacheMessage =
-            '已读取 $cachedCount 条离线缓存${staleCount > 0 ? '，其中 $staleCount 条超过30天' : ''}，正在更新…';
-      });
+    if (!current()) return;
+    if (_notices.isNotEmpty && query.isNotEmpty) {
+      setState(() => _cacheMessage = '正在更新通知，暂时显示本地内容…');
     }
-    var failed = false;
-    final returned = <String>{};
-    if (missing.isNotEmpty) {
+    var updated = 0;
+    var missing = 0;
+    var unknown = 0;
+    final limit = repository.batchSizeLimit;
+    for (var start = 0; start < query.length; start += limit) {
+      final end = start + limit;
+      final chunk = query.sublist(start, end > query.length ? query.length : end);
       try {
-        final notices = await widget.services.repository.batch(
-          missing,
-          light: true,
-        );
-        if (!mounted || request != _sequence) return;
-        for (final notice in notices) {
-          _notices[notice.id] = notice;
-          returned.add(notice.id);
-        }
+        final result = await repository.batch(chunk, light: true);
+        if (!current()) return;
+        updated += result.updateSummaries(_notices);
+        missing += result.missing.length;
+        unknown += result.unknown.length;
         setState(() {});
       } catch (error) {
-        failed = true;
-        errors.add('加载前 ${ids.length} 条通知失败：$error');
+        if (!current()) return;
+        errors.add('加载通知失败：$error');
       }
     }
-    if (!mounted || request != _sequence) return;
+    if (unknown > 0) errors.add('$unknown 条通知返回不完整，暂时无法核对。');
     setState(() {
       _loading = false;
       _error = errors.isEmpty ? null : errors.join('\n');
       _unavailable = ids.where((id) => !_notices.containsKey(id)).toList();
-      final preserved = ids
-          .where((id) => _notices.containsKey(id) && !returned.contains(id))
-          .length;
-      _cacheMessage = preserved > 0
-          ? '保留 $preserved 条本地内容${failed ? '（网络更新未完成）' : '（接口暂未返回这些通知）'}；缓存可能不是最新${staleCount > 0 ? '，其中 $staleCount 条缓存超过30天' : ''}。'
-          : null;
+      final preserved = _notices.length - updated;
+      final messages = [
+        if (missing > 0) '$missing 条通知已从服务端移除，原有记录仍保留。',
+        if (preserved > 0)
+          '保留 $preserved 条本地内容，可能不是最新${staleCount > 0 ? '，其中 $staleCount 条缓存超过30天' : ''}。',
+      ];
+      _cacheMessage = messages.isEmpty ? null : messages.join('\n');
     });
   }
 
@@ -283,7 +316,7 @@ class _SavedNoticesState extends State<SavedNotices> {
         if (_loading)
           const LinearProgressIndicator(semanticsLabel: '正在更新已保存通知'),
         if (_error != null)
-          ErrorNotice(message: _error!, onRetry: _loading ? null : _loadWindow),
+          ErrorNotice(message: _error!, onRetry: _loading ? null : _refresh),
         if (_cacheMessage != null)
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 12),
@@ -297,7 +330,7 @@ class _SavedNoticesState extends State<SavedNotices> {
               children: [
                 Text('${_unavailable.length} 条通知暂不可用且没有离线详情，原有记录仍保留。'),
                 TextButton.icon(
-                  onPressed: _loading ? null : _loadWindow,
+                  onPressed: _loading ? null : _refresh,
                   icon: const Icon(Icons.refresh),
                   label: const Text('重试加载通知'),
                 ),
@@ -336,6 +369,12 @@ class _SavedNoticesState extends State<SavedNotices> {
 
   @override
   Widget build(BuildContext context) {
+    if (!_settings.profileReady) {
+      return const Padding(
+        padding: EdgeInsets.all(20),
+        child: Text('账号偏好尚未加载，请在“我的”中核对登录状态后重试。'),
+      );
+    }
     final visible = _visible;
     final hasMore = _unloadedCount > 0;
     if (widget.important) {
@@ -360,7 +399,7 @@ class _SavedNoticesState extends State<SavedNotices> {
             Align(
               alignment: Alignment.centerRight,
               child: TextButton.icon(
-                onPressed: _loading ? null : _loadWindow,
+                onPressed: _loading ? null : _refresh,
                 icon: const Icon(Icons.refresh),
                 label: const Text('刷新重要事项'),
               ),
@@ -369,7 +408,7 @@ class _SavedNoticesState extends State<SavedNotices> {
       );
     }
     return RefreshIndicator(
-      onRefresh: _loadWindow,
+      onRefresh: _refresh,
       child: ListView.builder(
         controller: _scroll,
         physics: const AlwaysScrollableScrollPhysics(),

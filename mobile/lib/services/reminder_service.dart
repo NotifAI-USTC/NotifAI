@@ -14,7 +14,7 @@ import '../state/user_settings.dart';
 import 'reminder_rules.dart';
 import 'runtime_platform.dart';
 
-export 'reminder_rules.dart' show ReminderPlan;
+export 'reminder_rules.dart' show ReminderPlan, ReminderRegistration;
 
 class ReminderException implements Exception {
   const ReminderException(this.message);
@@ -24,7 +24,14 @@ class ReminderException implements Exception {
 }
 
 class ReminderService extends ChangeNotifier {
-  ReminderService(this._store, this._repository, this._settings);
+  ReminderService(this._store, this._repository, this._settings)
+      : _harmony = isHarmonyOS;
+
+  @visibleForTesting
+  ReminderService.harmony(this._store, this._repository, this._settings)
+      : _harmony = true;
+
+  final bool _harmony;
 
   final LocalStore _store;
   final NoticeRepository _repository;
@@ -57,7 +64,6 @@ class ReminderService extends ChangeNotifier {
   List<String> _observedImportant = const [];
   int? _observedProfileVersion;
   String? _loadedKey;
-  bool _profileLoaded = false;
 
   String? get _requestedKey {
     if (!_settings.profileReady) return null;
@@ -78,12 +84,12 @@ class ReminderService extends ChangeNotifier {
 
   bool get supported =>
       !kIsWeb &&
-      (isHarmonyOS ||
+      (_harmony ||
           defaultTargetPlatform == TargetPlatform.android ||
           defaultTargetPlatform == TargetPlatform.iOS);
   bool get permissionGranted => _permissionGranted;
   String? get error => _error;
-  List<ReminderPlan> get plans => _loadedKey == _requestedKey
+  List<ReminderPlan> get plans => _loadedKey != null && _loadedKey == _requestedKey
       ? List.unmodifiable(_plans)
       : const [];
 
@@ -103,12 +109,21 @@ class ReminderService extends ChangeNotifier {
   }
 
   Future<void> initialize() => _serial(() async {
-    if (_ready) return;
     if (!supported) {
       _error = '本地定时提醒仅支持 Android、iOS 和 HarmonyOS';
       return;
     }
-    if (!isHarmonyOS) {
+    if (!_ready) await _initializePlatform();
+    if (!_disposed) await _reconcile();
+  });
+
+  Future<void> _initializePlatform() async {
+    if (!_listening) {
+      _observeSettings();
+      _settings.addListener(_settingsChanged);
+      _listening = true;
+    }
+    if (!_harmony) {
       await _updateTimezone(initialize: true);
       if (_disposed) return;
       final initialized = await _plugin.initialize(
@@ -134,11 +149,8 @@ class ReminderService extends ChangeNotifier {
       }
     }
     _ready = true;
-    _observeSettings();
-    _settings.addListener(_settingsChanged);
-    _listening = true;
-    unawaited(reconcile());
-  });
+    _error = null;
+  }
 
   void _openPayload(String? payload) {
     if (!_disposed && payload != null && isValidNoticeId(payload)) {
@@ -159,6 +171,10 @@ class ReminderService extends ChangeNotifier {
         listEquals(_observedImportant, preferences.importantIds)) {
       return;
     }
+    if (_observedProfileVersion != _settings.profileVersion) {
+      _lastError = null;
+      _emit();
+    }
     _observeSettings();
     // reconcile contains its own background error reporting; a settings save
     // never becomes an unhandled asynchronous platform exception.
@@ -167,22 +183,23 @@ class ReminderService extends ChangeNotifier {
 
   Future<void> _activateProfile() async {
     final key = _requestedKey;
-    if (_profileLoaded && key == _loadedKey) return;
+    // Unverified credentials are not a logout. Neither enumerate nor cancel
+    // system reminders until a real account or guest profile is selected.
+    if (key == null || key == _loadedKey) return;
     // There is only one active OS schedule. Preserve inactive profiles on
     // disk, but never reconcile their plans against another profile's marks.
-    if (_profileLoaded || key == null) {
+    if (_loadedKey != null) {
       final failures = <String>[];
       await _clearUnexpectedSystemPlans({}, failures);
+      if (key != _requestedKey) return;
       if (failures.isNotEmpty) throw ReminderException(failures.join('\n'));
     }
-    _profileLoaded = false;
     _loadedKey = null;
     _plans.clear();
     _emit();
-    if (key != null) {
-      final raw = await _store.read(key);
-      if (key != _requestedKey) return;
-      if (raw != null) {
+    final raw = await _store.read(key);
+    if (key != _requestedKey) return;
+    if (raw != null) {
         if (raw is! Map || raw['version'] != 1 || raw['plans'] is! List ||
             (raw['plans'] as List).length > maxReminderPlans) {
           throw const ReminderException('本地提醒记录格式不兼容，已保留原始记录');
@@ -197,11 +214,9 @@ class ReminderService extends ChangeNotifier {
           }
           restored.add(plan);
         }
-        _plans.addAll(restored);
-      }
+      _plans.addAll(restored);
     }
     _loadedKey = key;
-    _profileLoaded = true;
     _emit();
   }
 
@@ -222,11 +237,11 @@ class ReminderService extends ChangeNotifier {
 
   void _requireReady() {
     if (!supported) throw const ReminderException('此设备不支持本地定时提醒');
-    if (!_ready) throw ReminderException(_error ?? '本地提醒尚未初始化，请重新启动应用');
+    if (!_ready) throw ReminderException(_error ?? '本地提醒尚未初始化，请重试');
   }
 
   Future<void> _updateTimezone({bool initialize = false}) async {
-    if (isHarmonyOS) return; // The native schedule uses the saved instant.
+    if (_harmony) return; // The native schedule uses the saved instant.
     final device = await FlutterTimezone.getLocalTimezone();
     if (initialize) timezone_data.initializeTimeZones();
     tz.setLocalLocation(tz.getLocation(device.identifier));
@@ -234,33 +249,34 @@ class ReminderService extends ChangeNotifier {
 
   Future<bool> _readPermission() async {
     final previous = _permissionGranted;
-    if (isHarmonyOS) {
-      _permissionGranted =
-          await _harmonyChannel.invokeMethod<bool>('isNotificationEnabled') ==
-          true;
+    final bool? granted;
+    if (_harmony) {
+      granted = await _harmonyChannel.invokeMethod<bool>('isNotificationEnabled');
     } else if (defaultTargetPlatform == TargetPlatform.android) {
-      _permissionGranted =
-          await _plugin
-              .resolvePlatformSpecificImplementation<
-                AndroidFlutterLocalNotificationsPlugin
-              >()!
-              .areNotificationsEnabled() ==
-          true;
+      granted = await _plugin
+          .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()!
+          .areNotificationsEnabled();
     } else {
       final status = await _plugin
-          .resolvePlatformSpecificImplementation<
-            IOSFlutterLocalNotificationsPlugin
-          >()!
+          .resolvePlatformSpecificImplementation<IOSFlutterLocalNotificationsPlugin>()!
           .checkPermissions();
-      _permissionGranted = status?.isEnabled == true;
+      granted = status?.isEnabled;
     }
+    if (granted == null) throw const ReminderException('系统未返回通知权限状态');
+    _permissionGranted = granted;
     if (previous != _permissionGranted) _emit();
     return _permissionGranted;
   }
 
   Future<bool> requestPermission() => _serial(() async {
+    if (!_settings.profileReady) throw const ReminderException('账号偏好尚未加载');
+    if (!_ready && supported) await _initializePlatform();
     _requireReady();
-    if (isHarmonyOS) {
+    await _activateProfile();
+    if (!_settings.profileReady || _requestedKey != _loadedKey) {
+      throw const ReminderException('账号已切换，请重试');
+    }
+    if (_harmony) {
       await _harmonyChannel.invokeMethod<void>('requestPermission');
     } else if (defaultTargetPlatform == TargetPlatform.android) {
       await _plugin
@@ -288,7 +304,7 @@ class ReminderService extends ChangeNotifier {
 
   Future<void> _scheduleSystem(ReminderPlan plan) async {
     final body = '截止日期：${plan.deadline}。点击查看通知详情。';
-    if (isHarmonyOS) {
+    if (_harmony) {
       await _harmonyChannel.invokeMethod<void>('schedule', <Object>[
         plan.notificationId,
         plan.id,
@@ -296,6 +312,9 @@ class ReminderService extends ChangeNotifier {
         body,
         plan.when.millisecondsSinceEpoch.toString(),
       ]);
+      if (!(await _pendingSystemPlanIds()).contains(plan.notificationId)) {
+        throw const ReminderException('HarmonyOS 未保留提醒计划，请检查通知权限和设备限制');
+      }
       return;
     }
     await _plugin.zonedSchedule(
@@ -316,16 +335,27 @@ class ReminderService extends ChangeNotifier {
   }
 
   Future<Iterable<int>> _pendingSystemPlanIds() async {
-    if (isHarmonyOS) {
+    if (_harmony) {
       return (await _harmonyChannel.invokeListMethod<int>('pending'))!;
     }
     final pending = await _plugin.pendingNotificationRequests();
     return pending.map((item) => item.id);
   }
 
-  Future<void> _cancelSystemPlan(int id) => isHarmonyOS
+  Future<void> _cancelSystemPlan(int id) => _harmony
       ? _harmonyChannel.invokeMethod<void>('cancel', id)
       : _plugin.cancel(id: id);
+
+  void _recordRegistration(ReminderPlan plan, ReminderRegistration status, {
+    Object? error,
+    bool deadlineUnchecked = false,
+  }) {
+    final index = _plans.indexWhere((entry) => entry.id == plan.id);
+    if (index < 0) return;
+    _plans[index] = plan.withRegistration(status, error: error,
+        deadlineUnchecked: deadlineUnchecked);
+    _emit();
+  }
 
   Future<void> _persist(List<ReminderPlan> next) async {
     await _store.write(_loadedKey!, {
@@ -372,10 +402,18 @@ class ReminderService extends ChangeNotifier {
       when: when,
       deadline: notice.deadline!,
       notificationId: previous?.notificationId ?? _allocateId(),
+      lastCrawl: notice.lastCrawl,
     );
+    if (_loadedKey != _requestedKey || !_settings.value.notificationEnabled ||
+        !_settings.value.importantIds.contains(plan.id)) {
+      throw const ReminderException('账号或提醒偏好已变更，请重试');
+    }
     try {
       await _scheduleSystem(plan);
-      await _persist([..._plans.where((item) => item.id != notice.id), plan]);
+      await _persist([
+        ..._plans.where((item) => item.id != notice.id),
+        plan.withRegistration(ReminderRegistration.registered),
+      ]);
     } catch (failure) {
       // Commit to SQLite only after the OS accepts scheduling. If persistence
       // fails, restore the old OS state instead of claiming the new plan saved.
@@ -384,8 +422,13 @@ class ReminderService extends ChangeNotifier {
           await _cancelSystemPlan(plan.notificationId);
         } else {
           await _scheduleSystem(previous);
+          _recordRegistration(previous, ReminderRegistration.registered,
+              deadlineUnchecked: previous.deadlineUnchecked);
         }
       } catch (rollback) {
+        if (previous != null) {
+          _recordRegistration(previous, ReminderRegistration.failed, error: rollback);
+        }
         throw ReminderException(
           '提醒未保存：$failure；恢复系统计划失败：$rollback。请重新打开应用以核对计划',
         );
@@ -400,14 +443,18 @@ class ReminderService extends ChangeNotifier {
     bool restoreOnFailure = true,
   }) async {
     await _cancelSystemPlan(plan.notificationId);
+    _recordRegistration(plan, ReminderRegistration.pending);
     try {
       await _persist(_plans.where((item) => item.id != plan.id).toList());
     } catch (failure) {
       try {
         if (restoreOnFailure && plan.when.isAfter(DateTime.now())) {
           await _scheduleSystem(plan);
+          _recordRegistration(plan, ReminderRegistration.registered,
+              deadlineUnchecked: plan.deadlineUnchecked);
         }
       } catch (rollback) {
+        _recordRegistration(plan, ReminderRegistration.failed, error: rollback);
         throw ReminderException('取消提醒未保存：$failure；恢复系统计划失败：$rollback');
       }
       rethrow;
@@ -423,9 +470,9 @@ class ReminderService extends ChangeNotifier {
   /// Safe for resume / settings listeners. Failures remain visible via [error],
   /// while explicit user scheduling, cancellation and tests throw to their UI.
   Future<void> reconcile() async {
-    if (_disposed || !supported || !_ready) return;
+    if (_disposed || !supported || !_listening) return;
     try {
-      await _serial(_reconcile);
+      await initialize();
     } catch (failure) {
       _error = failure.toString();
     }
@@ -435,9 +482,12 @@ class ReminderService extends ChangeNotifier {
     Set<int> expected,
     List<String> failures,
   ) async {
+    final version = _settings.profileVersion;
+    if (!_settings.profileReady) return;
     try {
       final pending = await _pendingSystemPlanIds();
       for (final id in pending) {
+        if (_disposed || version != _settings.profileVersion || !_settings.profileReady) return;
         if (id < 100 || expected.contains(id)) continue;
         try {
           await _cancelSystemPlan(id);
@@ -451,8 +501,13 @@ class ReminderService extends ChangeNotifier {
   }
 
   Future<String> _cancelRevokedPermissionPlans() async {
+    const denied = '系统通知权限未获准，请在设备设置中允许 NotifAI 发送通知';
+    final version = _settings.profileVersion;
+    bool active() => !_disposed && version == _settings.profileVersion &&
+        _loadedKey != null && _loadedKey == _requestedKey;
     final failures = <String>[];
     for (final plan in List<ReminderPlan>.of(_plans)) {
+      if (!active()) return denied;
       try {
         // A revoked permission is never rolled back into a live OS schedule,
         // even if removing its persisted record fails.
@@ -461,24 +516,39 @@ class ReminderService extends ChangeNotifier {
         failures.add('取消“${plan.title}”失败：$failure');
       }
     }
-    await _clearUnexpectedSystemPlans({}, failures);
-    return ['系统通知权限未获准，请在设备设置中允许 NotifAI 发送通知', ...failures].join('\n');
+    if (active()) await _clearUnexpectedSystemPlans({}, failures);
+    return [denied, ...failures].join('\n');
   }
 
   Future<void> _reconcile() async {
+    final version = _settings.profileVersion;
+    if (_requestedKey == null) return;
     await _activateProfile();
     final key = _loadedKey;
-    bool active() => key != null && key == _requestedKey;
+    bool active() => !_disposed && version == _settings.profileVersion &&
+        key != null && key == _requestedKey;
     if (!active()) return;
+    for (var i = 0; i < _plans.length; i++) {
+      _plans[i] = _plans[i].withRegistration(ReminderRegistration.pending);
+    }
+    if (_plans.isNotEmpty) _emit();
     final failures = <String>[];
     final blocked = <String>{};
-    bool locallyEligible(ReminderPlan plan) => shouldKeepLocalReminder(
+    var important = _settings.value.importantIds;
+    var importantIds = important.toSet();
+    bool locallyEligible(ReminderPlan plan) {
+      if (!identical(important, _settings.value.importantIds)) {
+        important = _settings.value.importantIds;
+        importantIds = important.toSet();
+      }
+      return shouldKeepLocalReminder(
       plan,
       notificationEnabled: _settings.value.notificationEnabled,
       permissionGranted: true,
-      importantIds: _settings.value.importantIds.toSet(),
-      now: DateTime.now(),
-    );
+        importantIds: importantIds,
+        now: DateTime.now(),
+      );
+    }
     Future<void> discard(ReminderPlan plan) async {
       if (!active()) return;
       blocked.add(plan.id);
@@ -496,6 +566,7 @@ class ReminderService extends ChangeNotifier {
     for (final plan in List<ReminderPlan>.of(_plans)) {
       if (!locallyEligible(plan)) await discard(plan);
     }
+    if (!active()) return;
     bool? permitted;
     try {
       permitted = await _readPermission();
@@ -509,47 +580,38 @@ class ReminderService extends ChangeNotifier {
       return;
     }
 
-    for (final plan in List<ReminderPlan>.of(_plans)) {
-      if (blocked.contains(plan.id)) continue;
-      if (!locallyEligible(plan)) {
-        await discard(plan);
-        continue;
-      }
-      try {
-        final cached = await _repository.cachedDetail(plan.id);
-        if (!active()) return;
-        if (cached != null && cached.value.deadline != plan.deadline) {
-          await discard(plan);
-        }
-      } catch (failure) {
-        // A corrupt item is visible, but cannot block other cancellations or
-        // the authoritative network check for this and other notice IDs.
-        failures.add('读取“${plan.title}”缓存失败，将继续在线核对：$failure');
-      }
-    }
-    final candidates = _plans
-        .where((plan) => !blocked.contains(plan.id))
-        .toList();
+    // Disk entries are snapshots, possibly older than the plan itself.
+    // Only a complete online result can invalidate a locally eligible plan.
+    final candidates = _plans.where((plan) => !blocked.contains(plan.id)).toList();
+    final unchecked = <String>{};
     if (candidates.isNotEmpty) {
-      List<Notice>? latest;
       try {
-        latest = await _repository.batch(
+        final latest = await _repository.batch(
           candidates.map((plan) => plan.id).toList(),
           light: true,
         );
-      } catch (failure) {
-        failures.add('未能核对最新截止日期，保留已有有效提醒：$failure');
-      }
-      if (!active()) return;
-      if (latest != null) {
-        final byId = {for (final notice in latest) notice.id: notice};
+        if (!active()) return;
+        final byId = {for (final notice in latest.found) notice.id: notice};
         for (final plan in candidates) {
-          if (!locallyEligible(plan) ||
-              byId[plan.id]?.deadline != plan.deadline) {
+          final notice = byId[plan.id];
+          if (latest.missing.contains(plan.id)) {
+            await discard(plan);
+          } else if (notice == null ||
+              (plan.lastCrawl != null && notice.lastCrawl != null &&
+               DateTime.parse(notice.lastCrawl!).isBefore(DateTime.parse(plan.lastCrawl!)))) {
+            unchecked.add(plan.id);
+          } else if (notice.deadline != plan.deadline) {
             await discard(plan);
           }
         }
+        if (unchecked.isNotEmpty) {
+          failures.add('${unchecked.length} 条通知的截止日期暂时无法核对，保留已有有效提醒');
+        }
+      } catch (failure) {
+        unchecked.addAll(candidates.map((plan) => plan.id));
+        failures.add('未能核对最新截止日期，保留已有有效提醒：$failure');
       }
+      if (!active()) return;
     }
     // Settings and permissions can change while the network request is in
     // flight. Re-check both before restoring any scheduled notifications.
@@ -580,6 +642,7 @@ class ReminderService extends ChangeNotifier {
       retained.map((plan) => plan.notificationId).toSet(),
       failures,
     );
+    if (!active()) return;
     if (permitted == true && retained.isNotEmpty) {
       var timezoneReady = false;
       try {
@@ -597,7 +660,12 @@ class ReminderService extends ChangeNotifier {
           }
           try {
             await _scheduleSystem(plan);
+            if (!active()) return;
+            _recordRegistration(plan, ReminderRegistration.registered,
+                deadlineUnchecked: unchecked.contains(plan.id));
           } catch (failure) {
+            if (!active()) return;
+            _recordRegistration(plan, ReminderRegistration.failed, error: failure);
             failures.add('安排“${plan.title}”失败：$failure');
           }
         }
@@ -613,7 +681,7 @@ class ReminderService extends ChangeNotifier {
     await _requirePermission();
     const title = 'NotifAI 测试提醒';
     const body = '本设备通知通道已调用。这不是新通知后台推送；实际显示仍受系统勿扰和省电策略影响。';
-    if (isHarmonyOS) {
+    if (_harmony) {
       await _harmonyChannel.invokeMethod<void>('sendTest', [title, body]);
     } else {
       await _plugin.show(

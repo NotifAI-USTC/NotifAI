@@ -205,6 +205,27 @@ void main() {
     expect(settings.reads, [summary.id]);
   });
 
+  testWidgets('新摘要提供最新标题和截止日期，仍使用离线完整正文', (tester) async {
+    final full = FakeDetailRepository.notice;
+    repository.detailCache = CachedValue(full, DateTime.utc(2026, 11, 8));
+    repository.summaryCache = CachedValue(Notice.fromJson({
+      ...full.toJson(),
+      'title': '新标题',
+      'cleanContent': '',
+      'deadline': '2026-11-30',
+      'lastCrawl': '2026-11-09T00:00:00Z',
+    }), DateTime.utc(2026, 11, 9));
+    repository.fetch = (_) async => throw const ApiException('离线');
+    await tester.pumpWidget(MaterialApp(home: DetailScreen(services: services, id: full.id)));
+    await tester.pumpAndSettle();
+    expect(find.text('新标题'), findsOneWidget);
+    expect(find.text('提醒我'), findsOneWidget);
+    expect(find.textContaining('正文尚未缓存'), findsNothing);
+    await tester.drag(find.byType(ListView), const Offset(0, -700));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('正文内容', findRichText: true), findsWidgets);
+  });
+
   testWidgets('较旧的完整缓存仍优先于列表摘要', (tester) async {
     final full = FakeDetailRepository.notice;
     repository.detailCache = CachedValue(full, DateTime.utc(2000));

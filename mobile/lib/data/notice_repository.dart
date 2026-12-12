@@ -31,6 +31,80 @@ class CachedValue<T> {
       DateTime.now().difference(savedAt) > const Duration(days: 30);
 }
 
+/// Only [missing] is evidence of removal. Invalid and omitted rows are unknown.
+class NoticeBatchResult extends Iterable<Notice> {
+  NoticeBatchResult({
+    required Iterable<Notice> found,
+    required Set<String> missing,
+    required Set<String> unknown,
+  }) : found = List.unmodifiable(found),
+       missing = Set.unmodifiable(missing),
+       unknown = Set.unmodifiable(unknown);
+
+  final List<Notice> found;
+  final Set<String> missing, unknown;
+
+  /// Apply light rows without replacing newer metadata or dropping a body.
+  int updateSummaries(Map<String, Notice> window) {
+    var updated = 0;
+    for (final notice in found) {
+      final current = window[notice.id];
+      if (current != null && compareNoticeFreshness(notice, current) < 0) continue;
+      window[notice.id] = mergeNoticeBody(notice, current);
+      updated++;
+    }
+    return updated;
+  }
+
+  @override
+  Iterator<Notice> get iterator => found.iterator;
+}
+
+/// Compare server revisions first. With no comparable revisions, use the
+/// cache timestamps, not the order in which the two stores were read.
+int compareNoticeFreshness(Notice a, Notice b) {
+  final left = a.lastCrawl, right = b.lastCrawl;
+  if (left == null || right == null) return 0;
+  return DateTime.parse(left).compareTo(DateTime.parse(right));
+}
+
+CachedValue<Notice> _fresher(CachedValue<Notice> a, CachedValue<Notice> b) {
+  final order = compareNoticeFreshness(a.value, b.value);
+  return order > 0 || order == 0 && a.savedAt.isAfter(b.savedAt) ? a : b;
+}
+
+/// Summary responses omit body data. Never re-date the body or write the
+/// merged view back as a complete detail.
+Notice mergeNoticeBody(Notice metadata, Notice? detail) {
+  if (detail == null || identical(metadata, detail) || metadata.id != detail.id) {
+    return metadata;
+  }
+  return Notice(
+    id: metadata.id,
+    title: metadata.title,
+    source: metadata.source,
+    publishDate: metadata.publishDate,
+    aiSummary: metadata.aiSummary,
+    targetAudience: metadata.targetAudience,
+    coreAction: metadata.coreAction,
+    originUrl: metadata.originUrl,
+    cleanContent: detail.cleanContent,
+    deadline: metadata.deadline,
+    contentType: metadata.contentType,
+    firstSeen: metadata.firstSeen,
+    lastCrawl: metadata.lastCrawl,
+    categories: metadata.categories,
+    attachments: detail.attachments,
+  );
+}
+
+class CachedNotice {
+  const CachedNotice(this.metadata, this.detail);
+  final CachedValue<Notice> metadata;
+  final CachedValue<Notice>? detail;
+  Notice get value => mergeNoticeBody(metadata.value, detail?.value);
+}
+
 class NoticeRepository {
   NoticeRepository({
     required this.store,
@@ -208,8 +282,10 @@ class NoticeRepository {
     }, (notice) => _saveDetails([notice]));
   }
 
-  Future<List<Notice>> batch(List<String> ids, {bool light = false}) async {
-    if (ids.isEmpty || ids.length > 500) {
+  static const batchLimit = 500;
+
+  Future<NoticeBatchResult> batch(List<String> ids, {bool light = false}) async {
+    if (ids.isEmpty || ids.length > batchLimit) {
       throw const DataValidationException('批量通知 ID 必须是 1 到 500 项');
     }
     final requested = ids.map(validatedNoticeId).toSet();
@@ -219,7 +295,21 @@ class NoticeRepository {
     );
     final items = _parse(() {
       final r = validatedRecord(json);
-      final rows = validatedRows(r['items'], Notice.fromJson, (n) => n.id);
+      final invalid = <String>{};
+      final rows = validatedRows(r['items'], (raw) {
+        final row = validatedRecord(raw);
+        final id = validatedNoticeId(row['id']);
+        try {
+          // Absence is not an explicit null (deadline removed).
+          if (!row.containsKey('deadline')) {
+            throw const DataValidationException('缺少截止日期字段');
+          }
+          return Notice.fromJson(row);
+        } on DataValidationException {
+          invalid.add(id);
+          rethrow;
+        }
+      }, (Notice n) => n.id);
       final missing = r['missing'] ?? const [];
       if (missing is! List || missing.length > 1000) {
         throw const DataValidationException('missing 必须是有效 ID 数组');
@@ -235,10 +325,17 @@ class NoticeRepository {
       if (returned.any((id) => !requested.contains(id))) {
         throw const DataValidationException('批量详情包含未请求的 ID');
       }
-      return rows.items;
+      // A malformed duplicate cannot confirm either presence or absence.
+      seen.removeAll(invalid);
+      returned.removeAll(invalid);
+      return NoticeBatchResult(
+        found: rows.items.where((notice) => returned.contains(notice.id)),
+        missing: seen,
+        unknown: requested.difference(returned)..removeAll(seen),
+      );
     });
     await _tryCache(
-      () => _serial(() => light ? _saveSummaries(items) : _saveDetails(items)),
+      () => _serial(() => light ? _saveSummaries(items.found) : _saveDetails(items.found)),
     );
     return items;
   }
@@ -577,6 +674,31 @@ class NoticeRepository {
       _serial(() => _readNotice('detail', id));
   Future<CachedValue<Notice>?> cachedSummary(String id) =>
       _serial(() => _readNotice('summary', id));
+  int get batchSizeLimit => batchLimit;
+
+  Future<CachedNotice?> cachedNotice(String id, {bool includeFeed = false}) async {
+    CachedValue<Notice>? metadata, detail;
+    Object? failure;
+    for (final (read, full) in [
+      (cachedDetail, true),
+      (cachedSummary, false),
+      if (includeFeed) (cachedFeedSummary, false),
+    ]) {
+      try {
+        final item = await read(id);
+        if (item == null || item.value.id != id) continue;
+        if (full) detail = item;
+        metadata = metadata == null ? item : _fresher(item, metadata);
+      } catch (error) {
+        // A damaged summary must not block a usable detail, or vice versa.
+        failure ??= error;
+      }
+    }
+    if (metadata != null) return CachedNotice(metadata, detail);
+    if (failure != null) throw failure;
+    return null;
+  }
+
   Future<void> saveDetail(Notice notice) =>
       _serial(() => _saveDetails([notice]));
   Future<void> _saveDetails(List<Notice> notices) async {
@@ -651,6 +773,7 @@ class NoticeRepository {
 
   Future<CachedValue<Notice>?> cachedFeedSummary(String id) => _serial(() async {
     validatedNoticeId(id);
+    CachedValue<Notice>? latest;
     for (final key in (await _index('feed', 20)).reversed) {
       CachedValue<NoticePage>? page;
       try {
@@ -662,10 +785,14 @@ class NoticeRepository {
       }
       if (page == null) continue;
       for (final notice in page.value.items) {
-        if (notice.id == id) return CachedValue(notice, page.savedAt);
+        if (notice.id == id) {
+          final item = CachedValue(notice, page.savedAt);
+          latest = latest == null ? item : _fresher(item, latest);
+          break;
+        }
       }
     }
-    return null;
+    return latest;
   });
 
   Future<void> saveFeed(NoticeQuery query, NoticePage page) =>
@@ -695,24 +822,32 @@ class NoticeRepository {
       });
 
   Future<List<Notice>> cachedNotices() => _serial(() async {
-    final items = <String, Notice>{};
+    final items = <String, CachedValue<Notice>>{};
+    void add(CachedValue<Notice> next, {bool detail = false}) {
+      final id = next.value.id;
+      final previous = items[id];
+      final newest = previous == null ? next : _fresher(previous, next);
+      items[id] = detail && newest != next
+          ? CachedValue(mergeNoticeBody(newest.value, next.value), newest.savedAt)
+          : newest;
+    }
     for (final key in await _index('feed', 20)) {
       final cached = await _readFeed(key);
       if (cached != null) {
         for (final item in cached.value.items) {
-          items[item.id] = item;
+          add(CachedValue(item, cached.savedAt));
         }
       }
     }
     for (final id in await _index('summary', 500)) {
       final cached = await _readNotice('summary', id);
-      if (cached != null) items.putIfAbsent(id, () => cached.value);
+      if (cached != null) add(cached);
     }
     for (final id in await _index('detail', 500)) {
       final cached = await _readNotice('detail', id);
-      if (cached != null) items[id] = cached.value;
+      if (cached != null) add(cached, detail: true);
     }
-    return List.unmodifiable(items.values);
+    return List.unmodifiable(items.values.map((entry) => entry.value));
   });
 
   void dispose() {

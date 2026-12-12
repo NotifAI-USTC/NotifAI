@@ -39,10 +39,14 @@ class FakeRepository extends NoticeRepository {
       : CachedValue(summaries[id]!, DateTime.now());
 
   @override
-  Future<List<Notice>> batch(List<String> ids, {bool light = false}) async {
+  Future<NoticeBatchResult> batch(List<String> ids, {bool light = false}) async {
     requests.add([...ids]);
     if (failBatch) throw const ApiException('当前处于离线状态');
-    return [for (final id in ids) noticeFor(id)];
+    return NoticeBatchResult(
+      found: ids.map(noticeFor),
+      missing: const {},
+      unknown: const {},
+    );
   }
 }
 
@@ -200,6 +204,67 @@ void main() {
     expect(find.text('通知 0'), findsOneWidget);
     expect(find.textContaining('未知'), findsWidgets);
     expect(find.textContaining('保留 50 条本地内容'), findsOneWidget);
+  });
+
+  for (final kind in ['收藏', '重要', '已读']) {
+    testWidgets('$kind主动刷新核对已有摘要，失败仍保留缓存', (tester) async {
+      await mutate(tester, () => settings.update(settings.value.copyWith(
+        starredIds: ['n1'],
+        importantIds: ['n1'],
+        readIds: ['n1'],
+      )));
+      repository.summaries['n1'] = Notice.fromJson({
+        ...FakeRepository.noticeFor('n1').toJson(), 'title': '旧标题',
+      });
+      await pump(tester, important: kind == '重要', readHistory: kind == '已读');
+      expect(repository.requests, isEmpty);
+      expect(find.text('旧标题'), findsOneWidget);
+      repository.failBatch = true;
+      if (kind == '重要') {
+        await tester.tap(find.text('刷新重要事项'));
+      } else {
+        await tester.widget<RefreshIndicator>(find.byType(RefreshIndicator)).onRefresh();
+      }
+      await tester.pumpAndSettle();
+      expect(repository.requests.single, ['n1']);
+      expect(find.text('旧标题'), findsOneWidget);
+      repository.failBatch = false;
+      await tester.tap(find.text('重试'));
+      await tester.pumpAndSettle();
+      expect(find.text('通知 1'), findsOneWidget);
+      expect(find.text('旧标题'), findsNothing);
+    });
+  }
+
+  testWidgets('未核对账号时不显示空收藏或上一账号内容', (tester) async {
+    await seed(tester, 1);
+    await mutate(tester, () => settings.switchProfile(account: true));
+    expect(find.text('通知 0'), findsNothing);
+    expect(find.text('还没有收藏'), findsNothing);
+    expect(find.textContaining('账号偏好尚未加载'), findsOneWidget);
+    await mutate(tester, () => settings.switchProfile(account: false));
+    expect(find.text('通知 0'), findsOneWidget);
+  });
+
+  testWidgets('离线连续翻页只请求新增页，重试将整个窗口拆为至多 500 项', (tester) async {
+    repository.failBatch = true;
+    await seed(tester, 550);
+    for (var remaining = 500; remaining > 0; remaining -= 50) {
+      final next = find.text('继续加载（还有 $remaining 条）');
+      await tester.ensureVisible(next);
+      await tester.pumpAndSettle();
+      if (next.evaluate().isNotEmpty) {
+        await tester.tap(next);
+        await tester.pumpAndSettle();
+      }
+    }
+    expect(repository.requests.expand((ids) => ids), List.generate(550, (i) => 'n$i'));
+    repository.requests.clear();
+    repository.failBatch = false;
+    await tester.widget<RefreshIndicator>(find.byType(RefreshIndicator)).onRefresh();
+    await tester.pumpAndSettle();
+    expect(repository.requests.map((ids) => ids.length), [500, 50]);
+    expect(find.text('通知 0'), findsOneWidget);
   });
 
   testWidgets('新增收藏加入当前窗口而不重载首屏', (tester) async {

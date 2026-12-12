@@ -30,6 +30,8 @@ class _DetailScreenState extends State<DetailScreen> {
   NoticeContent? _content;
   String? _error, _cacheMessage;
   bool _loading = true;
+  bool _retrying = false;
+  Notice? _bodySource;
   int _generation = 0;
 
   @override
@@ -49,9 +51,10 @@ class _DetailScreenState extends State<DetailScreen> {
     if (widget.id != oldWidget.id || widget.services != oldWidget.services) {
       _notice = null;
       _content = null;
+      _bodySource = null;
       _cacheMessage = null;
       unawaited(_load());
-    } else if (_notice == null && widget.preview != oldWidget.preview) {
+    } else if (widget.preview != oldWidget.preview) {
       _showPreview();
     }
   }
@@ -72,15 +75,19 @@ class _DetailScreenState extends State<DetailScreen> {
     if (preview != null &&
         preview.id == widget.id &&
         isValidNoticeId(preview.id)) {
-      _show(preview, full: false);
+      final shown = _notice;
+      if (shown == null || compareNoticeFreshness(preview, shown) > 0) {
+        _show(preview, detail: _bodySource);
+      }
     }
   }
 
-  void _show(Notice notice, {required bool full}) {
-    _notice = notice;
-    _content = full
-        ? sanitizeNoticeContent(notice.cleanContent, notice.originUrl)
-        : null;
+  void _show(Notice notice, {Notice? detail}) {
+    _notice = mergeNoticeBody(notice, detail);
+    _bodySource = detail;
+    _content = detail == null
+        ? null
+        : sanitizeNoticeContent(detail.cleanContent, detail.originUrl);
     if (!widget.services.settings.readOnly &&
         !widget.services.settings.value.readIds.contains(notice.id)) {
       unawaited(
@@ -95,25 +102,6 @@ class _DetailScreenState extends State<DetailScreen> {
     final repository = widget.services.repository;
     bool current() => mounted && sequence == _generation;
 
-    Future<void> showCached(
-      Future<CachedValue<Notice>?> Function(String) read, {
-      required bool full,
-    }) async {
-      final label = full ? '详情' : '摘要';
-      try {
-        final cached = await read(id);
-        if (!current() || cached == null || cached.value.id != id) return;
-        setState(() {
-          _show(cached.value, full: full);
-          final time = cached.savedAt.toLocal().toString().substring(0, 16);
-          _cacheMessage = '${cached.stale ? '较旧的' : '本地'}$label缓存 · $time';
-        });
-      } catch (error) {
-        if (current()) {
-          setState(() => _cacheMessage = '本地$label缓存不可用：$error');
-        }
-      }
-    }
     setState(() {
       _loading = true;
       _error = null;
@@ -128,23 +116,41 @@ class _DetailScreenState extends State<DetailScreen> {
     }
     try {
       if (_content == null) {
-        await showCached(repository.cachedDetail, full: true);
-        if (!current()) return;
-      }
-      if (_notice == null) {
-        await showCached(repository.cachedSummary, full: false);
-        if (!current()) return;
-      }
-      if (_notice == null) {
-        await showCached(repository.cachedFeedSummary, full: false);
-        if (!current()) return;
+        try {
+          final cached = await repository.cachedNotice(id, includeFeed: true);
+          if (!current()) return;
+          if (cached != null) {
+            final preview = _notice;
+            final metadata = cached.metadata.value;
+            // A preview has no disk timestamp. Keep a newer server revision
+            // (or a live undated preview) while still reading the cached body.
+            final preferPreview = preview != null &&
+                (compareNoticeFreshness(preview, metadata) > 0 ||
+                 preview.lastCrawl == null && metadata.lastCrawl == null);
+            final stamp = cached.detail ?? cached.metadata;
+            final time = stamp.savedAt.toLocal().toString().substring(0, 16);
+            final label = cached.detail == null ? '摘要' : '详情';
+            setState(() {
+              _show(preferPreview ? preview : metadata, detail: cached.detail?.value);
+              _cacheMessage = '${stamp.stale ? '较旧的' : '本地'}$label缓存 · $time';
+            });
+          }
+        } catch (error) {
+          if (!current()) return;
+          setState(() => _cacheMessage = '本地缓存不可用：$error');
+        }
       }
       final notice = await repository.detail(id);
       if (!current()) return;
       if (notice.id != id) throw const ApiException('详情 ID 与请求不一致');
       setState(() {
-        _show(notice, full: true);
-        _cacheMessage = repository.cacheWarning;
+        final shown = _notice;
+        final body = _bodySource;
+        final older = shown != null && compareNoticeFreshness(notice, shown) < 0;
+        _show(older ? shown : notice,
+          detail: body != null && compareNoticeFreshness(notice, body) < 0
+              ? body : notice);
+        _cacheMessage = older ? '在线详情版本较旧，保留较新的通知信息。' : repository.cacheWarning;
       });
       unawaited(widget.services.reminders.reconcile());
     } catch (e) {
@@ -156,6 +162,15 @@ class _DetailScreenState extends State<DetailScreen> {
       }
     } finally {
       if (current()) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _retryRegistration() async {
+    setState(() => _retrying = true);
+    try {
+      await perform(context, widget.services.reminders.initialize);
+    } finally {
+      if (mounted) setState(() => _retrying = false);
     }
   }
 
@@ -222,6 +237,10 @@ class _DetailScreenState extends State<DetailScreen> {
       ),
     );
     if (confirmed != true || !mounted) return;
+    if (_notice?.deadline != notice.deadline || widget.services != services) {
+      showMessage(context, '截止日期已更新，请重新选择提醒时间。', error: true);
+      return;
+    }
     await perform(context, () async {
       final granted = await services.reminders.requestPermission();
       if (!mounted) return;
@@ -237,7 +256,7 @@ class _DetailScreenState extends State<DetailScreen> {
       await services.reminders.schedule(notice, when);
       if (mounted) {
         setState(() {});
-        showMessage(context, '本地提醒已安排');
+        showMessage(context, '系统提醒已注册');
       }
     });
   }
@@ -411,7 +430,7 @@ class _DetailScreenState extends State<DetailScreen> {
                   OutlinedButton.icon(
                     icon: const Icon(Icons.notifications_outlined),
                     label: const Text('提醒我'),
-                    onPressed: () => _remind(notice),
+                    onPressed: widget.services.settings.readOnly ? null : () => _remind(notice),
                   ),
                 OutlinedButton.icon(
                   icon: const Icon(Icons.sell_outlined),
@@ -428,9 +447,20 @@ class _DetailScreenState extends State<DetailScreen> {
       ))
         Card.filled(
           child: ListTile(
-            leading: const Icon(Icons.notifications_active_outlined),
-            title: const Text('本地提醒已安排'),
-            subtitle: Text(plan.when.toLocal().toString().substring(0, 16)),
+            leading: Icon(plan.needsRetry ? Icons.notification_important_outlined : Icons.notifications_active_outlined),
+            title: Semantics(liveRegion: true, child: Text(plan.statusLabel)),
+            subtitle: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(plan.when.toLocal().toString().substring(0, 16)),
+                if (plan.needsRetry)
+                  TextButton.icon(
+                    onPressed: _retrying ? null : _retryRegistration,
+                    icon: const Icon(Icons.refresh),
+                    label: Text(_retrying ? '正在核对…' : '重试提醒'),
+                  ),
+              ],
+            ),
             trailing: IconButton(
               tooltip: '取消提醒',
               icon: const Icon(Icons.close),
