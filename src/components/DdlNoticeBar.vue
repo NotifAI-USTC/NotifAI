@@ -5,6 +5,7 @@ import type { DeadlineItem } from '../types/notice'
 import { formatRemaining, isUrgent } from '../utils/date'
 import AppBanner from './AppBanner.vue'
 import { useWindowSize } from '../composables/useWindowSize'
+import { useToday } from '../composables/useToday'
 
 const props = defineProps<{
   notices: DeadlineItem[]
@@ -12,6 +13,7 @@ const props = defineProps<{
 
 const router = useRouter()
 const { isMobile, width } = useWindowSize()
+const today = useToday()
 
 const activeIndex = ref(0)
 const slidesRef = ref<HTMLElement | null>(null)
@@ -19,7 +21,7 @@ const slidesRef = ref<HTMLElement | null>(null)
 /** 3 天内截止的紧急通知，按截止日期从近到远排序 */
 const urgentNotices = computed(() =>
   props.notices
-    .filter((notice) => isUrgent(notice.deadline))
+    .filter((notice) => isUrgent(notice.deadline, 3, today.value))
     .sort((a, b) => (a.deadline ?? '').localeCompare(b.deadline ?? '')),
 )
 
@@ -108,9 +110,9 @@ watch(width, () => {
           <v-chip
             class="ddl-notice-bar__chip ma-1"
             size="small"
-            :color="isUrgent(notice.deadline, 0) ? 'error' : 'warning'"
+            :color="isUrgent(notice.deadline, 0, today) ? 'error' : 'warning'"
             variant="flat"
-            :aria-label="`查看紧急通知：${notice.title}，${formatRemaining(notice.deadline)}`"
+            :aria-label="`查看紧急通知：${notice.title}，${formatRemaining(notice.deadline, today)}`"
             :title="notice.title"
             @click="openNotice(notice.id)"
           >
@@ -119,7 +121,7 @@ watch(width, () => {
               {{ notice.source }} · {{ notice.title }}
             </span>
             <span class="ddl-notice-bar__chip-deadline">
-              {{ formatRemaining(notice.deadline) }}
+              {{ formatRemaining(notice.deadline, today) }}
             </span>
           </v-chip>
         </v-slide-group-item>
@@ -139,7 +141,7 @@ watch(width, () => {
           :key="notice.id"
           type="button"
           class="ddl-notice-bar__slide"
-          :aria-label="`查看紧急通知：${notice.title}，${notice.source}，${formatRemaining(notice.deadline)}`"
+          :aria-label="`查看紧急通知：${notice.title}，${notice.source}，${formatRemaining(notice.deadline, today)}`"
           :title="notice.title"
           :aria-current="index === activeIndex ? 'true' : undefined"
           @click="openNotice(notice.id)"
@@ -158,9 +160,9 @@ watch(width, () => {
               <span class="text-medium-emphasis" aria-hidden="true">·</span>
               <span
                 class="ddl-notice-bar__slide-remaining font-weight-medium"
-                :class="{ 'text-error': isUrgent(notice.deadline, 0) }"
+                :class="{ 'text-error': isUrgent(notice.deadline, 0, today) }"
               >
-                {{ formatRemaining(notice.deadline) }}
+                {{ formatRemaining(notice.deadline, today) }}
               </span>
             </span>
           </span>

@@ -1,34 +1,42 @@
-import { flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
-import { defineComponent, h } from 'vue'
+import { defineComponent, h, reactive } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DeadlineItem } from '../types/notice'
-
-const mocks = vi.hoisted(() => ({
-  fetchDeadlineNotices: vi.fn(),
-  sendNotification: vi.fn(),
-  store: {
-    notificationEnabled: true,
-    subscriptionMode: 'custom',
-    subscribedDepts: ['教务处', '计算机科学与技术学院'],
-    blacklistKeywords: ['屏蔽'],
-  },
-}))
-
-vi.mock('../utils/request', () => ({
-  fetchDeadlineNotices: mocks.fetchDeadlineNotices,
-}))
-
-vi.mock('../utils/notification', () => ({
-  isNotificationSupported: () => true,
-  sendNotification: mocks.sendNotification,
-}))
-
-vi.mock('../stores/userSettings', () => ({
-  useUserSettingsStore: () => mocks.store,
-}))
-
+import { useAccountStore } from '../stores/account'
 import { useForegroundDdlReminder } from './useForegroundDdlReminder'
+
+const mocks = vi.hoisted(() => ({ fetchDeadlineNotices: vi.fn(), push: vi.fn() }))
+vi.mock('../utils/request', () => ({ fetchDeadlineNotices: mocks.fetchDeadlineNotices }))
+vi.mock('vue-router', () => ({ useRouter: () => ({ push: mocks.push }) }))
+vi.mock('../stores/userSettings', () => ({ useUserSettingsStore: () => store }))
+
+const store = reactive({
+  accountId: null as string | null,
+  scopeReady: true,
+  notificationEnabled: true,
+  subscriptionMode: 'custom',
+  subscribedDepts: [] as string[],
+  effectiveSubscribedDepts: [] as string[],
+  blacklistKeywords: ['屏蔽'],
+})
+
+class BrowserNotification {
+  static permission: NotificationPermission = 'granted'
+  static created: BrowserNotification[] = []
+  static fail = false
+  readonly title: string
+  readonly options: NotificationOptions
+  onclick?: () => void
+  close = vi.fn()
+
+  constructor(title: string, options: NotificationOptions) {
+    if (BrowserNotification.fail) throw new Error('unsupported constructor')
+    this.title = title
+    this.options = options
+    BrowserNotification.created.push(this)
+  }
+}
 
 const Harness = defineComponent({
   setup() {
@@ -51,22 +59,37 @@ function deadline(overrides: Partial<DeadlineItem> = {}): DeadlineItem {
   }
 }
 
+const interval = 30 * 60 * 1000
+const trackingKey = 'notifai-ddl-reminders'
+enableAutoUnmount(afterEach)
+
 describe('useForegroundDdlReminder', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
-    vi.clearAllMocks()
     mocks.fetchDeadlineNotices.mockReset()
-    mocks.sendNotification.mockReset()
+    mocks.push.mockReset()
     vi.useFakeTimers()
     vi.setSystemTime(new Date(2026, 7, 11))
-    vi.stubGlobal('Notification', { permission: 'granted' })
-    mocks.store.notificationEnabled = true
-    mocks.store.subscriptionMode = 'custom'
-    mocks.store.subscribedDepts = ['教务处', '计算机科学与技术学院']
-    mocks.store.blacklistKeywords = ['屏蔽']
+    BrowserNotification.permission = 'granted'
+    BrowserNotification.created = []
+    BrowserNotification.fail = false
+    vi.stubGlobal('Notification', BrowserNotification)
+    store.accountId = null
+    store.notificationEnabled = true
+    store.subscriptionMode = 'custom'
+    store.subscribedDepts = ['教务处', '计算机科学与技术学院', '已失效']
+    store.effectiveSubscribedDepts = ['教务处', '计算机科学与技术学院']
+    store.blacklistKeywords = ['屏蔽']
     mocks.fetchDeadlineNotices.mockResolvedValue({
-      items: [deadline(), deadline({ id: 'notice-2', title: '屏蔽通知', aiSummary: '屏蔽内容' })],
-      total: 2,
+      items: [
+        deadline(),
+        deadline({ id: 'blocked', aiSummary: '屏蔽内容' }),
+        deadline({ id: 'foreign', source: '未订阅' }),
+        deadline({ id: 'invalid', source: '已失效' }),
+        deadline({ id: 'expired', deadline: '2026-08-10' }),
+        deadline({ id: 'later', deadline: '2026-08-13' }),
+      ],
+      total: 6,
     })
   })
 
@@ -75,62 +98,158 @@ describe('useForegroundDdlReminder', () => {
     vi.unstubAllGlobals()
   })
 
-  it('polls the lightweight endpoint for subscribed sources and deduplicates reminders', async () => {
-    const wrapper = mount(Harness)
+  it('filters the response, deduplicates and opens the matching detail on click', async () => {
+    vi.spyOn(window, 'focus').mockImplementation(() => {})
+    mount(Harness)
     await flushPromises()
-
     expect(mocks.fetchDeadlineNotices).toHaveBeenCalledWith(
-      {
-        days: 1,
-        sources: ['教务处', '计算机学院'],
-        page: 1,
-        pageSize: 50,
-      },
+      { days: 1, sources: ['教务处', '计算机学院'], page: 1, pageSize: 50 },
       expect.any(AbortSignal),
     )
-    expect(mocks.sendNotification).toHaveBeenCalledOnce()
-    expect(mocks.sendNotification).toHaveBeenCalledWith(
-      'NotifAI · DDL 提醒',
-      expect.objectContaining({ body: expect.stringContaining('明天截止') }),
-    )
-
-    await vi.advanceTimersByTimeAsync(30 * 60 * 1000)
-    await flushPromises()
+    expect(BrowserNotification.created).toHaveLength(1)
+    const notification = BrowserNotification.created[0]
+    expect(notification.options.body).toContain('明天截止')
+    expect(notification.options.tag).toContain('notice-1:2026-08-12')
+    notification.onclick?.()
+    expect(mocks.push).toHaveBeenCalledWith({ name: 'Detail', params: { id: 'notice-1' } })
+    expect(notification.close).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(interval)
     expect(mocks.fetchDeadlineNotices).toHaveBeenCalledTimes(2)
-    expect(mocks.sendNotification).toHaveBeenCalledOnce()
-    wrapper.unmount()
+    expect(BrowserNotification.created).toHaveLength(1)
   })
 
-  it('treats an empty custom subscription as all sources', async () => {
-    mocks.store.subscribedDepts = []
-    const wrapper = mount(Harness)
+  it('treats empty custom as all but never widens unavailable subscriptions', async () => {
+    store.effectiveSubscribedDepts = []
+    mount(Harness)
     await flushPromises()
-
+    expect(mocks.fetchDeadlineNotices).not.toHaveBeenCalled()
+    store.subscribedDepts = []
+    await flushPromises()
     expect(mocks.fetchDeadlineNotices).toHaveBeenCalledWith(
-      {
-        days: 1,
-        sources: undefined,
-        page: 1,
-        pageSize: 50,
-      },
+      { days: 1, sources: undefined, page: 1, pageSize: 50 },
       expect.any(AbortSignal),
     )
-    wrapper.unmount()
+    expect(BrowserNotification.created).toHaveLength(3)
   })
 
-  it('aborts an in-flight deadline poll on unmount', async () => {
-    let signal: AbortSignal | undefined
-    mocks.fetchDeadlineNotices.mockImplementation(
-      (_params: unknown, requestSignal?: AbortSignal) => {
-        signal = requestSignal
-        return new Promise(() => undefined)
-      },
-    )
-    const wrapper = mount(Harness)
+  it('does not track a failed constructor and retries on the next poll', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    BrowserNotification.fail = true
+    mount(Harness)
     await flushPromises()
-    expect(signal?.aborted).toBe(false)
+    expect(localStorage.getItem(trackingKey)).toBeNull()
+    BrowserNotification.fail = false
+    await vi.advanceTimersByTimeAsync(interval)
+    expect(BrowserNotification.created).toHaveLength(1)
+    expect(JSON.parse(localStorage.getItem(trackingKey)!)).toEqual(['notice-1:2026-08-12'])
+  })
 
+  it('rechecks permission even if the browser has no permission change event', async () => {
+    mount(Harness)
+    BrowserNotification.permission = 'denied'
+    await flushPromises()
+    expect(BrowserNotification.created).toHaveLength(0)
+    expect(localStorage.getItem(trackingKey)).toBeNull()
+  })
+
+  it('cancels obsolete requests immediately and ignores late responses after account changes', async () => {
+    const old = Promise.withResolvers<{ items: DeadlineItem[]; total: number }>()
+    mocks.fetchDeadlineNotices.mockReturnValueOnce(old.promise)
+    const account = useAccountStore()
+    mount(Harness)
+    const signal = mocks.fetchDeadlineNotices.mock.calls[0][1]
+    store.notificationEnabled = false
+    expect(signal.aborted).toBe(true)
+    account.user = { id: 'new', displayName: 'new', username: null }
+    store.notificationEnabled = true
+    store.accountId = 'new'
+    await flushPromises()
+    expect(mocks.fetchDeadlineNotices).toHaveBeenCalledOnce()
+    account.cloudReady = true
+    old.resolve({ items: [deadline({ id: 'stale' })], total: 1 })
+    await flushPromises()
+    expect(BrowserNotification.created).toHaveLength(1)
+    expect(localStorage.getItem(trackingKey)).toBeNull()
+    expect(JSON.parse(localStorage.getItem(`${trackingKey}:new`)!)).toEqual(['notice-1:2026-08-12'])
+  })
+
+  it('aborts on source and keyword changes, and unmounts without late sends', async () => {
+    const pending = Promise.withResolvers<{ items: DeadlineItem[]; total: number }>()
+    mocks.fetchDeadlineNotices.mockReturnValue(pending.promise)
+    const wrapper = mount(Harness)
+    store.effectiveSubscribedDepts = ['计算机学院']
+    expect(mocks.fetchDeadlineNotices.mock.calls[0][1].aborted).toBe(true)
+    await flushPromises()
+    store.blacklistKeywords.push('办理')
+    expect(mocks.fetchDeadlineNotices.mock.calls[1][1].aborted).toBe(true)
+    await flushPromises()
+    const signal = mocks.fetchDeadlineNotices.mock.calls[2][1]
+    expect(signal.aborted).toBe(false)
     wrapper.unmount()
-    expect(signal?.aborted).toBe(true)
+    expect(signal.aborted).toBe(true)
+    pending.resolve({ items: [deadline({ source: '计算机学院', aiSummary: '' })], total: 1 })
+    await flushPromises()
+    expect(BrowserNotification.created).toHaveLength(0)
+  })
+
+  it('scans bounded pages and keeps every successful key across full polls', async () => {
+    mocks.fetchDeadlineNotices.mockImplementation(async ({ page, pageSize }) => ({
+      items: Array.from({ length: pageSize }, (_, n) => deadline({ id: `page-${page}-${n}` })),
+      total: 10000,
+    }))
+    mount(Harness)
+    await flushPromises()
+    expect(BrowserNotification.created).toHaveLength(500)
+    expect(mocks.fetchDeadlineNotices).toHaveBeenCalledTimes(10)
+    await vi.advanceTimersByTimeAsync(interval)
+    expect(BrowserNotification.created).toHaveLength(500)
+    expect(mocks.fetchDeadlineNotices).toHaveBeenCalledTimes(20)
+  })
+
+  it('aborts the current request when browser permission is revoked', async () => {
+    const status = new EventTarget()
+    vi.stubGlobal('navigator', { permissions: { query: async () => status } })
+    const pending = Promise.withResolvers<{ items: DeadlineItem[]; total: number }>()
+    mocks.fetchDeadlineNotices.mockReturnValue(pending.promise)
+    mount(Harness)
+    await flushPromises()
+    BrowserNotification.permission = 'denied'
+    status.dispatchEvent(new Event('change'))
+    expect(mocks.fetchDeadlineNotices.mock.calls[0][1].aborted).toBe(true)
+    pending.resolve({ items: [deadline()], total: 1 })
+    await flushPromises()
+    expect(BrowserNotification.created).toHaveLength(0)
+  })
+
+  it('remembers successful delivery when storage is full and allows a changed deadline', async () => {
+    vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
+      throw new DOMException('full', 'QuotaExceededError')
+    })
+    mount(Harness)
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(interval)
+    expect(BrowserNotification.created).toHaveLength(1)
+    mocks.fetchDeadlineNotices.mockResolvedValue({
+      items: [deadline({ deadline: '2026-08-11' })], total: 1,
+    })
+    await vi.advanceTimersByTimeAsync(interval)
+    expect(BrowserNotification.created).toHaveLength(2)
+  })
+
+  it('serializes simultaneous tabs, re-reading successful keys after acquiring the lock', async () => {
+    const gate = Promise.withResolvers<void>()
+    const request = vi.fn(async (_name, _options, send) => {
+      await gate.promise
+      send()
+    })
+    vi.stubGlobal('navigator', { locks: { request } })
+    mount(Harness)
+    mount(Harness)
+    await flushPromises()
+    expect(request).toHaveBeenCalledTimes(2)
+    expect(BrowserNotification.created).toHaveLength(0)
+    gate.resolve()
+    await flushPromises()
+    expect(BrowserNotification.created).toHaveLength(1)
   })
 })

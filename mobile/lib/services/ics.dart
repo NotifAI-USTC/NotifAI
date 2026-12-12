@@ -42,8 +42,14 @@ String buildCalendarIcs(
   if (end.isBefore(start)) {
     throw const FormatException('导出日历的结束日期早于开始日期');
   }
+  final snapshot = (generatedAt ?? DateTime.now()).toUtc();
   final stamp =
-      '${(generatedAt ?? DateTime.now()).toUtc().toIso8601String().replaceAll('-', '').replaceAll(':', '').split('.').first}Z';
+      '${snapshot.toIso8601String().replaceAll('-', '').replaceAll(':', '').split('.').first}Z';
+  // CalendarEntry has no revision. Match the web snapshot revision (RFC INTEGER).
+  final sequence = snapshot
+      .difference(DateTime.utc(2000))
+      .inSeconds
+      .clamp(0, 2147483647);
   final lines = <String>[
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
@@ -55,14 +61,14 @@ String buildCalendarIcs(
   for (final entry in entries) {
     final publishDate = entry.publishDate;
     final dates = <(String, String)>[
-      if (publishDate != null) ('publish', publishDate),
-      if (entry.deadline != null && entry.deadline != publishDate)
-        ('deadline', entry.deadline!),
+      if (publishDate != null && publishDate != entry.deadline)
+        ('publish', publishDate),
+      if (entry.deadline != null) ('deadline', entry.deadline!),
     ];
     for (final (kind, value) in dates) {
       final date = parseDateOnly(value);
       if (date.isBefore(start) || date.isAfter(end)) continue;
-      final uid = '${entry.id}-$kind-$value@notifai';
+      final uid = '${entry.id}-$kind@notifai';
       if (!emitted.add(uid)) continue;
       // Construct the following civil date instead of adding 24 hours across DST.
       final nextDate = DateTime(date.year, date.month, date.day + 1);
@@ -71,6 +77,8 @@ String buildCalendarIcs(
         'BEGIN:VEVENT',
         'UID:${_escape(uid)}',
         'DTSTAMP:$stamp',
+        'LAST-MODIFIED:$stamp',
+        'SEQUENCE:$sequence',
         'DTSTART;VALUE=DATE:${value.replaceAll('-', '')}',
         'DTEND;VALUE=DATE:${dateOnly(nextDate).replaceAll('-', '')}',
         'SUMMARY:${_escape('${deadline ? '截止' : '发布'} · ${entry.title}')}',

@@ -1,130 +1,201 @@
-/**
- * 前台 DDL 提醒：应用打开期间定时拉取订阅来源中近期截止的通知，
- * 通过浏览器通知提醒一次（同一通知同一截止日只提醒一次）。
- * 不包含后台推送——页面关闭后由浏览器策略决定。
- */
-
-import { onBeforeUnmount, onMounted } from 'vue'
+/** 仅在应用打开期间检查近期截止的通知，同一账号、通知、截止日只提醒一次。 */
+import { onBeforeUnmount, onMounted, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { useAccountStore } from '../stores/account'
 import { useUserSettingsStore } from '../stores/userSettings'
-import { normalizeNoticeSource } from '../types/notice'
-import { calculateRemainingDays } from '../utils/date'
+import { normalizeNoticeSource, type DeadlineItem } from '../types/notice'
+import { calculateRemainingDays, getLocalToday } from '../utils/date'
 import { isNotificationSupported, sendNotification } from '../utils/notification'
 import { fetchDeadlineNotices } from '../utils/request'
+import { useToday } from './useToday'
 
 const CHECK_INTERVAL_MS = 30 * 60 * 1000
 const REMINDER_WINDOW_DAYS = 1
-const MAX_DEADLINES_TO_SCAN = 50
+const PAGE_SIZE = 50
+const MAX_PAGES = 10
 const TRACKING_STORAGE_KEY = 'notifai-ddl-reminders'
-const TRACKING_LIMIT = 200
+// 至少容纳完整一轮扫描，避免下一轮逐条挤掉尚未检查的记录。
+const TRACKING_LIMIT = PAGE_SIZE * MAX_PAGES * (REMINDER_WINDOW_DAYS + 1)
 
-function loadTrackedReminders(storageKey: string): Set<string> {
-  if (typeof window === 'undefined') return new Set()
+function loadTrackedReminders(storageKey: string, day: string): Set<string> {
+  const tracked = new Set<string>()
   try {
     const raw = window.localStorage.getItem(storageKey)
-    if (!raw) return new Set()
+    if (!raw) return tracked
     const parsed: unknown = JSON.parse(raw)
-    if (!Array.isArray(parsed)) return new Set()
-    return new Set(
-      parsed.filter((item): item is string => typeof item === 'string' && item.length <= 256),
-    )
+    if (!Array.isArray(parsed)) return tracked
+    for (const key of parsed.slice(-TRACKING_LIMIT)) {
+      if (typeof key === 'string' && key.length <= 256 && key.slice(-10) >= day) tracked.add(key)
+    }
   } catch {
-    return new Set()
+    // 存储不可访问时仍使用本页的成功记录和浏览器通知 tag。
   }
+  return tracked
 }
 
-function trackReminder(storageKey: string, key: string): void {
-  if (typeof window === 'undefined') return
-  try {
-    const tracked = loadTrackedReminders(storageKey)
-    tracked.add(key)
-    const next = Array.from(tracked).slice(-TRACKING_LIMIT)
-    window.localStorage.setItem(storageKey, JSON.stringify(next))
-  } catch {
-    // 跟踪失败不阻塞提醒主流程
-  }
-}
-
-/** 应用打开期间启动前台 DDL 检查；需授权通知且 store.notificationEnabled 开启。 */
 export function useForegroundDdlReminder(): void {
   const store = useUserSettingsStore()
   const account = useAccountStore()
-  const storageKey = store.accountId ? `${TRACKING_STORAGE_KEY}:${store.accountId}` : TRACKING_STORAGE_KEY
-  let timer: ReturnType<typeof setInterval> | null = null
+  const router = useRouter()
+  const today = useToday()
+  let timer: number | undefined
   let controller: AbortController | null = null
-  let checking = false
+  let permission: PermissionStatus | undefined
+  let mounted = false
+  let memoryKey = ''
+  let unsaved: string[] = []
+
+  function canSend(accountId: string | null): boolean {
+    return (
+      !account.transitioning &&
+      !account.loggingOut &&
+      store.scopeReady &&
+      (account.user?.id ?? null) === accountId &&
+      store.accountId === accountId &&
+      (!account.user || account.cloudReady) &&
+      store.notificationEnabled &&
+      isNotificationSupported() &&
+      Notification.permission === 'granted'
+    )
+  }
+
+  function subscribedSources(): string[] | undefined {
+    if (store.subscriptionMode !== 'custom' || !store.subscribedDepts.length) return undefined
+    return [...new Set(store.effectiveSubscribedDepts.map(normalizeNoticeSource))]
+  }
 
   async function check(): Promise<void> {
-    if (account.transitioning || (account.user && !account.cloudReady)) return
-    if (!store.notificationEnabled || !isNotificationSupported()) return
-    if (Notification.permission !== 'granted') return
-
-    const sources =
-      store.subscriptionMode === 'custom' && store.subscribedDepts.length > 0
-        ? Array.from(new Set(store.subscribedDepts.map(normalizeNoticeSource)))
-        : undefined
-    if (sources?.length === 0) return
-
-    if (checking) return
-    checking = true
     controller?.abort()
-    const requestController = new AbortController()
-    controller = requestController
-    const tracked = loadTrackedReminders(storageKey)
-    try {
-      const result = await fetchDeadlineNotices(
-        {
-          days: REMINDER_WINDOW_DAYS,
-          sources,
-          page: 1,
-          pageSize: MAX_DEADLINES_TO_SCAN,
-        },
-        requestController.signal,
-      )
+    const accountId = store.accountId
+    if (!mounted || !canSend(accountId)) return
+    const sources = subscribedSources()
+    if (sources?.length === 0) return
+    const day = getLocalToday()
+    const storageKey = accountId ? `${TRACKING_STORAGE_KEY}:${accountId}` : TRACKING_STORAGE_KEY
+    if (memoryKey !== storageKey) {
+      memoryKey = storageKey
+      unsaved = []
+    }
+    const request = new AbortController()
+    const { signal } = request
+    controller = request
 
-      for (const notice of result.items) {
-        if (requestController.signal.aborted || account.transitioning) return
-
+    function deliver(items: DeadlineItem[]): void {
+      if (signal.aborted || !canSend(accountId) || day !== getLocalToday()) return
+      // 必须在锁内重读；另一个标签页可能已在网络请求期间完成发送。
+      const tracked = loadTrackedReminders(storageKey, day)
+      for (const key of unsaved) tracked.add(key)
+      const previousSize = tracked.size
+      const allowed = subscribedSources()
+      const blocked = store.blacklistKeywords.map((kw) => kw.toLocaleLowerCase())
+      for (const notice of items) {
+        if (signal.aborted || !canSend(accountId)) break
+        const source = normalizeNoticeSource(notice.source)
+        if (allowed && !allowed.includes(source)) continue
         const days = calculateRemainingDays(notice.deadline)
         if (days === null || days < 0 || days > REMINDER_WINDOW_DAYS) continue
-        const searchableText =
-          `${notice.title} ${normalizeNoticeSource(notice.source)} ${notice.aiSummary}`.toLocaleLowerCase()
-        if (
-          store.blacklistKeywords.some((keyword) =>
-            searchableText.includes(keyword.toLocaleLowerCase()),
-          )
-        ) {
-          continue
-        }
-
         const key = `${notice.id}:${notice.deadline}`
         if (tracked.has(key)) continue
-        sendNotification('NotifAI · DDL 提醒', {
+        const text = `${notice.title} ${source} ${notice.aiSummary}`.toLocaleLowerCase()
+        if (blocked.some((kw) => text.includes(kw))) continue
+
+        const notification = sendNotification('NotifAI · DDL 提醒', {
           body: `${notice.title}\n截止日期：${notice.deadline}`,
+          tag: `${storageKey}:${key}`,
+          onClick() {
+            if (account.transitioning || (account.user?.id ?? null) !== accountId) return
+            void router.push({ name: 'Detail', params: { id: notice.id } })
+          },
         })
-        trackReminder(storageKey, key)
-        tracked.add(key)
+        if (notification) tracked.add(key)
+      }
+      if (tracked.size === previousSize && !unsaved.length) return
+      const next = Array.from(tracked).slice(-TRACKING_LIMIT)
+      try {
+        window.localStorage.setItem(storageKey, JSON.stringify(next))
+        unsaved = []
+      } catch {
+        unsaved = next
+      }
+    }
+
+    try {
+      for (let page = 1; page <= MAX_PAGES; page++) {
+        const { items, total } = await fetchDeadlineNotices(
+          { days: REMINDER_WINDOW_DAYS, sources, page, pageSize: PAGE_SIZE },
+          signal,
+        )
+        if (signal.aborted || !canSend(accountId) || day !== getLocalToday() || !items.length) break
+        const batch = items.length > PAGE_SIZE ? items.slice(0, PAGE_SIZE) : items
+        // 不在网络请求期间持锁；无 Web Locks 时退化为同步重读、写入和同 tag 替换。
+        if (typeof navigator.locks?.request === 'function') {
+          await navigator.locks.request(storageKey, { signal }, () => deliver(batch))
+        } else {
+          deliver(batch)
+        }
+        if (page * PAGE_SIZE >= total || signal.aborted || !canSend(accountId)) break
       }
     } catch (error) {
-      if (!(error instanceof Error && error.name === 'AbortError')) {
-        // 前台提醒是增强功能，加载失败不应影响主页面。
+      if (!signal.aborted && !(error instanceof Error && error.name === 'AbortError')) {
         console.warn('[NotifAI] 前台 DDL 检查失败', error)
       }
     } finally {
-      if (controller === requestController) controller = null
-      checking = false
+      if (controller === request) controller = null
     }
   }
 
+  // 同一批设置变更立即撤销旧轮询，等账号和偏好都应用完成后只启动一次新检查。
+  let queued = false
+  function restart(): void {
+    controller?.abort()
+    if (!mounted || queued) return
+    queued = true
+    void Promise.resolve().then(() => {
+      queued = false
+      if (mounted) void check()
+    })
+  }
+
+  watch(
+    () => [
+      today.value,
+      account.transitioning,
+      account.loggingOut,
+      account.cloudReady,
+      account.user?.id,
+      store.scopeReady,
+      store.accountId,
+      store.notificationEnabled,
+      store.subscriptionMode,
+      subscribedSources(),
+      store.blacklistKeywords.slice(),
+    ],
+    restart,
+    { flush: 'sync' },
+  )
+
   onMounted(() => {
+    mounted = true
     void check()
-    timer = setInterval(() => void check(), CHECK_INTERVAL_MS)
+    timer = window.setInterval(() => void check(), CHECK_INTERVAL_MS)
+    if (typeof navigator.permissions?.query === 'function' && isNotificationSupported()) {
+      void navigator.permissions
+        .query({ name: 'notifications' })
+        .then((status) => {
+          if (!mounted) return
+          permission = status
+          permission.addEventListener('change', restart)
+        })
+        .catch(() => {
+          // 部分浏览器不支持查询通知权限；发送前仍逐条检查 Notification.permission。
+        })
+    }
   })
 
   onBeforeUnmount(() => {
-    if (timer) clearInterval(timer)
-    timer = null
+    mounted = false
+    window.clearInterval(timer)
+    permission?.removeEventListener('change', restart)
     controller?.abort()
-    controller = null
   })
 }

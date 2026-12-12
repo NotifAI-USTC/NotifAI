@@ -72,6 +72,7 @@ void main() {
     );
     expect(RegExp('BEGIN:VEVENT').allMatches(result), hasLength(1));
     expect(result, contains('SUMMARY:截止 · 发布日期未知'));
+    expect(result, contains('UID:unknown-publish-deadline@notifai'));
     expect(result, contains('DTSTART;VALUE=DATE:20261030'));
     expect(result, isNot(contains('SUMMARY:发布')));
   });
@@ -89,6 +90,7 @@ void main() {
         const [entry, entry],
         rangeStart: '2026-10-30',
         rangeEnd: '2026-10-30',
+        generatedAt: DateTime.utc(2026, 10, 29),
       ),
     );
     expect(RegExp('BEGIN:VEVENT').allMatches(result), hasLength(1));
@@ -96,10 +98,34 @@ void main() {
       result,
       contains('DTSTART;VALUE=DATE:20261030\r\nDTEND;VALUE=DATE:20261031'),
     );
+    expect(result, contains('SUMMARY:截止 · 当日截止'));
+    expect(result, contains('UID:same-deadline@notifai'));
+    expect(result, contains('LAST-MODIFIED:20261029T000000Z'));
+    final postponed = unfold(
+      buildCalendarIcs(
+        const [
+          CalendarEntry(
+            id: 'same',
+            title: '延期',
+            source: '学院',
+            publishDate: '2026-10-30',
+            deadline: '2026-10-31',
+          ),
+        ],
+        rangeStart: '2026-10-30',
+        rangeEnd: '2026-10-31',
+        generatedAt: DateTime.utc(2026, 10, 30),
+      ),
+    );
+    expect(postponed, contains('UID:same-deadline@notifai'));
+    expect(postponed, contains('UID:same-publish@notifai'));
+    int revision(String ics) =>
+        int.parse(RegExp(r'SEQUENCE:(\d+)').firstMatch(ics)![1]!);
+    expect(revision(postponed), greaterThan(revision(result)));
   });
 
   test('escapes injection, folds UTF-8 octets and emits CRLF only', () {
-    final title = '${List.filled(80, '通知').join()}\\,;\r\nBEGIN:VEVENT';
+    final title = '${List.filled(80, '文𠮷').join()}\\,;\r\nBEGIN:VEVENT\r结束';
     final result = buildCalendarIcs(
       [
         CalendarEntry(
@@ -113,7 +139,8 @@ void main() {
       rangeEnd: '2026-10-31',
     );
     final unfolded = unfold(result);
-    expect(unfolded, contains(r'\\\,\;\nBEGIN:VEVENT'));
+    expect(unfolded, contains(r'\\\,\;\nBEGIN:VEVENT\n结束'));
+    expect(unfolded, contains(List.filled(80, '文𠮷').join()));
     expect(unfolded, contains(r'DESCRIPTION:来源: 教务处\n发布日期: 2026-10-30'));
     expect(
       unfolded.split('\r\n').where((line) => line == 'BEGIN:VEVENT'),

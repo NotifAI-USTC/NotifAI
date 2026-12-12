@@ -4,7 +4,7 @@ import { resolveAppAssetUrl } from './appUrl'
 
 // 检查浏览器是否支持通知
 export function isNotificationSupported(): boolean {
-  return typeof window !== 'undefined' && 'Notification' in window
+  return typeof window !== 'undefined' && typeof Notification !== 'undefined'
 }
 
 // 请求通知权限
@@ -33,22 +33,26 @@ export function getNotificationPermission(): NotificationPermission | null {
 // 发送本地通知
 export function sendNotification(
   title: string,
-  options?: NotificationOptions,
+  options?: NotificationOptions & { onClick?: () => void },
 ): Notification | null {
   if (!isNotificationSupported() || Notification.permission !== 'granted') {
     return null
   }
 
   try {
+    const { onClick, ...nativeOptions } = options ?? {}
     const notification = new Notification(title, {
       icon: resolveAppAssetUrl('icons/icon.svg'),
-      ...options,
+      ...nativeOptions,
     })
 
-    // 点击通知时聚焦窗口
     notification.onclick = () => {
-      window.focus()
-      notification.close()
+      try {
+        window.focus()
+        onClick?.()
+      } finally {
+        notification.close()
+      }
     }
 
     return notification

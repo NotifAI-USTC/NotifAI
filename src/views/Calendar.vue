@@ -11,7 +11,6 @@ import {
   formatPublishDate,
   formatRemaining,
   getIsoWeek,
-  getLocalToday,
   isUrgent,
   parseLocalDate,
   shiftLocalDays,
@@ -21,6 +20,7 @@ import { getSourceColor } from '../types/notice'
 import { getContrastTextColor } from '../utils/color'
 import type { CalendarItem } from '../types/notice'
 import { useWindowSize } from '../composables/useWindowSize'
+import { useToday } from '../composables/useToday'
 import { buildMonthIcs, downloadIcs } from '../utils/ics'
 import AppBanner from '../components/AppBanner.vue'
 
@@ -31,10 +31,8 @@ const MAX_CALENDAR_ITEMS = 500
 interface CalendarEvent {
   name: string
   start: string
-  end: string
   color: string
   textColor: string
-  timed: boolean
   noticeId: string
   source: string
   type: 'publish' | 'deadline'
@@ -65,8 +63,8 @@ const WEEKDAY_LABELS = ['一', '二', '三', '四', '五', '六', '日']
 const notices = ref<CalendarItem[]>([])
 const loading = ref(true)
 const loadError = ref('')
-const truncated = ref(false)
 interface LoadedRange {
+  truncated: boolean
   key: string
   label: string
   date: string
@@ -75,13 +73,23 @@ interface LoadedRange {
 
 const lastLoadedRange = ref<LoadedRange | null>(null)
 const failedTarget = ref<{ date: string; mode: 'month' | 'week'; label: string } | null>(null)
-const calendarDate = ref(getLocalToday())
+const today = useToday()
+const todayStr = computed(() => formatLocalDate(today.value))
+const calendarDate = ref(todayStr.value)
 const selectedDate = ref<string | null>(null)
 let loadRequestId = 0
 let loadController: AbortController | null = null
-let suppressNextLoad = false
+let restoredRangeKey: string | null = null
 
 const viewMode = ref<'month' | 'week'>('month')
+
+watch(todayStr, (current, previous) => {
+  // 跟随今天跨周/月，但不把用户正在浏览的历史范围切走。
+  if (calendarDate.value === previous && (!selectedDate.value || selectedDate.value === previous)) {
+    calendarDate.value = current
+    if (selectedDate.value === previous) selectedDate.value = current
+  }
+})
 
 function getMonthRange(dateStr: string): { start: string; end: string } | null {
   const date = parseLocalDate(dateStr)
@@ -154,61 +162,47 @@ function switchView(mode: 'month' | 'week'): void {
   selectedDate.value = null
 }
 
-// 将 CalendarItem 转换为 CalendarEvent
+const loadedVisibleRange = computed(() => lastLoadedRange.value?.key === visibleRangeKey.value)
 const calendarEvents = computed<CalendarEvent[]>(() => {
   const events: CalendarEvent[] = []
   const range = visibleRange.value
-  if (!range) return events
+  if (!range || !loadedVisibleRange.value) return events
 
   for (const notice of notices.value) {
-    // 发布日期事件；发布日期未知时仍可生成截止日期事件。
-    if (notice.publishDate && notice.publishDate >= range.start && notice.publishDate <= range.end) {
+    for (const type of ['deadline', 'publish'] as const) {
+      // 同日只保留截止事件，延期后仍沿用原截止事件的 UID。
+      const start = type === 'deadline' ? notice.deadline : notice.publishDate
+      if (!start || start < range.start || start > range.end) continue
+      if (type === 'publish' && start === notice.deadline) continue
+      const color =
+        type === 'publish'
+          ? getSourceColor(notice.source)
+          : isUrgent(start, 3, today.value)
+            ? '#ef4444'
+            : '#f59e0b'
       events.push({
         name: notice.title,
-        start: notice.publishDate,
-        end: notice.publishDate,
-        color: getSourceColor(notice.source),
-        textColor: getContrastTextColor(getSourceColor(notice.source)),
-        timed: false,
+        start,
+        color,
+        textColor: getContrastTextColor(color),
         noticeId: notice.id,
         source: notice.source,
-        type: 'publish',
-        notice,
-      })
-    }
-
-    // 截止日期事件（如果不同于发布日期）
-    if (
-      notice.deadline &&
-      notice.deadline !== notice.publishDate &&
-      notice.deadline >= range.start &&
-      notice.deadline <= range.end
-    ) {
-      events.push({
-        name: notice.title,
-        start: notice.deadline,
-        end: notice.deadline,
-        color: isUrgent(notice.deadline) ? '#ef4444' : '#f59e0b',
-        textColor: getContrastTextColor(isUrgent(notice.deadline) ? '#ef4444' : '#f59e0b'),
-        timed: false,
-        noticeId: notice.id,
-        source: notice.source,
-        type: 'deadline',
+        type,
         notice,
       })
     }
   }
 
-  return events
-})
-
-const mobileAgendaEvents = computed(() => {
-  return [...calendarEvents.value].sort((a, b) => {
+  return events.sort((a, b) => {
     const dateOrder = a.start.localeCompare(b.start)
     if (dateOrder !== 0) return dateOrder
     return a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'deadline' ? -1 : 1
   })
 })
+
+const canExport = computed(
+  () => !loading.value && !loadError.value && loadedVisibleRange.value && calendarEvents.value.length > 0,
+)
 
 // 选中日期的事件
 const selectedDateEvents = computed(() => {
@@ -237,8 +231,6 @@ const selectedDateLabel = computed(() => {
 function handleDayClick(dateStr: string): void {
   selectedDate.value = selectedDate.value === dateStr ? null : dateStr
 }
-
-const todayStr = computed(() => getLocalToday())
 
 /** 42 格（6 周）月网格，周一开头，覆盖所有月份布局。 */
 const monthGrid = computed<CalendarCell[][]>(() => {
@@ -314,20 +306,14 @@ const weekGrid = computed<WeekDay[]>(() => {
   return days
 })
 
-function dayAriaLabel(day: WeekDay): string {
+function dayAriaLabel(day: WeekDay | CalendarCell): string {
   const eventSummary = day.events.length > 0 ? `，${day.events.length} 项通知` : ''
   return `${formatPublishDate(day.dateStr)}${eventSummary}`
 }
 
-function cellAriaLabel(cell: CalendarCell): string {
-  const eventSummary = cell.events.length > 0 ? `，${cell.events.length} 项通知` : ''
-  return `${formatPublishDate(cell.dateStr)}${eventSummary}`
-}
-
 function goToToday() {
-  const today = getLocalToday()
-  calendarDate.value = today
-  selectedDate.value = today
+  calendarDate.value = todayStr.value
+  selectedDate.value = todayStr.value
 }
 
 function goToDetail(id: string) {
@@ -335,18 +321,18 @@ function goToDetail(id: string) {
 }
 
 function handleExportIcs(): void {
+  if (!canExport.value || !visibleRange.value) return
   const events = calendarEvents.value.map((event) => ({
-    uid: `${event.noticeId}-${event.type}-${event.start}`,
+    uid: `${event.noticeId}-${event.type}`,
     start: event.start,
     title: `${event.type === 'deadline' ? '截止' : '发布'} · ${event.name}`,
     description: `来源: ${event.source}\n${event.type === 'deadline' ? '截止日期' : '发布日期'}: ${event.start}`,
   }))
-  const rangeKey = visibleRange.value?.start ?? getLocalToday()
+  const rangeKey = visibleRange.value.start
   downloadIcs(`notifai-calendar-${rangeKey}.ics`, buildMonthIcs(events))
 }
 
-function eventAriaLabel(rawEvent: unknown): string {
-  const event = rawEvent as CalendarEvent
+function eventAriaLabel(event: CalendarEvent): string {
   const type = event.type === 'deadline' ? '截止' : '发布'
   return `${formatPublishDate(event.start)}${type}：${event.name}`
 }
@@ -362,6 +348,7 @@ async function loadVisibleRange() {
     return
   }
 
+  const key = visibleRangeKey.value
   const requestId = ++loadRequestId
   loadController?.abort()
   const controller = new AbortController()
@@ -381,7 +368,9 @@ async function loadVisibleRange() {
     }
 
     const response = await fetchCalendarNotices(params, controller.signal)
-    if (controller.signal.aborted || requestId !== loadRequestId) return
+    if (controller.signal.aborted || requestId !== loadRequestId || key !== visibleRangeKey.value) {
+      return
+    }
 
     if (response.items.length > MAX_CALENDAR_ITEMS) {
       throw new Error('通知数量超过日历加载上限')
@@ -391,20 +380,19 @@ async function loadVisibleRange() {
       noticeTouchesRange(notice, range.start, range.end),
     )
     notices.value = rangeNotices
-    truncated.value = response.truncated
     loadError.value = ''
     failedTarget.value = null
     lastLoadedRange.value = {
-      key: `${viewMode.value}:${range.start}`,
-      label:
-        viewMode.value === 'month'
-          ? formatPublishDate(range.start).slice(0, -3)
-          : visibleLabel.value,
+      key,
+      truncated: response.truncated || response.total > response.items.length,
+      label: visibleLabel.value,
       date: calendarDate.value,
       mode: viewMode.value,
     }
   } catch (error) {
-    if (controller.signal.aborted || requestId !== loadRequestId) return
+    if (controller.signal.aborted || requestId !== loadRequestId || key !== visibleRangeKey.value) {
+      return
+    }
     failedTarget.value = {
       date: calendarDate.value,
       mode: viewMode.value,
@@ -414,7 +402,7 @@ async function loadVisibleRange() {
     // 仍使用 failedTarget，避免用户被困在旧范围。
     const previous = lastLoadedRange.value
     if (previous && previous.key !== visibleRangeKey.value && notices.value.length > 0) {
-      suppressNextLoad = true
+      restoredRangeKey = previous.key
       calendarDate.value = previous.date
       viewMode.value = previous.mode
     }
@@ -431,11 +419,10 @@ async function loadVisibleRange() {
 watch(
   visibleRangeKey,
   () => {
-    if (suppressNextLoad) {
-      suppressNextLoad = false
-      return
-    }
-    selectedDate.value = null
+    const restoring = restoredRangeKey === visibleRangeKey.value
+    restoredRangeKey = null
+    if (restoring) return
+    if (selectedDate.value !== calendarDate.value) selectedDate.value = null
     void loadVisibleRange()
   },
   { immediate: true },
@@ -478,8 +465,8 @@ onBeforeUnmount(() => {
         variant="tonal"
         prepend-icon="$fileDownload"
         class="ml-2"
-        :disabled="calendarEvents.length === 0"
-        aria-label="导出当月日历"
+        :disabled="!canExport"
+        :aria-label="viewMode === 'week' ? '导出当周日历' : '导出当月日历'"
         @click="handleExportIcs"
       >
         导出 ICS
@@ -523,14 +510,14 @@ onBeforeUnmount(() => {
     </AppBanner>
 
     <AppBanner
-      v-if="truncated && !loadError"
+      v-if="loadedVisibleRange && lastLoadedRange?.truncated && !loading"
       type="warning"
       variant="tonal"
       density="compact"
       class="ma-3"
       role="status"
     >
-      当前范围通知超过服务端单次上限，日历仅展示最近 {{ MAX_CALENDAR_ITEMS }} 条。
+      当前范围的通知未完整加载，日历和导出的 ICS 仅包含已加载的 {{ notices.length }} 条通知。
     </AppBanner>
 
     <v-card
@@ -544,7 +531,7 @@ onBeforeUnmount(() => {
 
     <template v-if="!loadError || notices.length > 0">
       <!-- VCalendar 月视图 -->
-      <div class="calendar-wrapper">
+      <div class="calendar-wrapper" :aria-busy="loading">
         <!-- 月份导航 -->
         <div class="calendar-header">
           <v-btn
@@ -558,7 +545,7 @@ onBeforeUnmount(() => {
             <v-icon>$chevronLeft</v-icon>
           </v-btn>
           <div class="calendar-header__center">
-            <h2 class="header-title">{{ visibleLabel }}</h2>
+            <h2 class="header-title" aria-live="polite">{{ visibleLabel }}</h2>
             <v-btn-toggle
               :model-value="viewMode"
               mandatory
@@ -567,8 +554,8 @@ onBeforeUnmount(() => {
               aria-label="日历视图切换"
               @update:model-value="switchView($event as 'month' | 'week')"
             >
-              <v-btn value="month">月</v-btn>
-              <v-btn value="week">周</v-btn>
+              <v-btn value="month" :aria-pressed="viewMode === 'month'">月</v-btn>
+              <v-btn value="week" :aria-pressed="viewMode === 'week'">周</v-btn>
             </v-btn-toggle>
           </div>
           <v-btn
@@ -612,12 +599,13 @@ onBeforeUnmount(() => {
                   'month-grid__cell--selected': cell.isSelected,
                 }"
                 role="gridcell"
-                :aria-label="cellAriaLabel(cell)"
+                :aria-label="dayAriaLabel(cell)"
+                :aria-current="cell.isToday ? 'date' : undefined"
                 :aria-selected="cell.isSelected"
                 tabindex="0"
                 @click="handleDayClick(cell.dateStr)"
-                @keydown.enter.prevent="handleDayClick(cell.dateStr)"
-                @keydown.space.prevent="handleDayClick(cell.dateStr)"
+                @keydown.enter.self.prevent="handleDayClick(cell.dateStr)"
+                @keydown.space.self.prevent="handleDayClick(cell.dateStr)"
               >
                 <div class="month-grid__date">{{ cell.dayNumber }}</div>
                 <div class="month-grid__events">
@@ -655,12 +643,13 @@ onBeforeUnmount(() => {
           </div>
 
           <div v-else class="mobile-agenda" aria-label="当月议程">
-            <v-list v-if="mobileAgendaEvents.length > 0" lines="two">
+            <v-list v-if="calendarEvents.length > 0" lines="two">
               <v-list-subheader>当月议程</v-list-subheader>
               <v-list-item
-                v-for="event in mobileAgendaEvents"
+                v-for="event in calendarEvents"
                 :key="`${event.type}-${event.noticeId}-${event.start}`"
                 :title="event.name"
+                :aria-label="eventAriaLabel(event)"
                 :subtitle="`${formatPublishDate(event.start)} · ${event.source}`"
                 @click="goToDetail(event.noticeId)"
               >
@@ -690,51 +679,54 @@ onBeforeUnmount(() => {
         <!-- 周视图 -->
         <template v-else>
           <div v-if="!isMobile" class="week-grid" role="grid" aria-label="周历">
-            <div
-              v-for="day in weekGrid"
-              :key="day.dateStr"
-              class="week-grid__day"
-              :class="{
-                'week-grid__day--today': day.isToday,
-                'week-grid__day--selected': day.isSelected,
-              }"
-              role="gridcell"
-              :aria-label="dayAriaLabel(day)"
-              :aria-selected="day.isSelected"
-              tabindex="0"
-              @click="handleDayClick(day.dateStr)"
-              @keydown.enter.prevent="handleDayClick(day.dateStr)"
-              @keydown.space.prevent="handleDayClick(day.dateStr)"
-            >
-              <div class="week-grid__date">
-                <span class="week-grid__weekday">{{ day.weekdayLabel }}</span>
-                <span
-                  class="week-grid__daynum"
-                  :class="{ 'week-grid__daynum--today': day.isToday }"
-                >
-                  {{ day.dayNumber }}
-                </span>
-              </div>
-              <div class="week-grid__events">
-                <template v-if="day.events.length > 0">
-                  <button
-                    v-for="event in day.events"
-                    :key="`${event.type}-${event.noticeId}`"
-                    type="button"
-                    class="event-chip"
-                    :class="{ 'event-chip--deadline': event.type === 'deadline' }"
-                    :style="{ backgroundColor: event.color, color: event.textColor }"
-                    :aria-label="eventAriaLabel(event)"
-                    :title="event.name"
-                    @click.stop="goToDetail(event.noticeId)"
+            <div class="week-grid__row" role="row">
+              <div
+                v-for="day in weekGrid"
+                :key="day.dateStr"
+                class="week-grid__day"
+                :class="{
+                  'week-grid__day--today': day.isToday,
+                  'week-grid__day--selected': day.isSelected,
+                }"
+                role="gridcell"
+                :aria-label="dayAriaLabel(day)"
+                :aria-selected="day.isSelected"
+                :aria-current="day.isToday ? 'date' : undefined"
+                tabindex="0"
+                @click="handleDayClick(day.dateStr)"
+                @keydown.enter.self.prevent="handleDayClick(day.dateStr)"
+                @keydown.space.self.prevent="handleDayClick(day.dateStr)"
+              >
+                <div class="week-grid__date">
+                  <span class="week-grid__weekday">{{ day.weekdayLabel }}</span>
+                  <span
+                    class="week-grid__daynum"
+                    :class="{ 'week-grid__daynum--today': day.isToday }"
                   >
-                    <v-icon v-if="event.type === 'deadline'" size="10" class="mr-1">
-                      $clockAlert
-                    </v-icon>
-                    <span class="event-text">{{ event.name }}</span>
-                  </button>
-                </template>
-                <div v-else class="week-grid__empty">—</div>
+                    {{ day.dayNumber }}
+                  </span>
+                </div>
+                <div class="week-grid__events">
+                  <template v-if="day.events.length > 0">
+                    <button
+                      v-for="event in day.events"
+                      :key="`${event.type}-${event.noticeId}`"
+                      type="button"
+                      class="event-chip"
+                      :class="{ 'event-chip--deadline': event.type === 'deadline' }"
+                      :style="{ backgroundColor: event.color, color: event.textColor }"
+                      :aria-label="eventAriaLabel(event)"
+                      :title="event.name"
+                      @click.stop="goToDetail(event.noticeId)"
+                    >
+                      <v-icon v-if="event.type === 'deadline'" size="10" class="mr-1">
+                        $clockAlert
+                      </v-icon>
+                      <span class="event-text">{{ event.name }}</span>
+                    </button>
+                  </template>
+                  <div v-else class="week-grid__empty">—</div>
+                </div>
               </div>
             </div>
           </div>
@@ -746,10 +738,12 @@ onBeforeUnmount(() => {
                 :class="{ 'week-agenda__header--today': day.isToday }"
                 role="button"
                 tabindex="0"
-                :aria-label="`选择 ${formatPublishDate(day.dateStr)}`"
+                :aria-label="dayAriaLabel(day)"
+                :aria-current="day.isToday ? 'date' : undefined"
+                :aria-pressed="day.isSelected"
                 @click="handleDayClick(day.dateStr)"
-                @keydown.enter.prevent="handleDayClick(day.dateStr)"
-                @keydown.space.prevent="handleDayClick(day.dateStr)"
+                @keydown.enter.self.prevent="handleDayClick(day.dateStr)"
+                @keydown.space.self.prevent="handleDayClick(day.dateStr)"
               >
                 <span class="week-agenda__weekday">{{ day.weekdayLabel }}</span>
                 <span class="week-agenda__date">{{ formatPublishDate(day.dateStr) }}</span>
@@ -838,11 +832,11 @@ onBeforeUnmount(() => {
                 <v-chip
                   v-if="notice.deadline"
                   size="x-small"
-                  :color="isUrgent(notice.deadline) ? 'error' : 'default'"
+                  :color="isUrgent(notice.deadline, 3, today) ? 'error' : 'default'"
                   variant="flat"
                   density="compact"
                 >
-                  {{ formatRemaining(notice.deadline) }}
+                  {{ formatRemaining(notice.deadline, today) }}
                 </v-chip>
               </v-list-item-subtitle>
               <template #append>
@@ -1046,7 +1040,7 @@ onBeforeUnmount(() => {
   }
 
   /* ---- 周视图：桌面 7 列 ---- */
-  .week-grid {
+  .week-grid__row {
     display: grid;
     grid-template-columns: repeat(7, minmax(0, 1fr));
   }

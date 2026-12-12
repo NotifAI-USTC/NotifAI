@@ -4,6 +4,7 @@ import { useUserSettingsStore } from '../stores/userSettings'
 import { getNoticeCategoryName, getNoticeContentTypeName } from '../types/notice'
 import type { NoticeItem } from '../types/notice'
 import { isUrgent, formatRemaining } from '../utils/date'
+import { useToday } from '../composables/useToday'
 import { hapticStar, hapticRead, hapticMedium } from '../utils/haptics'
 import { getTagColor } from '../utils/tags'
 import ShareDialog from './ShareDialog.vue'
@@ -27,8 +28,9 @@ const emit = defineEmits<{
 
 const store = useUserSettingsStore()
 
-const urgent = computed(() => isUrgent(props.notice.deadline))
-const remainingText = computed(() => formatRemaining(props.notice.deadline))
+const today = useToday()
+const urgent = computed(() => isUrgent(props.notice.deadline, 3, today.value))
+const remainingText = computed(() => formatRemaining(props.notice.deadline, today.value))
 
 const showShare = ref(false)
 const showFolder = ref(false)
