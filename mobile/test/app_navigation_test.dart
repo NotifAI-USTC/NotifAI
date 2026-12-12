@@ -293,12 +293,18 @@ void main() {
             headers: {'etag': '"1"'},
           );
         }
+        const generation = '0123456789abcdef0123456789abcdef';
+        const header = 'x-notifai-recommendation-generation';
+        if (path.startsWith('/api/me/recommendation')) {
+          expect(request.headers[header],
+            path.endsWith('-settings') && request.method == 'GET' ? isNull : generation);
+        }
         if (path == '/api/me/recommendation-settings') {
           if (request.method == 'PUT') {
             enabled = (jsonDecode(request.body) as Map)['enabled'] as bool;
             if (!enabled) interests.clear();
           }
-          return jsonResponse({'available': true, 'enabled': enabled});
+          return jsonResponse({'available': true, 'enabled': enabled}, headers: {header: generation});
         }
         if (path == '/api/me/recommendations') {
           requestedRecommendations++;
@@ -308,6 +314,10 @@ void main() {
             'items': [
               if (interests['featured'] != 'not_interested') featured.toJson(),
             ],
+          }, headers: {
+            header: generation,
+            if (interests['featured'] != 'not_interested')
+              'x-notifai-recommendation-reasons': 'topic',
           });
         }
         if (path == '/api/me/recommendation-feedback/query') {
@@ -315,7 +325,7 @@ void main() {
           return jsonResponse({
             'enabled': enabled,
             'items': {for (final id in ids.cast<String>()) id: ?interests[id]},
-          });
+          }, headers: {header: generation});
         }
         if (path == '/api/me/recommendation-feedback/featured') {
           final body = jsonDecode(request.body) as Map<String, dynamic>;
@@ -326,7 +336,7 @@ void main() {
             interests['featured'] = interest;
             if (interest == 'not_interested') dismissal = body;
           }
-          return jsonResponse({'enabled': enabled, 'interest': interest});
+          return jsonResponse({'enabled': enabled, 'interest': interest}, headers: {header: generation});
         }
         if (path == '/api/notices') {
           return jsonResponse({
@@ -369,6 +379,7 @@ void main() {
     expect(enabled, isTrue);
     await tap(find.text('首页'));
     expect(find.text('为你推荐'), findsOneWidget);
+    expect(find.text('符合订阅分类'), findsOneWidget);
     expect(find.text(featured.title), findsOneWidget);
     expect(
       tester.getTopLeft(find.text(pinned.title)).dy,

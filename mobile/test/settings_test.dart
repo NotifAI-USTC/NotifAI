@@ -785,6 +785,69 @@ void main() {
     expect(settings.value.categoryMode, 'all');
   });
 
+  test('等待账号偏好或切换中不能导出空白或上一身份的偏好', () async {
+    final fresh = UserSettings(store);
+    addTearDown(fresh.dispose);
+    expect(fresh.exportBackup, throwsStateError);
+    await settings.toggleImportant('guest');
+    final switching = settings.switchProfile(account: true);
+    expect(settings.exportBackup, throwsStateError);
+    await switching;
+    expect(settings.exportBackup, throwsStateError);
+    await settings.switchProfile(account: false);
+    expect(jsonDecode(settings.exportBackup())['importantIds'], ['guest']);
+  });
+
+  test('按账号迁移旧提醒，云端版本不能覆盖本机重要标记、提醒或推荐范围', () async {
+    final reminders = {
+      'version': 1,
+      'plans': [
+        {
+          'id': 'scheduled', 'title': '截止提醒', 'when': '2030-04-01T00:00:00.000Z',
+          'deadline': '2030-04-02', 'notificationId': 100,
+        },
+      ],
+    };
+    await store.write('reminders.v1:account:student', reminders);
+    await store.write('account-device.v1:student', {'notificationEnabled': true});
+    final cloud = UserPreferences.defaults().copyWith(importantIds: ['foreign'], pinnedIds: ['cloud']);
+    await settings.toggleImportant('guest');
+    await settings.switchProfile(account: true, accountId: 'student', cloud: cloud);
+    expect(settings.value.importantIds, ['scheduled']);
+    expect(settings.value.notificationEnabled, isTrue);
+    await settings.setStrictRecommendations(true);
+    await settings.toggleImportant('scheduled');
+    await settings.replaceCloud(cloud);
+    expect(settings.value.importantIds, isEmpty);
+    expect(settings.value.notificationEnabled, isTrue);
+    await settings.switchProfile(account: true, accountId: 'other', cloud: cloud);
+    expect(settings.value.importantIds, isEmpty);
+    expect(settings.strictRecommendations, isFalse);
+    expect(settings.value.notificationEnabled, isFalse);
+    await settings.toggleImportant('other');
+    await settings.switchProfile(account: false);
+    expect(settings.value.importantIds, ['guest']);
+    await settings.switchProfile(account: true, accountId: 'student', cloud: cloud);
+    expect(settings.value.importantIds, isEmpty);
+    expect(settings.strictRecommendations, isTrue);
+    expect(settings.value.notificationEnabled, isTrue);
+    expect(await store.read('reminders.v1:account:student'), reminders);
+  });
+
+  test('迁移未写入时禁止发布空白账号偏好，重试后恢复', () async {
+    const key = 'account-device.v1:student';
+    await rejectWritesFor(key);
+    Future<void> load() => settings.switchProfile(account: true,
+        accountId: 'student', legacyImportantIds: ['device']);
+    await expectLater(load(), throwsA(isA<DatabaseException>()));
+    expect(settings.profileReady, isFalse);
+    expect(settings.exportBackup, throwsStateError);
+    await store.database.execute('DROP TRIGGER reject_settings_write');
+    await load();
+    expect(settings.value.importantIds, ['device']);
+    expect((await store.read(key) as Map)['importantIds'], ['device']);
+  });
+
   test('动态配色在账号切换后保持隔离，重开设置后恢复设备选择', () async {
     await settings.setDynamicColor(false);
     await settings.switchProfile(account: true, accountId: 'student');

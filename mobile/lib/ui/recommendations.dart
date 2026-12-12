@@ -31,7 +31,6 @@ class _RecommendationSettingsSectionState
   bool _hadPreferences = false;
   bool _confirmingOff = false;
   int _session = 0;
-  bool? _retryEnabled;
 
   @override
   void initState() {
@@ -46,7 +45,6 @@ class _RecommendationSettingsSectionState
     if (oldWidget.controller == widget.controller) return;
     oldWidget.controller.removeListener(_changed);
     _session++;
-    _retryEnabled = null;
     widget.controller.addListener(_changed);
     _changed();
   }
@@ -62,7 +60,6 @@ class _RecommendationSettingsSectionState
     final hasPreferences = controller.preferences != null;
     if (_hadPreferences && !hasPreferences) {
       _session++;
-      _retryEnabled = null;
     }
     _hadPreferences = hasPreferences;
     if (!_needsSettings(controller)) return;
@@ -79,6 +76,7 @@ class _RecommendationSettingsSectionState
     final controller = widget.controller;
     if (_confirmingOff || controller.settingsBusy) return;
     final session = _session;
+    final generation = controller.preferences?.generation;
     if (!enabled) {
       _confirmingOff = true;
       final confirmed = await showDialog<bool>(
@@ -106,15 +104,22 @@ class _RecommendationSettingsSectionState
       if (!mounted ||
           confirmed != true ||
           session != _session ||
+          generation != controller.preferences?.generation ||
           controller.settingsBusy) {
         return;
       }
     }
-    _retryEnabled = enabled;
     await controller.setEnabled(enabled);
-    if (mounted && session == _session && controller.settingsError == null) {
-      _retryEnabled = null;
-      if (enabled) unawaited(controller.loadRecommendations());
+    if (mounted && enabled && session == _session && controller.settingsError == null) {
+      unawaited(controller.loadRecommendations());
+    }
+  }
+
+  Future<void> _changeMode(bool strict) async {
+    try {
+      await widget.controller.setStrict(strict);
+    } catch (_) {
+      if (mounted) showMessage(context, '无法保存推荐范围，请检查设备存储后重试。');
     }
   }
 
@@ -126,7 +131,6 @@ class _RecommendationSettingsSectionState
       if (!controller.signedIn) return const SizedBox.shrink();
       final preferences = controller.preferences;
       final busy = controller.settingsBusy;
-      final retryEnabled = _retryEnabled;
       return Padding(
         padding: const EdgeInsets.only(bottom: 24),
         child: Column(
@@ -170,7 +174,16 @@ class _RecommendationSettingsSectionState
                           ? _changeEnabled
                           : null,
                     ),
-                  if (busy)
+                  if (preferences?.enabled == true)
+                    SwitchListTile(
+                      title: const Text('严格订阅'),
+                      subtitle: const Text('开启后，仅推荐同时符合所选来源和分类的通知。关闭时也可发现订阅范围外的通知。仅对本机当前账号生效。'),
+                      value: controller.strict,
+                      onChanged: busy || controller.savingMode || !controller.enabled
+                          ? null
+                          : _changeMode,
+                    ),
+                  if (busy || controller.savingMode)
                     LinearProgressIndicator(
                       semanticsLabel: preferences == null
                           ? '正在读取推荐设置'
@@ -180,14 +193,8 @@ class _RecommendationSettingsSectionState
                     Padding(
                       padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
                       child: ErrorNotice(
-                        message: retryEnabled == null
-                            ? _settingsLoadError
-                            : '无法保存推荐设置，请重试。',
-                        onRetry: busy
-                            ? null
-                            : retryEnabled == null
-                            ? () => controller.loadSettings(force: true)
-                            : () => _changeEnabled(retryEnabled),
+                        message: controller.settingsError!,
+                        onRetry: busy ? null : () => controller.loadSettings(force: true),
                       ),
                     ),
                 ],
@@ -224,6 +231,7 @@ enum _FeedbackLoad { idle, loading, failed, ready }
 typedef _FeedbackStatus = ({
   bool signedIn,
   bool enabled,
+  String? generation,
   bool readingSettings,
   bool settingsError,
   RecommendationInterest? interest,
@@ -245,6 +253,7 @@ class _RecommendationFeedbackActionsState
     return (
       signedIn: controller.signedIn,
       enabled: controller.enabled,
+      generation: controller.preferences?.generation,
       readingSettings: needsPreferences && controller.settingsBusy,
       settingsError: needsPreferences && controller.settingsError != null,
       interest: controller.interest(id),
@@ -293,7 +302,8 @@ class _RecommendationFeedbackActionsState
   void _changed() {
     final next = _readStatus();
     final scopeChanged =
-        next.signedIn != _status.signedIn || next.enabled != _status.enabled;
+        next.signedIn != _status.signedIn || next.enabled != _status.enabled ||
+        next.generation != _status.generation;
     if (next != _status) {
       setState(() {
         if (scopeChanged) _reset();
@@ -474,10 +484,12 @@ class _DismissalDialogState extends State<_DismissalDialog> {
   bool _saving = false;
   bool _failed = false;
   bool _invalidated = false;
+  late final String? _generation;
 
   @override
   void initState() {
     super.initState();
+    _generation = widget.controller.preferences?.generation;
     widget.controller.addListener(_consentChanged);
     _consentChanged();
   }
@@ -492,7 +504,8 @@ class _DismissalDialogState extends State<_DismissalDialog> {
 
   void _consentChanged() {
     if (_invalidated ||
-        (widget.controller.signedIn && widget.controller.enabled)) {
+        (widget.controller.signedIn && widget.controller.enabled &&
+            _generation == widget.controller.preferences?.generation)) {
       return;
     }
     _invalidated = true;

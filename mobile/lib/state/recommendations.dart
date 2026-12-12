@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 
 import '../data/account_api.dart';
 import '../data/models.dart';
+import 'user_settings.dart';
 
 typedef RecommendationSession = ({String userId, String token});
 
@@ -16,6 +17,7 @@ class _AccountScope {
   Future<void>? settingsLoad;
   Future<void>? settingsChange;
   int settingsReadVersion = 0;
+  bool savingMode = false;
   _ConsentScope consent = _ConsentScope();
 
   bool get enabled =>
@@ -33,20 +35,14 @@ class _ConsentScope {
   List<Notice> items = const [];
   String? listError;
   Future<void>? listLoad;
-  int generation = 0;
+  Map<String, RecommendationReason> reasons = const {};
+  int listVersion = 0;
   int feedRefresh = 0;
   final interests = <String, RecommendationInterest>{};
   final loaded = <String>{};
   final loading = <String, _FeedbackQuery>{};
   final writing = <String>{};
   final retained = <String>{};
-
-  void invalidatePending() {
-    generation++;
-    listLoad = null;
-    loading.clear();
-    writing.clear();
-  }
 }
 
 class _FeedbackQuery {
@@ -55,7 +51,13 @@ class _FeedbackQuery {
 }
 
 class RecommendationController extends ChangeNotifier {
-  RecommendationController(this._api, {required this._onIdentityFailure});
+  RecommendationController(
+    this._api, {
+    required this._settings,
+    required this._onIdentityFailure,
+  });
+
+  final UserSettings _settings;
 
   final AccountApi _api;
   final void Function(RecommendationSession, AccountApiException)
@@ -66,6 +68,10 @@ class RecommendationController extends ChangeNotifier {
   bool get signedIn => _account != null;
   RecommendationPreferences? get preferences => _account?.preferences;
   bool get enabled => _account?.enabled ?? false;
+  bool get strict => _settings.strictRecommendations;
+  bool get savingMode => _account?.savingMode ?? false;
+  RecommendationReason? reason(String id) =>
+      enabled ? _account!.consent.reasons[id] : null;
   bool get settingsBusy =>
       _account?.settingsLoad != null || _account?.settingsChange != null;
   String? get settingsError => _account?.settingsError;
@@ -94,10 +100,8 @@ class RecommendationController extends ChangeNotifier {
     notifyListeners();
   }
 
-  bool _current(_AccountScope account, _ConsentScope consent, int generation) =>
-      _account == account &&
-      account.consent == consent &&
-      consent.generation == generation;
+  bool _current(_AccountScope account, _ConsentScope consent) =>
+      _account == account && account.consent == consent;
 
   void _handleIdentityError(_AccountScope account, AccountApiException error) {
     if (_account == account &&
@@ -107,7 +111,10 @@ class RecommendationController extends ChangeNotifier {
   }
 
   void _setPreferences(_AccountScope account, RecommendationPreferences value) {
-    if (!value.available || !value.enabled) account.consent = _ConsentScope();
+    if (!value.available || !value.enabled ||
+        value.generation != account.preferences?.generation) {
+      account.consent = _ConsentScope();
+    }
     account.preferences = value;
   }
 
@@ -132,10 +139,9 @@ class RecommendationController extends ChangeNotifier {
         _setPreferences(account, value);
       }
     } on AccountApiException catch (error) {
+      if (_account != account || account.settingsReadVersion != version) return;
       _handleIdentityError(account, error);
-      if (_account == account && account.settingsReadVersion == version) {
-        account.settingsError = '暂时无法加载个性化推荐设置，请重试。';
-      }
+      account.settingsError = '暂时无法加载个性化推荐设置，请重试。';
     } finally {
       if (_account == account && account.settingsReadVersion == version) {
         account.settingsLoad = null;
@@ -149,35 +155,44 @@ class RecommendationController extends ChangeNotifier {
     if (account == null) return;
     final pending = account.settingsChange;
     if (pending != null) return pending;
-    if (account.preferences?.enabled == enabled) return;
+    final preferences = account.preferences;
+    if (preferences == null) return loadSettings();
+    if (preferences.enabled == enabled) return;
     account.invalidateSettingsRead();
     account.settingsError = null;
-    // Stop using results from the old consent before the request leaves the app.
-    account.consent.invalidatePending();
-    final change = account.settingsChange = _writeSettings(account, enabled);
+    // Retire the scope itself: even a failed opt-out cannot bring data back.
+    account.consent = _ConsentScope();
+    final change = account.settingsChange = _writeSettings(
+      account, enabled, preferences.generation,
+    );
     notifyListeners();
     return change;
   }
 
-  Future<void> _writeSettings(_AccountScope account, bool enabled) async {
+  Future<void> _writeSettings(
+    _AccountScope account, bool enabled, String generation,
+  ) async {
     final (:token, :userId) = account.session;
     try {
       final value = await _api.putRecommendationSettings(
-        token,
-        userId,
-        enabled,
+        token, userId, enabled, generation: generation,
       );
       if (_account == account) _setPreferences(account, value);
     } on AccountApiException catch (error) {
       _handleIdentityError(account, error);
       if (_account != account) return;
-      if (error.code == 'RECOMMENDATIONS_UNAVAILABLE') {
-        _setPreferences(account, (
-          available: false,
-          enabled: account.preferences?.enabled ?? false,
-        ));
-      } else {
-        account.settingsError = '未能更新个性化推荐设置，请重试。';
+      // A timeout can occur after the server commits. Re-read once, never
+      // replay a change against a new generation (including an ABA toggle).
+      account.preferences = null;
+      notifyListeners();
+      await _readSettings(account);
+      if (_account != account) return;
+      if (account.preferences == null) {
+        account.settingsError = '无法确认推荐开关状态，已暂停显示推荐和反馈。请重试读取设置。';
+      } else if (account.preferences!.enabled != enabled) {
+        account.settingsError = enabled
+            ? '推荐仍未开启。已读取最新设置，请重新选择。'
+            : '推荐仍处于开启状态。已读取最新设置，请重新确认关闭。';
       }
     } finally {
       if (_account == account) {
@@ -187,22 +202,48 @@ class RecommendationController extends ChangeNotifier {
     }
   }
 
-  // A disabled data endpoint does not distinguish a changed opt-in from an
-  // unavailable engine. Hide all data now and re-read the actual preferences.
-  void _observeDisabled(_AccountScope account) {
+  bool _stale(AccountApiException error) => const {
+    'RECOMMENDATION_GENERATION_CONFLICT',
+    'INVALID_RECOMMENDATION_GENERATION',
+    'RECOMMENDATION_GENERATION_REQUIRED',
+    'RECOMMENDATIONS_DISABLED',
+  }.contains(error.code);
+
+  Future<void> _recheck(_AccountScope account) {
     account.invalidateSettingsRead();
     account.consent = _ConsentScope();
     account.preferences = null;
-    unawaited(loadSettings());
+    return loadSettings();
+  }
+
+  Future<void> setStrict(bool value) async {
+    final account = _account;
+    if (account == null || !account.enabled || account.savingMode || value == strict) return;
+    account.savingMode = true;
+    notifyListeners();
+    final consent = account.consent;
+    try {
+      await _settings.setStrictRecommendations(value);
+      if (!_current(account, consent)) return;
+      consent.listVersion++;
+      consent.listLoad = null;
+      consent.items = const [];
+      consent.reasons = const {};
+    } finally {
+      account.savingMode = false;
+      if (_account == account) notifyListeners();
+    }
+    await loadRecommendations();
   }
 
   Future<void> refreshRecommendations() async {
     final account = _account;
-    if (account == null) return;
+    if (account == null || account.settingsChange != null) return;
     final version = account.settingsReadVersion;
     await loadSettings(force: true);
     if (_account != account ||
         account.settingsReadVersion != version ||
+        account.settingsError != null ||
         !account.enabled) {
       return;
     }
@@ -224,23 +265,32 @@ class RecommendationController extends ChangeNotifier {
   }
 
   Future<void> _readList(_AccountScope account, _ConsentScope consent) async {
-    final generation = consent.generation;
+    final version = consent.listVersion;
+    bool current() => _current(account, consent) && consent.listVersion == version;
     final (:token, :userId) = account.session;
     try {
-      final result = await _api.getRecommendations(token, userId);
-      if (!_current(account, consent, generation)) return;
+      final result = await _api.getRecommendations(
+        token, userId,
+        generation: account.preferences!.generation,
+        mode: strict ? RecommendationMode.strict : RecommendationMode.discover,
+      );
+      if (!current()) return;
       if (result.source == null) {
-        _observeDisabled(account);
+        await _recheck(account);
       } else {
         consent.items = result.items;
+        consent.reasons = result.reasons;
       }
     } on AccountApiException catch (error) {
+      if (!current()) return;
       _handleIdentityError(account, error);
-      if (_current(account, consent, generation)) {
+      if (_stale(error)) {
+        await _recheck(account);
+      } else {
         consent.listError = '暂时无法加载推荐公告，请重试。';
       }
     } finally {
-      if (_current(account, consent, generation)) {
+      if (current()) {
         consent.listLoad = null;
         notifyListeners();
       }
@@ -284,14 +334,15 @@ class RecommendationController extends ChangeNotifier {
     _FeedbackQuery query,
   ) async {
     final ids = query.ids;
-    final generation = consent.generation;
     final (:token, :userId) = account.session;
     var changed = false;
     try {
-      final result = await _api.queryRecommendationFeedback(token, userId, ids);
-      if (!_current(account, consent, generation)) return;
+      final result = await _api.queryRecommendationFeedback(
+        token, userId, ids, generation: account.preferences!.generation,
+      );
+      if (!_current(account, consent)) return;
       if (!result.enabled) {
-        _observeDisabled(account);
+        await _recheck(account);
         return;
       }
       for (final id in ids) {
@@ -310,13 +361,16 @@ class RecommendationController extends ChangeNotifier {
         }
       }
     } on AccountApiException catch (error) {
+      if (!_current(account, consent)) return;
       _handleIdentityError(account, error);
-      if (_current(account, consent, generation) &&
+      if (_stale(error)) {
+        await _recheck(account);
+      } else if (_current(account, consent) &&
           ids.any((id) => consent.loading[id] == query)) {
         throw StateError('暂时无法加载推荐反馈，请重试。');
       }
     } finally {
-      if (_current(account, consent, generation)) {
+      if (_current(account, consent)) {
         for (final id in ids) {
           if (consent.loading[id] == query) consent.loading.remove(id);
         }
@@ -336,7 +390,6 @@ class RecommendationController extends ChangeNotifier {
     }
     final consent = account.consent;
     if (!consent.writing.add(id)) throw StateError('未能保存推荐反馈。');
-    final generation = consent.generation;
     final feedRefresh = consent.feedRefresh;
     final (:token, :userId) = account.session;
     final request = _api.putRecommendationFeedback(
@@ -344,12 +397,13 @@ class RecommendationController extends ChangeNotifier {
       userId,
       id,
       interest,
+      generation: account.preferences!.generation,
       reasons: reasons,
     );
     notifyListeners();
     try {
       await request;
-      if (!_current(account, consent, generation)) {
+      if (!_current(account, consent)) {
         throw StateError('未能保存推荐反馈。');
       }
       consent.loaded.add(id);
@@ -366,14 +420,13 @@ class RecommendationController extends ChangeNotifier {
         consent.interests[id] = interest;
       }
     } on AccountApiException catch (error) {
-      _handleIdentityError(account, error);
-      if (_current(account, consent, generation) &&
-          error.code == 'RECOMMENDATIONS_DISABLED') {
-        _observeDisabled(account);
+      if (_current(account, consent)) {
+        _handleIdentityError(account, error);
+        if (_stale(error)) await _recheck(account);
       }
       throw StateError('未能保存推荐反馈，请重试。');
     } finally {
-      if (_current(account, consent, generation)) {
+      if (_current(account, consent)) {
         consent.writing.remove(id);
         notifyListeners();
       }

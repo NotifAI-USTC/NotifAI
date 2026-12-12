@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 
 import '../data/local_store.dart';
 import '../data/models.dart';
+import '../services/reminder_rules.dart';
 
 const settingsStorageKey = 'notifai-user-settings';
 const int maxPreferenceBytes = 5 * 1024 * 1024;
@@ -433,10 +434,15 @@ class UserSettings extends ChangeNotifier {
   bool _accountMode = false;
   bool _accountReady = false;
   bool _switching = false;
+  bool _initialized = false;
+  bool _strictRecommendations = false;
+
+  bool get strictRecommendations => _strictRecommendations;
 
   String? get accountId => _accountId;
   bool get accountMode => _accountMode;
-  bool get profileReady => !_switching && (!_accountMode || _accountReady);
+  bool get profileReady =>
+      _initialized && !_switching && (!_accountMode || _accountReady);
   int get profileVersion => _profileVersion;
   String get _accountDeviceKey => 'account-device.v1:$_accountId';
 
@@ -507,6 +513,7 @@ class UserSettings extends ChangeNotifier {
     } catch (exception) {
       _error ??= '入门设置读取失败：$exception';
     }
+    _initialized = true;
     if (notify) notifyListeners();
   }
 
@@ -514,10 +521,12 @@ class UserSettings extends ChangeNotifier {
     required bool account,
     String? accountId,
     UserPreferences? cloud,
+    List<String>? legacyImportantIds,
   }) {
     final version = ++_profileVersion;
     _switching = true;
     final operation = _pending.then((_) async {
+      await initialize();
       if (version != _profileVersion) return;
       _value = UserPreferences.defaults();
       _error = null;
@@ -526,34 +535,96 @@ class UserSettings extends ChangeNotifier {
       _onboarded = account;
       _identity = account ? 'custom' : 'freshman';
       _accountMode = account;
-      _accountId = accountId;
-      _accountReady = accountId != null;
-      if (!account) {
-        await _load(notify: false);
-      } else if (accountId != null) {
-        var device = _value;
-        try {
-          final raw = await _store.read(_accountDeviceKey);
-          if (raw != null) device = UserPreferences.fromJson(raw);
-        } catch (_) {
-          _error = '账号的设备偏好读取失败';
+      _accountId = account ? accountId : null;
+      _accountReady = false;
+      _strictRecommendations = false;
+      try {
+        if (!account) {
+          await _load(notify: false);
+        } else if (accountId != null) {
+          final device = await _readDevice(accountId, legacyImportantIds);
+          if (version != _profileVersion) return;
+          _value = _withDevice(cloud ?? UserPreferences.defaults(), device);
+          _accountReady = true;
         }
-        _value = _withDevice(cloud ?? UserPreferences.defaults(), device);
-      }
-      if (version == _profileVersion) {
-        _switching = false;
-        notifyListeners();
+      } catch (_) {
+        // Never reconcile this account's reminders against a blank profile.
+        _error = '本机账号偏好读取或迁移失败，原始数据已保留。请检查设备存储后重试。';
+        rethrow;
+      } finally {
+        if (version == _profileVersion) {
+          _switching = false;
+          notifyListeners();
+        }
       }
     });
     _track(operation);
     return operation;
   }
 
+  Future<UserPreferences> _readDevice(
+    String id,
+    List<String>? legacyImportantIds,
+  ) async {
+    final raw = await _store.read(_accountDeviceKey);
+    final map = raw == null ? const <String, dynamic>{} : _record(_decode(raw));
+    if (_isFuture(map)) throw StateError(_futureError);
+    _strictRecommendations = map['strictRecommendations'] == true;
+    final device = UserPreferences.fromJson(map);
+    // Even an empty list is authoritative: never resurrect removed marks.
+    if (map.containsKey('importantIds')) return device;
+
+    // Before device-local marks, a pending draft and existing local schedules
+    // were the only on-device evidence. Never seed from a server snapshot.
+    final reminders = await _store.read('reminders.v1:account:$id');
+    final ids = <String>{};
+    if (reminders is Map && reminders['version'] == 1) {
+      final plans = reminders['plans'];
+      if (plans is List && plans.length <= maxReminderPlans) {
+        for (final rawPlan in plans) {
+          try {
+            ids.add(ReminderPlan.fromJson(rawPlan).id);
+          } on FormatException {
+            // Leave malformed records for the reminder service to report.
+          } on DataValidationException {
+            // Invalid deadline; not a usable plan.
+          }
+        }
+      }
+    }
+    if (legacyImportantIds != null) ids.addAll(legacyImportantIds);
+    if (ids.isEmpty && legacyImportantIds == null) return device;
+    final migrated = device.copyWith(importantIds: ids.take(_maxItems).toList());
+    await _writeDevice(migrated, strict: _strictRecommendations);
+    return migrated;
+  }
+
+  Future<void> _writeDevice(UserPreferences device, {required bool strict}) =>
+      _store.write(_accountDeviceKey, {
+        'schemaVersion': 3,
+        'readIds': device.readIds,
+        'importantIds': device.importantIds,
+        'darkMode': device.darkMode,
+        'dynamicColor': device.dynamicColor,
+        'notificationEnabled': device.notificationEnabled,
+        if (strict) 'strictRecommendations': true,
+      });
+
+  Future<void> setStrictRecommendations(bool strict) => _enqueue(() async {
+    if (!_accountReady) throw StateError('账号偏好尚未加载');
+    if (strict == _strictRecommendations) return;
+    await _writeDevice(_value, strict: strict);
+    _strictRecommendations = strict;
+    _error = null;
+    notifyListeners();
+  });
+
   static UserPreferences _withDevice(
     UserPreferences cloud,
     UserPreferences device,
   ) => cloud.copyWith(
     readIds: device.readIds,
+    importantIds: device.importantIds,
     darkMode: device.darkMode,
     dynamicColor: device.dynamicColor,
     notificationEnabled: device.notificationEnabled,
@@ -582,7 +653,9 @@ class UserSettings extends ChangeNotifier {
 
   Future<void> _enqueue(Future<void> Function() action) {
     final version = _profileVersion;
-    if (!profileReady) return Future.error(StateError('账号偏好尚未加载，请重试'));
+    if (_switching || (_accountMode && !_accountReady)) {
+      return Future.error(StateError('账号偏好尚未加载，请重试'));
+    }
     final operation = _pending.then((_) async {
       await initialize();
       if (version != _profileVersion) throw StateError('账号已切换，请重新操作');
@@ -615,16 +688,11 @@ class UserSettings extends ChangeNotifier {
       }
       _checkPreferenceBytes(_backupJson(next.toJson()));
       if (!listEquals(next.readIds, _value.readIds) ||
+          !listEquals(next.importantIds, _value.importantIds) ||
           next.darkMode != _value.darkMode ||
           next.dynamicColor != _value.dynamicColor ||
           next.notificationEnabled != _value.notificationEnabled) {
-        await _store.write(_accountDeviceKey, {
-          'schemaVersion': 3,
-          'readIds': next.readIds,
-          'darkMode': next.darkMode,
-          'dynamicColor': next.dynamicColor,
-          'notificationEnabled': next.notificationEnabled,
-        });
+        await _writeDevice(next, strict: _strictRecommendations);
       }
       _value = next;
       _error = null;
@@ -922,6 +990,7 @@ class UserSettings extends ChangeNotifier {
   });
 
   String exportBackup() {
+    if (!profileReady) throw StateError('偏好尚未加载，暂时无法导出备份');
     final json = _readOnly && _futureRaw != null
         ? jsonEncode(_decode(_futureRaw))
         : _backupJson(_value.toJson());

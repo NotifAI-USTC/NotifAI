@@ -112,7 +112,12 @@ class NoticeCard extends StatelessWidget {
                       spacing: 6,
                       runSpacing: 6,
                       children: [
-                        if (recommended) const _Badge(text: '为你推荐'),
+                        if (recommended) ...[
+                          const _Badge(text: '为你推荐'),
+                          if (services.recommendations?.reason(notice.id)
+                              case final reason?)
+                            _Badge(text: reason.label),
+                        ],
                         if (notice.contentType != null)
                           _Badge(
                             text:

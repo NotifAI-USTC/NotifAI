@@ -199,6 +199,9 @@ class _UserScreenState extends State<UserScreen> {
               '${identity == null ? '' : ' · ${identity.title}'}',
             ),
             const SizedBox(height: 16),
+            if (!_settings.profileReady)
+              const Text('偏好尚未就绪，暂时无法修改或导出。可在下方重新连接，或仅退出本机以使用游客偏好。')
+            else
             Wrap(
               spacing: 20,
               runSpacing: 12,
@@ -228,7 +231,7 @@ class _UserScreenState extends State<UserScreen> {
               '${value.blacklistKeywords.length} 个屏蔽词',
             ),
             trailing: const Icon(Icons.chevron_right),
-            onTap: _busy
+            onTap: _busy || !_settings.profileReady
                 ? null
                 : () => Navigator.of(context).push(
                     MaterialPageRoute<void>(
@@ -350,8 +353,10 @@ class _UserScreenState extends State<UserScreen> {
           ListTile(
             leading: const Icon(Icons.file_upload_outlined),
             title: const Text('导出偏好备份'),
-            subtitle: const Text('通过系统文件选择器保存 JSON 文件'),
-            onTap: _busy
+            subtitle: Text(_settings.profileReady
+                ? '通过系统文件选择器保存 JSON 文件'
+                : '偏好尚未就绪，暂时无法导出备份'),
+            onTap: _busy || !_settings.profileReady
                 ? null
                 : () => _run(
                     () => widget.services.actions.exportPreferences(_settings),
@@ -416,7 +421,7 @@ class _UserScreenState extends State<UserScreen> {
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 child: ErrorNotice(
                   message: reminders.error!,
-                  onRetry: _busy ? null : () => _run(reminders.reconcile),
+                  onRetry: _busy ? null : () => _run(reminders.initialize),
                 ),
               ),
             Padding(
@@ -450,8 +455,18 @@ class _UserScreenState extends State<UserScreen> {
             for (final plan in plans)
               ListTile(
                 title: Text(plan.title),
-                subtitle: Text(
-                  '${_localTimestamp(plan.when)} 提醒\n截止 ${plan.deadline}',
+                subtitle: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('${_localTimestamp(plan.when)} 提醒\n截止 ${plan.deadline}'),
+                    Text(plan.statusLabel),
+                    if (plan.needsRetry)
+                      TextButton.icon(
+                        onPressed: _busy ? null : () => _run(reminders.initialize),
+                        icon: const Icon(Icons.refresh),
+                        label: const Text('重试安排提醒'),
+                      ),
+                  ],
                 ),
                 onTap: () => _openNotice(context, widget.services, plan.id),
                 trailing: IconButton(
@@ -531,7 +546,7 @@ class _UserScreenState extends State<UserScreen> {
           if (widget.services.account case final account?)
             _Section(
               '账号与同步',
-              description: '登录可同步订阅、收藏和重要标记等偏好。已读记录、外观和提醒设置仅保存在此设备。',
+              description: '登录可同步订阅、屏蔽词、收藏、置顶和标签。重要标记、已读记录、外观和提醒仅保存在本机，账号与游客互不影响。',
               child: AccountPanel(
                 account: account,
                 disabled: _operationBusy,

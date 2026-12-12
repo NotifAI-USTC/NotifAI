@@ -82,6 +82,20 @@ class _GuestAccount extends ChangeNotifier implements AccountController {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+class _UnverifiedAccount extends _GuestAccount {
+  int reconnects = 0;
+  int localExits = 0;
+
+  @override
+  AccountStatus get status => AccountStatus.unavailable;
+
+  @override
+  Future<void> restore() async { reconnects++; }
+
+  @override
+  Future<void> signOutLocally() async { localExits++; }
+}
+
 class _ConflictedAccount extends _GuestAccount {
   @override
   AccountUser get user => const AccountUser(
@@ -364,6 +378,29 @@ void main() {
     await tap('使用统一身份认证');
     expect(account.webOpens, 2);
     expect(find.text('继续登录'), findsOneWidget);
+  });
+
+  testWidgets('未验证的本机会话可重连或确认仅退出本机', (tester) async {
+    final account = _UnverifiedAccount();
+    addTearDown(account.dispose);
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: AccountPanel(account: account, allowLogin: false)),
+    ));
+    expect(find.text('登录 NotifAI'), findsNothing);
+    await tester.tap(find.text('重新连接账号服务'));
+    await tester.pumpAndSettle();
+    expect(account.reconnects, 1);
+    await tester.tap(find.text('仅退出本机'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('不会注销服务器会话'), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(account.localExits, 0);
+    await tester.tap(find.text('仅退出本机'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('确认仅退出本机'));
+    await tester.pumpAndSettle();
+    expect(account.localExits, 1);
   });
 
   testWidgets('cloud overwrite requires readable revision and confirmation', (

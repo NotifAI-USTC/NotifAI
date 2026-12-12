@@ -54,6 +54,18 @@ class _AccountPanelState extends State<AccountPanel> {
     await _run(_account.signOut, '退出登录失败，请重试');
   }
 
+  Future<void> _signOutLocally() async {
+    final account = _account;
+    final user = account.user;
+    if (!await _confirm(
+      '仅退出本机？',
+      '此操作不会注销服务器会话。账号草稿将保留在本机，退出后恢复游客偏好。',
+      '确认仅退出本机',
+    )) return;
+    if (!mounted || account != _account || user != account.user) return;
+    await _run(account.signOutLocally, '未能保存草稿或清除本机会话，请检查设备存储后重试。');
+  }
+
   Future<void> _overwrite() async {
     final user = _account.user;
     if (!await _confirm('覆盖云端设置？', '此操作会用当前本机偏好替换已读取的云端版本。', '确认覆盖')) {
@@ -151,19 +163,14 @@ class _AccountPanelState extends State<AccountPanel> {
                   onPressed: _blocked
                       ? null
                       : () => _run(_account.restore, '检查登录状态失败，请重试'),
-                  child: const Text('重新检查登录状态'),
+                  child: const Text('重新连接账号服务'),
                 ),
-              if (user == null) ...[
+              if (user == null && widget.allowLogin && status != AccountStatus.checking)
                 FilledButton(
-                  onPressed:
-                      _blocked ||
-                          !widget.allowLogin ||
-                          status == AccountStatus.checking
-                      ? null
-                      : _openLogin,
+                  onPressed: _blocked ? null : _openLogin,
                   child: const Text('登录 NotifAI'),
                 ),
-              ] else ...[
+              if (user != null) ...[
                 if (status == AccountStatus.dirty)
                   FilledButton.tonal(
                     onPressed: _blocked
@@ -196,7 +203,7 @@ class _AccountPanelState extends State<AccountPanel> {
                 if (status == AccountStatus.synced &&
                     _account.hasImportCandidate &&
                     !_account.hasUnsynced) ...[
-                  const Text('云端还没有设置。可主动导入本机游客偏好，导入不会删除游客数据。'),
+                  const Text('云端还没有设置。可导入游客的订阅、收藏、置顶和标签等偏好。重要标记与提醒不会导入，游客数据不会删除。'),
                   const SizedBox(height: 8),
                   FilledButton.tonal(
                     onPressed: _blocked
@@ -213,6 +220,11 @@ class _AccountPanelState extends State<AccountPanel> {
                   child: const Text('退出登录'),
                 ),
               ],
+              if (user != null || status == AccountStatus.unavailable)
+                TextButton(
+                  onPressed: _blocked ? null : _signOutLocally,
+                  child: const Text('仅退出本机'),
+                ),
             ],
           ),
         ),

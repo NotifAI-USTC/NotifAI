@@ -38,10 +38,28 @@ enum RecommendationInterest { interested, notInterested }
 
 enum RecommendationSource { gorse, fallback }
 
-typedef RecommendationPreferences = ({bool available, bool enabled});
+enum RecommendationMode { discover, strict }
+
+enum RecommendationReason {
+  similar('与你的兴趣相似'),
+  source('来自订阅来源'),
+  topic('符合订阅分类'),
+  deadline('临近截止'),
+  recent('近期发布');
+
+  const RecommendationReason(this.label);
+  final String label;
+}
+
+typedef RecommendationPreferences = ({
+  bool available,
+  bool enabled,
+  String generation,
+});
 typedef RecommendationList = ({
   RecommendationSource? source,
   List<Notice> items,
+  Map<String, RecommendationReason> reasons,
 });
 typedef RecommendationFeedback = ({
   bool enabled,
@@ -102,10 +120,16 @@ const _deadline = Duration(seconds: 3);
 const _cookie = 'notifai_session';
 const _accountHeader = 'X-NotifAI-Account';
 const _appSsoPath = '/auth/sso/oidc/app';
+final _reasonByName = RecommendationReason.values.asNameMap();
+const _generationHeader = 'x-notifai-recommendation-generation';
+const _generationConflict = 'RECOMMENDATION_GENERATION_CONFLICT';
 const _recommendationSettingsPath = '/me/recommendation-settings';
 const _recommendationFeedbackPath = '/me/recommendation-feedback';
 const _errorStatuses = {
   'INVALID_REVISION': 400,
+  'INVALID_RECOMMENDATION_GENERATION': 400,
+  'RECOMMENDATION_GENERATION_REQUIRED': 428,
+  _generationConflict: 412,
   'AUTH_REQUIRED': 401,
   'INVALID_CREDENTIALS': 401,
   'SSO_SIGNUP_REQUIRED': 401,
@@ -131,6 +155,7 @@ const _errorStatuses = {
 
 final _opaqueToken = RegExp(r'^[A-Za-z0-9_-]{43}$');
 final _accountId = RegExp(r'^[a-f0-9]{32}$');
+final _generationToken = RegExp(r'^[a-f0-9]{32}$');
 final _username = RegExp(r'^[a-z0-9][a-z0-9_.-]{2,31}$');
 final _identifier = RegExp(r'^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$');
 final _urlAuthority = RegExp(
@@ -351,14 +376,18 @@ class AccountApi {
   Future<RecommendationPreferences> putRecommendationSettings(
     String token,
     String userId,
-    bool enabled,
-  ) => _recommendationSettings('PUT', token, userId, enabled: enabled);
+    bool enabled, {
+    required String generation,
+  }) => _recommendationSettings(
+    'PUT', token, userId, enabled: enabled, generation: generation,
+  );
 
   Future<RecommendationPreferences> _recommendationSettings(
     String method,
     String token,
     String userId, {
     bool? enabled,
+    String? generation,
   }) async {
     _checkCredentials(token, userId);
     final (value, headers) = await _send(
@@ -367,6 +396,7 @@ class AccountApi {
       200,
       token: token,
       userId: userId,
+      generation: generation,
       body: enabled == null ? null : {'enabled': enabled},
     );
     if (headers.containsKey('etag') ||
@@ -379,6 +409,7 @@ class AccountApi {
       throw _invalidResponse;
     }
     return (
+      generation: _readGeneration(headers),
       available: value['available'] as bool,
       enabled: value['enabled'] as bool,
     );
@@ -386,15 +417,19 @@ class AccountApi {
 
   Future<RecommendationList> getRecommendations(
     String token,
-    String userId,
-  ) async {
+    String userId, {
+    required String generation,
+    RecommendationMode mode = RecommendationMode.discover,
+  }) async {
     _checkCredentials(token, userId);
-    final (value, _) = await _send(
+    final (value, headers) = await _send(
       'GET',
       '/me/recommendations',
       200,
       token: token,
       userId: userId,
+      generation: generation,
+      mode: mode,
     );
     if (value is! Map<String, dynamic> ||
         !_exactKeys(value, const ['source', 'items'])) {
@@ -413,22 +448,32 @@ class AccountApi {
         (source == RecommendationSource.gorse && raw.isEmpty)) {
       throw _invalidResponse;
     }
-    if (raw.isEmpty) return (source: source, items: const <Notice>[]);
-    final seen = <String>{};
+    final codes = headers['x-notifai-recommendation-reasons'];
+    final reasons = codes == null || codes.isEmpty ? const <String>[] : codes.split(',');
+    if (reasons.length != raw.length) throw _invalidResponse;
+    final byId = <String, RecommendationReason>{};
     final items = <Notice>[];
     for (final item in raw) {
       final notice = _parseRecommendationNotice(item);
-      if (!seen.add(notice.id)) throw _invalidResponse;
+      if (byId.containsKey(notice.id)) throw _invalidResponse;
+      final code = reasons[items.length].trim();
+      byId[notice.id] = _reasonByName[code] ??
+          (throw _invalidResponse);
       items.add(notice);
     }
-    return (source: source, items: List<Notice>.unmodifiable(items));
+    return (
+      source: source,
+      items: List<Notice>.unmodifiable(items),
+      reasons: Map<String, RecommendationReason>.unmodifiable(byId),
+    );
   }
 
   Future<RecommendationFeedback> queryRecommendationFeedback(
     String token,
     String userId,
-    List<String> ids,
-  ) async {
+    List<String> ids, {
+    required String generation,
+  }) async {
     _checkCredentials(token, userId);
     if (ids.isEmpty || ids.length > recommendationFeedbackBatchSize) {
       throw _invalidInput;
@@ -441,6 +486,7 @@ class AccountApi {
       200,
       token: token,
       userId: userId,
+      generation: generation,
       body: {'ids': ids},
     );
     if (value is! Map<String, dynamic> ||
@@ -475,6 +521,7 @@ class AccountApi {
     String userId,
     String id,
     RecommendationInterest? interest, {
+    required String generation,
     RecommendationReasons? reasons,
   }) async {
     _checkCredentials(token, userId);
@@ -493,6 +540,7 @@ class AccountApi {
       200,
       token: token,
       userId: userId,
+      generation: generation,
       body: {'interest': wireInterest, 'reasons': ?reasons?._toJson()},
     );
     if (value is! Map<String, dynamic> ||
@@ -510,9 +558,14 @@ class AccountApi {
     String? token,
     String? userId,
     String? ifMatch,
+    String? generation,
+    RecommendationMode? mode,
     Map<String, dynamic>? body,
   }) async {
     if (_disposed) throw _network;
+    if (generation != null && !_matches(_generationToken, generation)) {
+      throw _invalidInput;
+    }
     // Account-only misconfiguration must not prevent app startup. Validate both
     // URLs before the transport can send even a read-only account request.
     final base = _base;
@@ -530,6 +583,10 @@ class AccountApi {
       if (token != null) request.headers['Cookie'] = '$_cookie=$token';
       if (userId != null) request.headers[_accountHeader] = userId;
       if (ifMatch != null) request.headers['If-Match'] = ifMatch;
+      if (generation != null) request.headers[_generationHeader] = generation;
+      if (mode != null) {
+        request.headers['X-NotifAI-Recommendation-Mode'] = mode.name;
+      }
       if (body != null) {
         request.headers['Content-Type'] = 'application/json; charset=utf-8';
         request.body = jsonEncode(body);
@@ -593,8 +650,20 @@ class AccountApi {
       }
       throw _invalidResponse;
     }
+    // A settings PUT may advance consent. Every data response must echo
+    // the exact generation that authorized the request.
+    if (generation != null && path != _recommendationSettingsPath &&
+        _readGeneration(response.headers) != generation) {
+      throw const AccountApiException(_generationConflict);
+    }
     return (value, response.headers);
   }
+}
+
+String _readGeneration(Map<String, String> headers) {
+  final value = headers[_generationHeader];
+  if (value == null || !_matches(_generationToken, value)) throw _invalidResponse;
+  return value;
 }
 
 bool _exactKeys(Map<String, dynamic> value, List<String> keys) =>
@@ -748,7 +817,6 @@ const _cloudFields = [
   'starredIds',
   'starredFolderMap',
   'pinnedIds',
-  'importantIds',
   'customTags',
   'folders',
 ];
@@ -764,7 +832,6 @@ Map<String, dynamic> projectCloudSettings(UserPreferences preferences) => {
   'starredIds': preferences.starredIds,
   'starredFolderMap': preferences.starredFolderMap,
   'pinnedIds': preferences.pinnedIds,
-  'importantIds': preferences.importantIds,
   'customTags': preferences.customTags,
   'folders': preferences.folders.map((folder) => folder.toJson()).toList(),
 };
@@ -816,8 +883,7 @@ bool _isCloudSettings(Map<String, dynamic> value) {
       ) ||
       !_validList(value['blacklistKeywords'], (item) => _isText(item, 200)) ||
       !_validList(value['starredIds'], _isId) ||
-      !_validList(value['pinnedIds'], _isId) ||
-      !_validList(value['importantIds'], _isId)) {
+      !_validList(value['pinnedIds'], _isId)) {
     return false;
   }
   final folders = value['folders'];
@@ -881,7 +947,6 @@ UserPreferences _normalizedPreferences(Map<String, dynamic> settings) {
       for (final id in starredIds) id: folderMap[id] as String,
     },
     pinnedIds: (settings['pinnedIds'] as List).cast<String>(),
-    importantIds: (settings['importantIds'] as List).cast<String>(),
     customTags: (settings['customTags'] as Map<String, dynamic>).map(
       (id, tags) => MapEntry(id, (tags as List).cast<String>()),
     ),

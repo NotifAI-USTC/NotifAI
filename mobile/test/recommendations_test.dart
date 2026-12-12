@@ -15,6 +15,10 @@ const _id = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 const _token = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
 const _nextId = 'cccccccccccccccccccccccccccccccc';
 const _nextToken = 'ddddddddddddddddddddddddddddddddddddddddddd';
+const _generationHeader = 'x-notifai-recommendation-generation';
+const _reasons = 'x-notifai-recommendation-reasons';
+const _generation = '0123456789abcdef0123456789abcdef';
+const _newGeneration = '9876543210abcdef9876543210abcdef';
 const _settings = '/api/me/recommendation-settings';
 const _items = '/api/me/recommendations';
 const _feedback = '/api/me/recommendation-feedback';
@@ -27,11 +31,17 @@ http.Response _json(
 }) => http.Response(
   jsonEncode(data),
   status,
-  headers: {'content-type': 'application/json; charset=utf-8', ...headers},
+  headers: {
+    'content-type': 'application/json; charset=utf-8',
+    if (status == 200 && data is Map &&
+        (data.containsKey('enabled') || data.containsKey('source')))
+      _generationHeader: _generation,
+    ...headers,
+  },
 );
 
-http.Response _preferences(bool enabled, {bool available = true}) =>
-    _json({'available': available, 'enabled': enabled});
+http.Response _preferences(bool enabled, {bool available = true, String generation = _generation}) =>
+    _json({'available': available, 'enabled': enabled}, headers: {_generationHeader: generation});
 
 http.Response _interest(String? value) =>
     _json({'enabled': true, 'interest': value});
@@ -48,7 +58,7 @@ Map<String, dynamic> _notice(String id) => Notice(
 http.Response _candidates(String id) => _json({
   'source': 'fallback',
   'items': [_notice(id)],
-});
+}, headers: {_reasons: 'recent'});
 
 Matcher _apiError(String code) =>
     throwsA(isA<AccountApiException>().having((e) => e.code, 'code', code));
@@ -174,7 +184,7 @@ void main() {
     final second = rec.loadSettings(force: true);
     settingsReady.complete(_preferences(false));
     await Future.wait([first, second]);
-    expect(rec.preferences, (available: true, enabled: false));
+    expect(rec.preferences, (available: true, enabled: false, generation: _generation));
     await rec.refreshRecommendations();
     await rec.loadFeedback(['a']);
     expect(requests, ['GET $_settings', 'GET $_settings']);
@@ -230,7 +240,7 @@ void main() {
       );
       response = _preferences(false);
       await expectLater(
-        api.putRecommendationSettings(_token, _id, true),
+        api.putRecommendationSettings(_token, _id, true, generation: _generation),
         _apiError('INVALID_RESPONSE'),
       );
       for (final bad in [
@@ -264,7 +274,7 @@ void main() {
       ]) {
         response = _json(bad);
         await expectLater(
-          api.getRecommendations(_token, _id),
+          api.getRecommendations(_token, _id, generation: _generation),
           _apiError('INVALID_RESPONSE'),
         );
       }
@@ -285,22 +295,22 @@ void main() {
       ]) {
         response = _json(bad);
         await expectLater(
-          api.queryRecommendationFeedback(_token, _id, ['a']),
+          api.queryRecommendationFeedback(_token, _id, ['a'], generation: _generation),
           _apiError('INVALID_RESPONSE'),
         );
       }
       response = _json({'enabled': true, 'other': null});
       await expectLater(
-        api.putRecommendationFeedback(_token, _id, 'a', null),
+        api.putRecommendationFeedback(_token, _id, 'a', null, generation: _generation),
         _apiError('INVALID_RESPONSE'),
       );
       handle = (_) => fail('Invalid input must never reach the account API');
       await expectLater(
-        api.queryRecommendationFeedback(_token, _id, ['a', 'a']),
+        api.queryRecommendationFeedback(_token, _id, ['a', 'a'], generation: _generation),
         _apiError('INVALID_INPUT'),
       );
       await expectLater(
-        api.putRecommendationFeedback(_token, _id, '../a', null),
+        api.putRecommendationFeedback(_token, _id, '../a', null, generation: _generation),
         _apiError('INVALID_INPUT'),
       );
       await expectLater(
@@ -309,6 +319,7 @@ void main() {
           _id,
           'a',
           RecommendationInterest.interested,
+          generation: _generation,
           reasons: const RecommendationReasons(other: true),
         ),
         _apiError('INVALID_INPUT'),
@@ -319,6 +330,7 @@ void main() {
           _id,
           'a',
           RecommendationInterest.notInterested,
+          generation: _generation,
           reasons: RecommendationReasons(keyword: '😀' * 41),
         ),
         _apiError('INVALID_INPUT'),
@@ -452,7 +464,7 @@ void main() {
     );
     lateFeedback.complete(_interest('interested'));
     await Future.wait([readSettings, list, query, write]);
-    expect(rec.preferences, (available: true, enabled: false));
+    expect(rec.preferences, (available: true, enabled: false, generation: _generation));
     expect(rec.settingsError, isNull);
     expect(rec.items, isEmpty);
     expect(rec.interest('a'), isNull);
@@ -460,7 +472,7 @@ void main() {
   });
 
   test(
-    'failed opt-out restores confirmed data; unavailable is not a load error',
+    'failed opt-out rechecks state without restoring old recommendations',
     () async {
       var available = true;
       handle = (request) => switch (request.url.path) {
@@ -479,14 +491,14 @@ void main() {
       final rec = account.recommendations;
       await rec.refreshRecommendations();
       await rec.loadFeedback(['a']);
-      final original = rec.items;
+      expect(rec.isDismissedForFeed('a'), isTrue);
       await rec.setEnabled(false);
       expect(rec.settingsError, isNotNull);
-      expect(rec.items, same(original));
-      expect(rec.isDismissedForFeed('a'), isTrue);
+      expect(rec.items, isEmpty);
+      expect(rec.interest('a'), isNull);
       available = false;
       await rec.loadSettings(force: true);
-      expect(rec.preferences, (available: false, enabled: true));
+      expect(rec.preferences, (available: false, enabled: true, generation: _generation));
       expect(rec.settingsError, isNull);
       expect(rec.enabled, isFalse);
       expect(rec.items, isEmpty);
@@ -534,7 +546,7 @@ void main() {
       await Future.wait([list, query]);
       expect(rec.signedIn, isTrue);
       expect(stored, (userId: _nextId, token: _nextToken));
-      expect(rec.preferences, (available: true, enabled: false));
+      expect(rec.preferences, (available: true, enabled: false, generation: _generation));
       expect(rec.items, isEmpty);
     },
   );
@@ -567,10 +579,110 @@ void main() {
       expect(rec.items, isEmpty);
       expect(rec.interest('a'), isNull);
       await rec.loadSettings();
-      expect(rec.preferences, (available: true, enabled: false));
+      expect(rec.preferences, (available: true, enabled: false, generation: _generation));
       expect(settingsReads, 2);
     },
   );
+
+  test('关闭响应丢失后立即隐藏，读回失败仅允许重新核实', () async {
+    var reads = 0;
+    var changes = 0;
+    handle = (request) {
+      if (request.url.path == _items) return _candidates('old');
+      if (request.method == 'PUT') {
+        changes++;
+        throw http.ClientException('lost response');
+      }
+      if (++reads == 2) throw http.ClientException('offline');
+      return _preferences(reads == 1);
+    };
+    await account.signIn('tester', 'password');
+    final rec = account.recommendations;
+    await rec.refreshRecommendations();
+    expect(rec.items.single.id, 'old');
+    await rec.setEnabled(false);
+    expect(rec.items, isEmpty);
+    expect(rec.preferences, isNull);
+    expect(rec.settingsError, contains('无法确认'));
+    await rec.loadSettings(force: true);
+    expect(rec.preferences!.enabled, isFalse);
+    expect(rec.settingsError, isNull);
+    expect(changes, 1);
+  });
+
+  test('授权代次冲突丢弃结果和反馈，仅重新读取设置，不重放操作', () async {
+    final calls = <String>[];
+    var generation = _generation;
+    handle = (request) {
+      final path = request.url.path;
+      calls.add(path);
+      if (path == _settings) return _preferences(true, generation: generation);
+      if (path == _items) return _candidates('a');
+      if (path == _query) return _json({'enabled': true, 'items': {'a': 'interested'}});
+      generation = _newGeneration;
+      return _json({'detail': 'RECOMMENDATION_GENERATION_CONFLICT'}, status: 412);
+    };
+    await account.signIn('tester', 'password');
+    final rec = account.recommendations;
+    await rec.refreshRecommendations();
+    await rec.loadFeedback(['a']);
+    expect(rec.interest('a'), RecommendationInterest.interested);
+    expect(rec.reason('a'), RecommendationReason.recent);
+    await expectLater(rec.saveFeedback('a', null), throwsStateError);
+    expect(calls, [_settings, _items, _query, '$_feedback/a', _settings]);
+    expect(rec.preferences!.generation, _newGeneration);
+    expect(rec.items, isEmpty);
+    expect(rec.interest('a'), isNull);
+    expect(rec.reason('a'), isNull);
+  });
+
+  test('新授权与严格订阅替换旧列表，迟到候选不改变解释', () async {
+    final modes = <String?>[];
+    final generations = <String?>[];
+    final delayed = Completer<http.Response>();
+    final started = Completer<void>();
+    http.Response list(String id) => _json({
+      'source': 'fallback', 'items': [_notice(id)],
+    }, headers: {_generationHeader: _newGeneration, _reasons: 'source'});
+    handle = (request) {
+      generations.add(request.headers[_generationHeader]);
+      if (request.url.path == _settings) {
+        return request.method == 'GET' ? _preferences(false) : _preferences(true, generation: _newGeneration);
+      }
+      modes.add(request.headers['x-notifai-recommendation-mode']);
+      if (modes.length == 1) {
+        started.complete();
+        return delayed.future;
+      }
+      return list('strict');
+    };
+    await account.signIn('tester', 'password');
+    final rec = account.recommendations;
+    await rec.loadSettings();
+    await rec.setEnabled(true);
+    final old = rec.loadRecommendations();
+    await started.future;
+    await rec.setStrict(true);
+    delayed.complete(list('old'));
+    await old;
+    expect(modes, ['discover', 'strict']);
+    expect(generations, [null, _generation, _newGeneration, _newGeneration]);
+    expect(rec.items.single.id, 'strict');
+    expect(rec.reason('strict'), RecommendationReason.source);
+    expect(rec.reason('old'), isNull);
+  });
+
+  test('缺失、非法和错误代次不得成为授权或推荐数据', () async {
+    handle = (_) => http.Response('{"available":true,"enabled":false}', 200);
+    await expectLater(api.getRecommendationSettings(_token, _id), _apiError('INVALID_RESPONSE'));
+    handle = (_) => _preferences(true, generation: 'Z' * 32);
+    await expectLater(api.getRecommendationSettings(_token, _id), _apiError('INVALID_RESPONSE'));
+    handle = (_) => _candidates('stale');
+    await expectLater(api.getRecommendations(_token, _id, generation: _newGeneration),
+        _apiError('RECOMMENDATION_GENERATION_CONFLICT'));
+    handle = (_) => _json({'source': 'fallback', 'items': [_notice('a')]}, headers: {_reasons: 'unknown'});
+    await expectLater(api.getRecommendations(_token, _id, generation: _generation), _apiError('INVALID_RESPONSE'));
+  });
 
   test('首页刷新读取 Web 上新开启的推荐设置', () async {
     var remoteEnabled = false;

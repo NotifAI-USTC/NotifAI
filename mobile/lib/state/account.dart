@@ -54,6 +54,7 @@ class AccountController extends ChangeNotifier {
            : 'account-cloud-draft.v1:${Uri.encodeComponent(draftNamespace)}:' {
     recommendations = RecommendationController(
       _api,
+      settings: _settings,
       onIdentityFailure: (session, error) {
         if (_session == session) unawaited(_identityFailure(error));
       },
@@ -129,7 +130,9 @@ class AccountController extends ChangeNotifier {
       (settings.length <= maxPreferenceBytes ~/ 3 ||
           utf8.encode(settings).length <= maxPreferenceBytes);
 
-  Future<_CloudDraft?> _readDraft(String userId) async {
+  Future<({_CloudDraft draft, List<String>? legacyImportantIds})?> _readDraft(
+    String userId,
+  ) async {
     final store = _draftStore;
     final prefix = _draftPrefix;
     if (store == null || prefix == null) return null;
@@ -146,8 +149,17 @@ class AccountController extends ChangeNotifier {
           !_bounded(settings)) {
         return null;
       }
-      final value = parseCloudSettings(jsonDecode(settings));
-      return _CloudDraft(value, _key(value), revision);
+      final decoded = jsonDecode(settings);
+      if (decoded is! Map<String, dynamic>) return null;
+      // Only the private draft reader accepts this retired wire field.
+      final legacy = decoded.remove('importantIds');
+      final value = parseCloudSettings(decoded);
+      return (
+        draft: _CloudDraft(value, _key(value), revision),
+        legacyImportantIds: legacy is List
+            ? UserPreferences.fromJson({'importantIds': legacy}).importantIds
+            : null,
+      );
     } on FormatException {
       return null;
     } on AccountApiException {
@@ -206,6 +218,7 @@ class AccountController extends ChangeNotifier {
       _finishDraft(draft) ? _persistDraft(session, null) : null;
 
   void _rememberGuestPreferences() {
+    _importCandidate = null;
     if (_settings.accountMode || _settings.readOnly) return;
     final candidate = _settings.value;
     if (_key(candidate) != _key(UserPreferences.defaults())) {
@@ -340,32 +353,42 @@ class AccountController extends ChangeNotifier {
 
   Future<void> _loadCloud(AccountSession session) async {
     _status = AccountStatus.loading;
-    recommendations.updateSession(session);
     _emit();
     try {
       final snapshot = await _api.getSettings(session.token, session.userId);
       if (_disposed || _session != session) return;
-      final stored = await _readDraft(session.userId);
+      final saved = await _readDraft(session.userId);
       if (_disposed || _session != session) return;
+      final stored = saved?.draft;
       _observe(snapshot);
       _draft = stored;
       _draftWrite = null;
+      // Migrate local data durably before acknowledging or rewriting a draft.
+      await _settings.switchProfile(
+        account: true,
+        accountId: session.userId,
+        cloud: stored?.value ?? snapshot.settings,
+        legacyImportantIds: saved?.legacyImportantIds,
+      );
+      if (_disposed || _session != session) return;
+      recommendations.updateSession(session);
+      if (!identical(_draft, stored)) return;
       if (stored == null) {
         _status = AccountStatus.synced;
       } else if (stored.key == _baseline) {
         await _clearDraft(session, stored);
-        if (_disposed || _session != session) return;
-      } else if (stored.revision == snapshot.revision) {
-        _status = AccountStatus.saving;
       } else {
-        _status = AccountStatus.conflict;
-        _conflict = snapshot;
+        if (saved?.legacyImportantIds != null) {
+          await _persistDraft(session, stored);
+          if (_disposed || _session != session) return;
+        }
+        if (stored.revision == snapshot.revision) {
+          _status = AccountStatus.saving;
+        } else {
+          _status = AccountStatus.conflict;
+          _conflict = snapshot;
+        }
       }
-      await _settings.switchProfile(
-        account: true,
-        accountId: session.userId,
-        cloud: _draft?.value ?? snapshot.settings,
-      );
     } on AccountApiException catch (error) {
       if (!_disposed && _session == session && !await _identityFailure(error)) {
         rethrow;
@@ -395,6 +418,22 @@ class AccountController extends ChangeNotifier {
     if (!_disposed) await _retire(null);
   });
 
+  Future<void> signOutLocally() => _run(() async {
+    if (_session == null && _status != AccountStatus.unavailable) return;
+    // A local exit must never drop the only copy of an unsynced edit.
+    final session = _session;
+    final draft = _draft;
+    if (session != null && draft != null && _settings.profileReady) {
+      final write = _draftWrite ?? _persistDraft(session, draft);
+      if (write == null || !await write) throw StateError(_draftWriteNotice);
+    }
+    if (_disposed || _session != session) return;
+    await _writeSession(null);
+    if (!_disposed && _session == session) {
+      await _retire('已仅退出本机，未注销服务器会话。账号草稿和游客偏好均已保留。', sessionCleared: true);
+    }
+  });
+
   Future<bool> _identityFailure(AccountApiException error) async {
     if (error.code != 'AUTH_REQUIRED' && error.code != 'ACCOUNT_CHANGED') {
       return false;
@@ -407,7 +446,7 @@ class AccountController extends ChangeNotifier {
     return true;
   }
 
-  Future<void> _retire(String? notice) async {
+  Future<void> _retire(String? notice, {bool sessionCleared = false}) async {
     _retiring = true;
     _timer?.cancel();
     _timer = null;
@@ -424,7 +463,7 @@ class AccountController extends ChangeNotifier {
     recommendations.updateSession(null);
     _emit();
     try {
-      await _writeSession(null);
+      if (!sessionCleared) await _writeSession(null);
     } catch (_) {
       _notice = '无法清除系统安全存储中的会话，请检查设备存储。';
     }
@@ -474,7 +513,7 @@ class AccountController extends ChangeNotifier {
     final value = _settings.value;
     final key = _key(value);
     final current = _draft;
-    if (key == current?.key) return;
+    if (key == current?.key || (current == null && key == _baseline)) return;
     final stopped =
         _status == AccountStatus.dirty || _status == AccountStatus.conflict;
     if (!_sending && !stopped && key == _baseline) {

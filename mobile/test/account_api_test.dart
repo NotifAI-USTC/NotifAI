@@ -52,7 +52,6 @@ Map<String, dynamic> _settings() => {
   'starredIds': ['notice-1'],
   'starredFolderMap': {'notice-1': 'default'},
   'pinnedIds': ['notice-2'],
-  'importantIds': ['notice-3'],
   'customTags': {
     'notice-1': ['研讨会'],
   },
@@ -83,6 +82,7 @@ void main() {
       ..._settings(),
       'schemaVersion': 3,
       'readIds': ['local-read'],
+      'importantIds': ['local-important'],
       'darkMode': 'dark',
       'notificationEnabled': true,
       'syncWriter': 'browser-only',
@@ -203,6 +203,7 @@ void main() {
     expect(empty.settings, isNull);
     final local = UserPreferences.defaults().copyWith(
       readIds: ['local-read'],
+      importantIds: ['local-important'],
       darkMode: 'dark',
       notificationEnabled: true,
     );
@@ -215,6 +216,7 @@ void main() {
     expect(saved.revision, 1);
     expect(projectCloudSettings(saved.settings!), projectCloudSettings(local));
     expect(saved.settings!.readIds, isEmpty);
+    expect(saved.settings!.importantIds, isEmpty);
     expect(saved.settings!.darkMode, 'auto');
     expect(saved.settings!.notificationEnabled, isFalse);
     await expectLater(
@@ -515,6 +517,7 @@ void main() {
 
       for (final changes in <Map<String, dynamic>>[
         {'darkMode': 'dark'},
+        {'importantIds': ['old-cloud-field']},
         {'subscribedDepts': []},
         {
           'subscribedCategories': ['unknown'],
@@ -604,7 +607,7 @@ void main() {
           reason: changes.keys.join(','),
         );
       }
-      settings = _settings()..remove('importantIds');
+      settings = _settings()..remove('pinnedIds');
       await expectLater(
         api.getSettings(_token, _id),
         _error('INVALID_RESPONSE'),
