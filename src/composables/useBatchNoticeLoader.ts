@@ -2,7 +2,12 @@ import type { NoticeItem } from '../types/notice'
 import { useUserSettingsStore } from '../stores/userSettings'
 import { fetchNoticesByIds } from '../utils/request'
 import { isValidNoticeId } from '../utils/validation'
-import { writeNoticeDetailCache } from '../utils/noticeFeedCache'
+import {
+  readFavoriteCards,
+  readNoticeDetailCache,
+  writeFavoriteCards,
+  writeNoticeDetailCache,
+} from '../utils/noticeFeedCache'
 
 const MAX_BATCH_SIZE = 500
 
@@ -64,62 +69,65 @@ export async function loadBatchNotices(
     items.push(notice)
   }
 
-  const useCachedFallback = (id: string): void => {
-    const cached = store.getCachedNotice(id)
-    if (!cached || cached.id !== id) {
-      failedCount += 1
-      return
-    }
-    const before = seenItems.has(id)
-    appendIfIncluded(cached)
-    if (!before && seenItems.has(id)) staleFallbackCount += 1
-  }
-
   for (let start = 0; start < selectedIds.length; start += batchSize) {
     throwIfAborted(options.signal)
     const chunk = selectedIds.slice(start, start + batchSize)
-    const chunkIds = new Set(chunk)
-
+    const missing = new Set(chunk)
+    let received: NoticeItem[] = []
     try {
       const response = await fetchNoticesByIds(chunk, options.signal, { light })
-      throwIfAborted(options.signal)
-
-      const receivedIds = new Set<string>()
-      for (const notice of response.items) {
-        // 即使后端误返回了请求外的条目，也不能将其混入当前用户列表。
-        if (!chunkIds.has(notice.id) || receivedIds.has(notice.id)) continue
-        receivedIds.add(notice.id)
-        // 轻量响应不含正文；合并已有完整缓存，避免内存缓存被空正文覆盖。
-        const cached = light ? store.getCachedNotice(notice.id) : undefined
-        const displayNotice =
-          cached && !notice.cleanContent
-            ? {
-                ...notice,
-                cleanContent: cached.cleanContent,
-                attachments:
-                  notice.attachments.length > 0 ? notice.attachments : cached.attachments,
-              }
-            : notice
-        store.cacheNotice(displayNotice)
-        if (!light) void writeNoticeDetailCache(notice)
-        appendIfIncluded(displayNotice)
-      }
-
-      // 以请求 ID 与响应 ID 的差集为准，而不只依赖 missing 字段；这样
-      // 即使后端漏报 missing，也仍能安全地从本地缓存恢复。
-      for (const id of chunk) {
-        if (!receivedIds.has(id)) useCachedFallback(id)
-      }
+      received = response.items
     } catch (error) {
-      if (options.signal?.aborted || (error instanceof Error && error.name === 'AbortError')) {
-        throw error
-      }
+      throwIfAborted(options.signal)
+      if (error instanceof Error && error.name === 'AbortError') throw error
+      // 整批失败与服务端漏报的 ID 一样，逐项尝试离线恢复。
+    }
+    throwIfAborted(options.signal)
 
-      // 整批网络失败时保留旧详情，避免收藏页因瞬时断网变成空白。
-      for (const id of chunk) {
-        throwIfAborted(options.signal)
-        useCachedFallback(id)
+    const cards: NoticeItem[] = []
+    for (const notice of received) {
+      if (!missing.delete(notice.id)) continue
+      const cached = light ? store.getCachedNotice(notice.id) : undefined
+      const displayNotice =
+        cached && !notice.cleanContent
+          ? {
+              ...notice,
+              cleanContent: cached.cleanContent,
+              attachments: notice.attachments.length ? notice.attachments : cached.attachments,
+            }
+          : notice
+      store.cacheNotice(displayNotice)
+      if (light) cards.push(notice)
+      else void writeNoticeDetailCache(notice)
+      appendIfIncluded(displayNotice)
+    }
+    if (cards.length) void writeFavoriteCards(cards)
+    if (!missing.size) continue
+
+    // 同一批只查缺失的 ID；内存中仅有列表项时仍优先恢复完整详情。
+    const fallbackIds = [...missing]
+    const restored = await Promise.all(
+      fallbackIds.map(async (id) => {
+        const cached = store.getCachedNotice(id)
+        const memory = cached?.id === id ? cached : undefined
+        if (memory?.cleanContent.trim()) return memory
+        const detail = await readNoticeDetailCache(id).catch(() => null)
+        return detail?.notice.id === id ? detail.notice : memory
+      }),
+    )
+    throwIfAborted(options.signal)
+    const absent = fallbackIds.filter((_, index) => !restored[index])
+    const savedCards = absent.length && light ? await readFavoriteCards(absent) : null
+    throwIfAborted(options.signal)
+    for (const [index, id] of fallbackIds.entries()) {
+      const notice = restored[index] ?? savedCards?.get(id)
+      if (!notice || notice.id !== id) {
+        failedCount++
+        continue
       }
+      store.cacheNotice(notice)
+      appendIfIncluded(notice)
+      if (seenItems.has(id)) staleFallbackCount++
     }
   }
 

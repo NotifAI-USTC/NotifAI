@@ -4,6 +4,7 @@ import type { InjectionKey, Ref } from 'vue'
 import type { NoticeCategoryKey, NoticeItem } from '../types/notice'
 import { isNoticeCategoryKey, SOURCE_CATALOG_FALLBACK } from '../types/notice'
 import { isValidNoticeId } from '../utils/validation'
+import { writeFavoriteCards } from '../utils/noticeFeedCache'
 import type { Folder } from '../types/folder'
 import { projectCloudSettings, type CloudSettings } from '../utils/cloudSettings'
 import { useAccountStore } from './account'
@@ -245,9 +246,13 @@ export const useUserSettingsStore = defineStore('userSettings', () => {
     () => (category: NoticeCategoryKey) =>
       categoryMode.value === 'all' || subscribedCategories.value.includes(category),
   )
-  const isStarred = computed(() => (id: string) => starredIds.value.includes(id))
-  const isRead = computed(() => (id: string) => readIds.value.includes(id))
-  const isPinned = computed(() => (id: string) => pinnedIds.value.includes(id))
+  // 保留数组的持久化顺序；原地修改和跨标签页整体替换都会使索引失效。
+  const starredSet = computed(() => new Set(starredIds.value))
+  const readSet = computed(() => new Set(readIds.value))
+  const pinnedSet = computed(() => new Set(pinnedIds.value))
+  const isStarred = computed(() => (id: string) => starredSet.value.has(id))
+  const isRead = computed(() => (id: string) => readSet.value.has(id))
+  const isPinned = computed(() => (id: string) => pinnedSet.value.has(id))
 
   /** 实际是否处于深色模式 */
   const isDark = computed(() => {
@@ -1339,6 +1344,17 @@ export const useUserSettingsStore = defineStore('userSettings', () => {
     }
   }
 
+  function addStar(id: string): boolean {
+    if (starredIds.value.length >= MAX_STORED_ITEMS) {
+      persistenceError.value = `收藏最多保存 ${MAX_STORED_ITEMS} 条`
+      return false
+    }
+    starredIds.value.push(id)
+    const notice = noticeCache.value.get(id)
+    if (notice) void writeFavoriteCards([notice])
+    return true
+  }
+
   function toggleStar(id: string, folderId?: string): void {
     if (!isValidNoticeId(id)) return
     const idx = starredIds.value.indexOf(id)
@@ -1346,11 +1362,7 @@ export const useUserSettingsStore = defineStore('userSettings', () => {
       starredIds.value.splice(idx, 1)
       delete starredFolderMap.value[id]
     } else {
-      if (starredIds.value.length >= MAX_STORED_ITEMS) {
-        persistenceError.value = `收藏最多保存 ${MAX_STORED_ITEMS} 条`
-        return
-      }
-      starredIds.value.push(id)
+      if (!addStar(id)) return
       starredFolderMap.value[id] =
         folderId && folders.value.some((folder) => folder.id === folderId) ? folderId : 'default'
     }
@@ -1412,13 +1424,7 @@ export const useUserSettingsStore = defineStore('userSettings', () => {
     const targetFolderId = folders.value.some((folder) => folder.id === folderId)
       ? folderId
       : 'default'
-    if (!starredIds.value.includes(id)) {
-      if (starredIds.value.length >= MAX_STORED_ITEMS) {
-        persistenceError.value = `收藏最多保存 ${MAX_STORED_ITEMS} 条`
-        return
-      }
-      starredIds.value.push(id)
-    }
+    if (!starredSet.value.has(id) && !addStar(id)) return
     starredFolderMap.value[id] = targetFolderId
     persist()
   }
@@ -1493,18 +1499,10 @@ export const useUserSettingsStore = defineStore('userSettings', () => {
   }
 
   function markCachedNoticesRead(): void {
-    const cachedIds = Array.from(noticeCache.value.keys())
-    let changed = false
-    cachedIds.forEach((id) => {
-      if (!readIds.value.includes(id)) {
-        readIds.value.push(id)
-        changed = true
-      }
-    })
-    if (readIds.value.length > MAX_STORED_ITEMS) {
-      readIds.value = readIds.value.slice(-MAX_STORED_ITEMS)
-    }
-    if (changed) persist(true)
+    const unread = Array.from(noticeCache.value.keys()).filter((id) => !readSet.value.has(id))
+    if (!unread.length) return
+    readIds.value = readIds.value.concat(unread).slice(-MAX_STORED_ITEMS)
+    persist(true)
   }
 
   function setDarkMode(mode: DarkMode): void {

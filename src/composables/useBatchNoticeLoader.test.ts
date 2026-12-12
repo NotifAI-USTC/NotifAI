@@ -6,10 +6,16 @@ const mocks = vi.hoisted(() => ({
   cacheNotice: vi.fn(),
   getCachedNotice: vi.fn(),
   writeNoticeDetailCache: vi.fn(),
+  readNoticeDetailCache: vi.fn(),
+  readFavoriteCards: vi.fn(),
+  writeFavoriteCards: vi.fn(),
 }))
 
 vi.mock('../utils/noticeFeedCache', () => ({
   writeNoticeDetailCache: mocks.writeNoticeDetailCache,
+  readNoticeDetailCache: mocks.readNoticeDetailCache,
+  readFavoriteCards: mocks.readFavoriteCards,
+  writeFavoriteCards: mocks.writeFavoriteCards,
 }))
 
 vi.mock('../utils/request', () => ({
@@ -47,6 +53,8 @@ describe('loadBatchNotices', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.getCachedNotice.mockReturnValue(undefined)
+    mocks.readNoticeDetailCache.mockResolvedValue(null)
+    mocks.readFavoriteCards.mockResolvedValue(new Map())
   })
 
   it('deduplicates IDs, chunks requests, and falls back for missing details', async () => {
@@ -122,6 +130,36 @@ describe('loadBatchNotices', () => {
     expect(result.items.map((notice) => notice.id)).toEqual(['notice-1', 'notice-2'])
     expect(result.staleFallbackCount).toBe(2)
     expect(result.failedCount).toBe(0)
+  })
+
+  it('recovers missing and offline IDs from persistent details before using light cards', async () => {
+    mocks.fetchNoticesByIds.mockResolvedValueOnce({ items: [makeNotice('a')] })
+      .mockRejectedValueOnce(new Error('offline'))
+    mocks.getCachedNotice.mockImplementation((id: string) => id === 'b' ? makeNotice(id) : undefined)
+    const detail = { ...makeNotice('b'), cleanContent: '离线正文' }
+    mocks.readNoticeDetailCache.mockResolvedValueOnce({ notice: detail })
+      .mockRejectedValueOnce(new Error('corrupt'))
+      .mockResolvedValueOnce({ notice: makeNotice('outside') })
+    mocks.readFavoriteCards.mockResolvedValueOnce(new Map([['c', makeNotice('c')]]))
+    const result = await loadBatchNotices(['a', 'b', 'c', 'd'], { batchSize: 2 })
+    expect(result.items).toEqual([makeNotice('a'), detail, makeNotice('c')])
+    expect(result.staleFallbackCount).toBe(2)
+    expect(result.failedCount).toBe(1)
+    expect(mocks.cacheNotice).toHaveBeenCalledWith(detail)
+    expect(mocks.readFavoriteCards).toHaveBeenCalledWith(['c', 'd'])
+  })
+
+  it('does not publish or hydrate stale details after cancellation during a disk read', async () => {
+    const controller = new AbortController()
+    mocks.fetchNoticesByIds.mockRejectedValueOnce(new Error('offline'))
+    mocks.readNoticeDetailCache.mockImplementationOnce(async () => {
+      controller.abort()
+      return { notice: makeNotice('a') }
+    })
+    await expect(loadBatchNotices(['a'], { signal: controller.signal })).rejects.toMatchObject({
+      name: 'AbortError',
+    })
+    expect(mocks.cacheNotice).not.toHaveBeenCalled()
   })
 
   it('stops with AbortError when the request is cancelled', async () => {

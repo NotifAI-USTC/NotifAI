@@ -1,5 +1,5 @@
 import { createPinia, setActivePinia } from 'pinia'
-import { createApp, nextTick, ref } from 'vue'
+import { computed, createApp, nextTick, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { NoticeItem } from '../types/notice'
 import { defaultCloudSettings } from '../utils/cloudSettings'
@@ -1659,6 +1659,23 @@ describe('user settings store', () => {
     expect(Object.keys(persisted.syncClock)).toHaveLength(1_000)
     expect(Object.hasOwn(persisted.syncClock, persisted.syncWriter)).toBe(true)
     expect(Object.hasOwn(persisted.syncClock, 'client-0')).toBe(false)
+  })
+
+  it('updates retained membership queries after mutations and replacement of all ID lists', () => {
+    store = useUserSettingsStore()
+    const { isRead, isStarred, isPinned } = store
+    const badges = computed(() => [isRead('notice-1'), isStarred('notice-1'), isPinned('notice-1')])
+    expect(badges.value).toEqual([false, false, false])
+    store.markRead('notice-1')
+    store.toggleStar('notice-1')
+    store.togglePin('notice-1')
+    expect(badges.value).toEqual([true, true, true])
+    store.$patch({ readIds: ['notice-2'], starredIds: ['notice-2'], pinnedIds: ['notice-2'] })
+    expect(badges.value).toEqual([false, false, false])
+    store.cacheNotices([createNotice(1), createNotice(2)])
+    store.markCachedNoticesRead()
+    expect(store.readIds).toEqual(['notice-2', 'notice-1'])
+    expect(badges.value).toEqual([true, false, false])
   })
 
   it('keeps at most 500 cached notices and refreshes recency on access', () => {

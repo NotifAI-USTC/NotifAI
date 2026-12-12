@@ -40,14 +40,13 @@ const origin = ref<SourceCatalogOrigin>('fallback')
 
 let sourceCacheHydrated = false
 let cachedFetchedAt = 0
-let lastNetworkSuccessAt = 0
 let lastRequestAttemptAt = 0
 let loadPromise: Promise<boolean> | null = null
 let activeController: AbortController | null = null
 
 function syncSourcesToStore(store: ReturnType<typeof useUserSettingsStore>): void {
   const names = sourceItems.value.map((source) => source.name)
-  if (origin.value !== 'network') {
+  if (origin.value !== 'network' || !hasFreshSnapshot()) {
     // Fallback and persisted snapshots are useful for rendering, but neither
     // is fresh enough to prove that a saved dynamic source disappeared.
     store.registerSources(names)
@@ -56,41 +55,29 @@ function syncSourcesToStore(store: ReturnType<typeof useUserSettingsStore>): voi
   store.replaceAvailableSources(names)
 }
 
-// Keep the timestamp separate from the displayed items; a zero-length but
-// valid source response must still be treated as a cache snapshot.
-let cacheFetchedAtIso = ''
+function hasFreshSnapshot(): boolean {
+  return origin.value !== 'fallback' && Date.now() - cachedFetchedAt < SOURCE_CATALOG_CACHE_MAX_AGE_MS
+}
 
 async function loadCatalog(
   store: ReturnType<typeof useUserSettingsStore>,
   force: boolean,
 ): Promise<boolean> {
-  const now = Date.now()
   if (!force) {
-    if (lastNetworkSuccessAt > 0 && now - lastNetworkSuccessAt < SOURCE_CATALOG_CACHE_MAX_AGE_MS) {
-      return true
-    }
-    if (
-      sourceCacheHydrated &&
-      cachedFetchedAt > 0 &&
-      now - cachedFetchedAt < SOURCE_CATALOG_CACHE_MAX_AGE_MS
-    ) {
-      return true
-    }
-    if (lastRequestAttemptAt > 0 && now - lastRequestAttemptAt < SOURCE_REQUEST_COOLDOWN_MS) {
+    if (hasFreshSnapshot()) return true
+    if (lastRequestAttemptAt > 0 && Date.now() - lastRequestAttemptAt < SOURCE_REQUEST_COOLDOWN_MS) {
       return false
     }
   }
 
   loading.value = true
   error.value = ''
-  lastRequestAttemptAt = now
 
   try {
     if (!sourceCacheHydrated) {
       sourceCacheHydrated = true
       const cached = await readSourceCatalogCache()
       if (cached) {
-        cacheFetchedAtIso = cached.fetchedAt
         cachedFetchedAt = Date.parse(cached.fetchedAt)
         sourceItems.value = normalizeSources(cached.items)
         origin.value = 'cache'
@@ -98,11 +85,8 @@ async function loadCatalog(
       }
     }
 
-    const cachedIsFresh =
-      origin.value === 'cache' &&
-      cachedFetchedAt > 0 &&
-      Date.now() - cachedFetchedAt < SOURCE_CATALOG_CACHE_MAX_AGE_MS
-    if (!force && (lastNetworkSuccessAt > 0 || cachedIsFresh)) return true
+    if (!force && hasFreshSnapshot()) return true
+    lastRequestAttemptAt = Date.now()
 
     const controller = new AbortController()
     activeController = controller
@@ -111,11 +95,12 @@ async function loadCatalog(
 
     sourceItems.value = normalizeSources(loadedSources)
     origin.value = 'network'
-    lastNetworkSuccessAt = Date.now()
-    cacheFetchedAtIso = new Date(lastNetworkSuccessAt).toISOString()
-    cachedFetchedAt = lastNetworkSuccessAt
+    cachedFetchedAt = Date.now()
     syncSourcesToStore(store)
-    void writeSourceCatalogCache({ items: sourceItems.value, fetchedAt: cacheFetchedAtIso })
+    void writeSourceCatalogCache({
+      items: sourceItems.value,
+      fetchedAt: new Date(cachedFetchedAt).toISOString(),
+    })
     return true
   } catch (requestError) {
     if (
@@ -128,7 +113,7 @@ async function loadCatalog(
     // Keep either the persisted snapshot or the checked-in /sources snapshot;
     // a failed refresh must never turn a valid directory into an empty list.
     syncSourcesToStore(store)
-    const fallbackLabel = origin.value === 'cache' ? '缓存来源' : '内置来源'
+    const fallbackLabel = origin.value === 'fallback' ? '内置来源' : '缓存来源'
     error.value =
       requestError instanceof Error
         ? `${requestError.message}，已展示${fallbackLabel}`
@@ -178,8 +163,6 @@ export function resetSourceCatalogStateForTests(): void {
   loadPromise = null
   sourceCacheHydrated = false
   cachedFetchedAt = 0
-  cacheFetchedAtIso = ''
-  lastNetworkSuccessAt = 0
   lastRequestAttemptAt = 0
   sourceItems.value = normalizeSources(SOURCE_CATALOG_FALLBACK)
   loading.value = false

@@ -9,11 +9,15 @@ import { isValidIsoTimestamp, isValidNoticeId, parseNoticeItem } from './validat
  */
 const CACHE_SCHEMA_VERSION = 2
 const DATABASE_NAME = 'notifai-cache'
-const DATABASE_VERSION = 2
+// 只升级本地数据库结构，保留旧版首页快照和详情。
+const DATABASE_VERSION = 3
 const STORE_NAME = 'notice-feeds'
+const PAGE_STORE_NAME = 'notice-feed-pages'
 const DETAIL_STORE_NAME = 'notice-details'
-// 轻量列表项不包含正文，允许缓存更多页，避免“加载更多”后写缓存时整份失效。
-const MAX_CACHE_ITEMS = 500
+const CARD_STORE_NAME = 'favorite-cards'
+const MAX_CARD_ENTRIES = 1000
+const PAGE_ITEMS = 60
+const MAX_CACHE_ITEMS = 30 * PAGE_ITEMS
 const MAX_CACHE_ENTRIES = 20
 const MAX_CACHE_ENTRY_CHARS = 8 * 1024 * 1024
 const MAX_DETAIL_CACHE_ENTRIES = 500
@@ -58,7 +62,18 @@ interface StoredNoticeDetailCacheEntry extends NoticeDetailCacheEntry {
   schemaVersion: number
 }
 
-const memoryCache = new Map<string, StoredNoticeFeedCacheEntry>()
+// 短列表沿用原有内联格式。长列表只在主记录中保存恢复点和分块数量。
+interface FeedManifest extends Omit<StoredNoticeFeedCacheEntry, 'items'> {
+  itemCount: number
+  revision: string
+}
+
+interface CachedFeed {
+  header: FeedManifest | StoredNoticeFeedCacheEntry
+  pages: string[]
+}
+
+const memoryCache = new Map<string, CachedFeed>()
 const detailMemoryCache = new Map<string, StoredNoticeDetailCacheEntry>()
 let databasePromise: Promise<IDBDatabase | null> | null = null
 
@@ -178,13 +193,12 @@ function toDetailSnapshot(entry: StoredNoticeDetailCacheEntry): NoticeDetailCach
   }
 }
 
-function remember(entry: StoredNoticeFeedCacheEntry): void {
-  memoryCache.delete(entry.key)
-  memoryCache.set(entry.key, entry)
-  while (memoryCache.size > MAX_CACHE_ENTRIES) {
-    const oldestKey = memoryCache.keys().next().value
-    if (oldestKey === undefined) break
-    memoryCache.delete(oldestKey)
+function remember<T>(cache: Map<string, T>, key: string, entry: T, limit: number): void {
+  cache.delete(key)
+  cache.set(key, entry)
+  if (cache.size > limit) {
+    const oldest = cache.keys().next().value
+    if (oldest !== undefined) cache.delete(oldest)
   }
 }
 
@@ -200,213 +214,196 @@ function openDatabase(): Promise<IDBDatabase | null> {
       resolve(null)
       return
     }
-
     request.onupgradeneeded = () => {
       const database = request.result
-      if (!database.objectStoreNames.contains(STORE_NAME)) {
-        database.createObjectStore(STORE_NAME, { keyPath: 'key' })
+      for (const name of [STORE_NAME, DETAIL_STORE_NAME, CARD_STORE_NAME]) {
+        const store = database.objectStoreNames.contains(name)
+          ? request.transaction!.objectStore(name)
+          : database.createObjectStore(name, { keyPath: name === STORE_NAME ? 'key' : 'id' })
+        if (!store.indexNames.contains('fetchedAt')) store.createIndex('fetchedAt', 'fetchedAt')
       }
-      if (!database.objectStoreNames.contains(DETAIL_STORE_NAME)) {
-        database.createObjectStore(DETAIL_STORE_NAME, { keyPath: 'id' })
+      if (!database.objectStoreNames.contains(PAGE_STORE_NAME)) {
+        database.createObjectStore(PAGE_STORE_NAME)
       }
     }
     request.onsuccess = () => {
       const database = request.result
-      database.onversionchange = () => database.close()
+      database.onversionchange = () => {
+        database.close()
+        databasePromise = null
+      }
       resolve(database)
     }
     request.onerror = () => resolve(null)
     request.onblocked = () => resolve(null)
   })
-
   return databasePromise
 }
 
-function readFromDatabase(
-  database: IDBDatabase,
-  key: string,
-): Promise<StoredNoticeFeedCacheEntry | null> {
-  return new Promise((resolve) => {
-    let transaction: IDBTransaction
-    try {
-      transaction = database.transaction(STORE_NAME, 'readonly')
-      const request = transaction.objectStore(STORE_NAME).get(key)
-      request.onsuccess = () => {
-        const entry = parseCacheEntry(request.result, key)
-        if (entry) remember(entry)
-        resolve(entry)
-      }
-      request.onerror = () => resolve(null)
-    } catch {
-      resolve(null)
-    }
+function readRecord(store: IDBObjectStore, key: IDBValidKey): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const request = store.get(key)
+    request.onsuccess = () => resolve(request.result)
+    request.onerror = () => reject(request.error)
   })
 }
 
+/** 只遍历需要淘汰的主键，不把正文或整个列表反序列化到主线程。 */
 function pruneDatabaseStore(store: IDBObjectStore, keep: number): void {
-  const request = store.getAll()
-  request.onsuccess = () => {
-    const entries = request.result
-      .filter((entry) => isRecord(entry) && typeof entry.fetchedAt === 'string')
-      .sort((a, b) => String(b.fetchedAt).localeCompare(String(a.fetchedAt)))
-
-    for (const entry of entries.slice(keep)) {
-      const key = typeof entry.key === 'string' ? entry.key : entry.id
-      if (typeof key === 'string') store.delete(key)
-    }
-  }
-}
-
-function trimDatabaseStore(
-  database: IDBDatabase,
-  storeName: string,
-  keep: number,
-): Promise<void> {
-  return new Promise((resolve) => {
-    try {
-      const transaction = database.transaction(storeName, 'readwrite')
-      pruneDatabaseStore(transaction.objectStore(storeName), keep)
-      transaction.oncomplete = () => resolve()
-      transaction.onerror = () => resolve()
-      transaction.onabort = () => resolve()
-    } catch {
-      resolve()
-    }
-  })
-}
-
-function clearDatabaseStore(database: IDBDatabase, storeName: string): Promise<void> {
-  return new Promise((resolve) => {
-    try {
-      const transaction = database.transaction(storeName, 'readwrite')
-      transaction.objectStore(storeName).clear()
-      transaction.oncomplete = () => resolve()
-      transaction.onerror = () => resolve()
-      transaction.onabort = () => resolve()
-    } catch {
-      resolve()
-    }
-  })
-}
-
-/** 写入失败（常见于配额不足）时逐步清理旧缓存并重试。 */
-async function writeWithQuotaRecovery(
-  database: IDBDatabase,
-  storeName: string,
-  keep: number,
-  write: () => Promise<boolean>,
-): Promise<boolean> {
-  if (await write()) return true
-
-  await trimDatabaseStore(database, storeName, Math.max(1, Math.floor(keep / 2)))
-  if (await write()) return true
-
-  await clearDatabaseStore(database, storeName)
-  return false
-}
-
-function writeToDatabase(database: IDBDatabase, entry: StoredNoticeFeedCacheEntry): Promise<boolean> {
-  return new Promise((resolve) => {
-    try {
-      const transaction = database.transaction(STORE_NAME, 'readwrite')
-      const store = transaction.objectStore(STORE_NAME)
-      store.put(entry)
-      pruneDatabaseStore(store, MAX_CACHE_ENTRIES)
-      transaction.oncomplete = () => resolve(true)
-      transaction.onerror = () => resolve(false)
-      transaction.onabort = () => resolve(false)
-    } catch {
-      resolve(false)
-    }
-  })
-}
-
-function readDetailFromDatabase(
-  database: IDBDatabase,
-  id: string,
-): Promise<StoredNoticeDetailCacheEntry | null> {
-  return new Promise((resolve) => {
-    try {
-      const transaction = database.transaction(DETAIL_STORE_NAME, 'readonly')
-      const request = transaction.objectStore(DETAIL_STORE_NAME).get(id)
-      request.onsuccess = () => {
-        const entry = parseDetailCacheEntry(request.result, id)
-        if (entry) detailMemoryCache.set(id, entry)
-        resolve(entry)
+  const index = store.index('fetchedAt')
+  const count = index.count()
+  count.onsuccess = () => {
+    let excess = count.result - keep
+    if (excess <= 0) return
+    const request = index.openKeyCursor()
+    request.onsuccess = () => {
+      const cursor = request.result
+      if (!cursor) return
+      store.delete(cursor.primaryKey)
+      if (store.name === STORE_NAME) {
+        const pages = store.transaction.objectStore(PAGE_STORE_NAME)
+        pages.delete(IDBKeyRange.bound([cursor.primaryKey], [cursor.primaryKey, Infinity]))
       }
-      request.onerror = () => resolve(null)
-    } catch {
-      resolve(null)
-    }
-  })
-}
-
-function pruneDetailDatabaseStore(store: IDBObjectStore): void {
-  const request = store.getAll()
-  request.onsuccess = () => {
-    const entries = request.result
-      .filter((entry) => isRecord(entry) && typeof entry.fetchedAt === 'string')
-      .sort((a, b) => String(b.fetchedAt).localeCompare(String(a.fetchedAt)))
-
-    for (const entry of entries.slice(MAX_DETAIL_CACHE_ENTRIES)) {
-      if (typeof entry.id === 'string') store.delete(entry.id)
+      if (--excess > 0) cursor.continue()
     }
   }
 }
 
-function writeDetailToDatabase(
+function runTransaction(
   database: IDBDatabase,
-  entry: StoredNoticeDetailCacheEntry,
-): Promise<boolean> {
-  return new Promise((resolve) => {
+  stores: string[],
+  action: (store: IDBObjectStore) => void,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const transaction = database.transaction(stores, 'readwrite')
+    transaction.oncomplete = () => resolve()
+    transaction.onabort = () => reject(transaction.error)
     try {
-      const transaction = database.transaction(DETAIL_STORE_NAME, 'readwrite')
-      const store = transaction.objectStore(DETAIL_STORE_NAME)
-      store.put(entry)
-      pruneDetailDatabaseStore(store)
-      transaction.oncomplete = () => resolve(true)
-      transaction.onerror = () => resolve(false)
-      transaction.onabort = () => resolve(false)
-    } catch {
-      resolve(false)
+      action(transaction.objectStore(stores[0]!))
+    } catch (error) {
+      transaction.abort()
+      reject(error)
     }
   })
 }
 
-/**
- * 读取指定查询条件的首页缓存。缓存解析失败会被视为未命中，不影响正常请求。
- */
-export async function readNoticeFeedCache(key: string): Promise<NoticeFeedCacheSnapshot | null> {
-  const memoryEntry = memoryCache.get(key)
-  if (memoryEntry) {
-    remember(memoryEntry)
-    return toSnapshot(memoryEntry)
-  }
-
+/** 只有明确的配额错误才额外淘汰旧记录并重试一次，其他错误保留已有快照。 */
+async function persist(
+  name: string,
+  limit: number,
+  write: (store: IDBObjectStore) => void,
+): Promise<void> {
   const database = await openDatabase()
-  if (!database) return null
-  const entry = await readFromDatabase(database, key)
-  return entry ? toSnapshot(entry) : null
+  if (!database) return
+  const stores = name === STORE_NAME ? [name, PAGE_STORE_NAME] : [name]
+  const save = (store: IDBObjectStore) => {
+    write(store)
+    pruneDatabaseStore(store, limit)
+  }
+  try {
+    await runTransaction(database, stores, save)
+  } catch (error) {
+    if (!isRecord(error) || error.name !== 'QuotaExceededError') return
+    try {
+      await runTransaction(database, stores, (store) => pruneDatabaseStore(store, limit / 2))
+      await runTransaction(database, stores, save)
+    } catch {
+      // 仍然无法写入时保留剩余的离线数据。
+    }
+  }
 }
 
-/** 保存一份已由 API 校验过的首页首批通知。失败时静默降级为无缓存。 */
+/** 所有分块和游标必须来自同一事务；残缺快照不能用于继续翻页。 */
+export async function readNoticeFeedCache(key: string): Promise<NoticeFeedCacheSnapshot | null> {
+  try {
+    const cached = memoryCache.get(key)
+    let header: unknown = cached?.header
+    let pageStore: IDBObjectStore | undefined
+    if (!cached) {
+      const database = await openDatabase()
+      if (!database) return null
+      const transaction = database.transaction([STORE_NAME, PAGE_STORE_NAME])
+      pageStore = transaction.objectStore(PAGE_STORE_NAME)
+      header = await readRecord(transaction.objectStore(STORE_NAME), key)
+    }
+    if (!isRecord(header) || header.key !== key) return null
+    if (!('itemCount' in header)) {
+      const parsed = parseCacheEntry(header, key)
+      if (!parsed) return null
+      remember(memoryCache, key, { header: parsed, pages: [] }, MAX_CACHE_ENTRIES)
+      return toSnapshot(parsed)
+    }
+    const { itemCount, revision } = header
+    if (
+      typeof itemCount !== 'number' || !Number.isSafeInteger(itemCount) ||
+      itemCount <= PAGE_ITEMS || itemCount > MAX_CACHE_ITEMS || typeof revision !== 'string'
+    ) return null
+    const pages = cached?.pages ?? await Promise.all(
+      Array.from({ length: Math.ceil(itemCount / PAGE_ITEMS) }, (_, i) => readRecord(pageStore!, [key, i])),
+    )
+    if (!pages.every((text): text is string => typeof text === 'string')) return null
+    const items: unknown[] = []
+    let chars = 0
+    for (const text of pages) {
+      chars += text.length
+      if (chars > MAX_CACHE_ENTRY_CHARS) return null
+      const page: unknown = JSON.parse(text)
+      if (!Array.isArray(page) || page.length !== Math.min(PAGE_ITEMS, itemCount - items.length)) return null
+      items.push(...page)
+    }
+    const parsed = parseCacheEntry({ ...header, items }, key)
+    if (!parsed || parsed.items.length !== itemCount) return null
+    const { items: notices, ...meta } = parsed
+    remember(memoryCache, key, { header: { ...meta, itemCount, revision }, pages }, MAX_CACHE_ENTRIES)
+    return {
+      ...meta,
+      items: notices,
+      stale: Date.now() - Date.parse(meta.fetchedAt) > NOTICE_FEED_CACHE_MAX_AGE_MS,
+    }
+  } catch {
+    return null
+  }
+}
+
+/** 接受 Home 的合并快照；达到数量或字节上限时保留上一完整恢复点，绝不截断后套用新游标。 */
 export async function writeNoticeFeedCache(entry: NoticeFeedCacheEntry): Promise<void> {
   const parsed = parseCacheEntry({ schemaVersion: CACHE_SCHEMA_VERSION, ...entry }, entry.key)
   if (!parsed) return
-
-  try {
-    if (JSON.stringify(parsed).length > MAX_CACHE_ENTRY_CHARS) return
-  } catch {
-    return
-  }
-
-  remember(parsed)
-  const database = await openDatabase()
-  if (database) {
-    await writeWithQuotaRecovery(database, STORE_NAME, MAX_CACHE_ENTRIES, () =>
-      writeToDatabase(database, parsed),
-    )
-  }
+  const { items, ...meta } = parsed
+  const previous = memoryCache.get(entry.key)
+  const pages: string[] = []
+  let header: CachedFeed['header'] = parsed
+  if (items.length > PAGE_ITEMS) {
+    header = {
+      ...meta,
+      itemCount: items.length,
+      revision: crypto.getRandomValues(new Uint32Array(4)).join('-'),
+    }
+    let chars = JSON.stringify(header).length
+    for (let start = 0; start < items.length; start += PAGE_ITEMS) {
+      const text = JSON.stringify(items.slice(start, start + PAGE_ITEMS))
+      chars += text.length
+      if (chars > MAX_CACHE_ENTRY_CHARS) return
+      pages.push(text)
+    }
+  } else if (JSON.stringify(header).length > MAX_CACHE_ENTRY_CHARS) return
+  remember(memoryCache, entry.key, { header, pages }, MAX_CACHE_ENTRIES)
+  await persist(STORE_NAME, MAX_CACHE_ENTRIES, (store) => {
+    const chunks = store.transaction.objectStore(PAGE_STORE_NAME)
+    const current = store.get(entry.key)
+    store.put(header)
+    current.onsuccess = () => {
+      // 多标签页、被淘汰或上次写入失败时，不能假定库中仍是内存里的前缀。
+      const oldPages = previous && 'revision' in previous.header &&
+        current.result?.revision === previous.header.revision ? previous.pages : null
+      for (const [i, text] of pages.entries()) {
+        if (oldPages?.[i] !== text) chunks.put(text, [entry.key, i])
+      }
+      if (current.result?.itemCount > items.length) {
+        chunks.delete(IDBKeyRange.bound([entry.key, pages.length], [entry.key, Infinity]))
+      }
+    }
+  })
 }
 
 /**
@@ -420,8 +417,15 @@ export async function readNoticeDetailCache(id: string): Promise<NoticeDetailCac
 
   const database = await openDatabase()
   if (!database) return null
-  const entry = await readDetailFromDatabase(database, id)
-  return entry ? toDetailSnapshot(entry) : null
+  try {
+    const store = database.transaction(DETAIL_STORE_NAME).objectStore(DETAIL_STORE_NAME)
+    const entry = parseDetailCacheEntry(await readRecord(store, id), id)
+    if (!entry) return null
+    remember(detailMemoryCache, id, entry, MAX_DETAIL_CACHE_ENTRIES)
+    return toDetailSnapshot(entry)
+  } catch {
+    return null
+  }
 }
 
 /** 保存一份完整、已由 API 校验过的通知详情。 */
@@ -443,56 +447,63 @@ export async function writeNoticeDetailCache(notice: NoticeItem): Promise<void> 
     return
   }
 
-  detailMemoryCache.delete(parsed.id)
-  detailMemoryCache.set(parsed.id, parsed)
-  while (detailMemoryCache.size > MAX_DETAIL_CACHE_ENTRIES) {
-    const oldestId = detailMemoryCache.keys().next().value
-    if (oldestId === undefined) break
-    detailMemoryCache.delete(oldestId)
-  }
-
-  const database = await openDatabase()
-  if (database) {
-    await writeWithQuotaRecovery(database, DETAIL_STORE_NAME, MAX_DETAIL_CACHE_ENTRIES, () =>
-      writeDetailToDatabase(database, parsed),
-    )
-  }
+  remember(detailMemoryCache, parsed.id, parsed, MAX_DETAIL_CACHE_ENTRIES)
+  await persist(DETAIL_STORE_NAME, MAX_DETAIL_CACHE_ENTRIES, (store) => store.put(parsed))
 }
 
-/** 清理详情缓存；首页 feed 缓存保持不变。 */
+/** 收藏时未必打开过详情，独立保存轻量卡片，绝不覆盖完整正文。 */
+export async function writeFavoriteCards(notices: readonly NoticeItem[]): Promise<void> {
+  const fetchedAt = new Date().toISOString()
+  const cards: StoredNoticeDetailCacheEntry[] = []
+  for (const notice of notices) {
+    const card = parseDetailCacheEntry({
+      id: notice.id,
+      notice: { ...notice, cleanContent: '', attachments: [] },
+      fetchedAt,
+      schemaVersion: DETAIL_CACHE_SCHEMA_VERSION,
+    })
+    if (card) cards.push(card)
+  }
+  if (!cards.length) return
+  await persist(CARD_STORE_NAME, MAX_CARD_ENTRIES, (store) => {
+    for (const card of cards) store.put(card)
+  })
+}
+
+export async function readFavoriteCards(ids: readonly string[]): Promise<Map<string, NoticeItem>> {
+  const cards = new Map<string, NoticeItem>()
+  const database = await openDatabase()
+  if (!database || !ids.length) return cards
+  try {
+    const store = database.transaction(CARD_STORE_NAME).objectStore(CARD_STORE_NAME)
+    await Promise.all(ids.map(async (id) => {
+      const card = parseDetailCacheEntry(await readRecord(store, id), id)
+      if (card) cards.set(id, card.notice)
+    }))
+  } catch {
+    // 未命中由调用方逐项提示。
+  }
+  return cards
+}
+
+/** 清理详情及收藏卡片；首页 feed 缓存保持不变。 */
 export async function clearNoticeDetailCache(): Promise<void> {
   detailMemoryCache.clear()
   const database = await openDatabase()
   if (!database) return
-
-  await new Promise<void>((resolve) => {
-    try {
-      const transaction = database.transaction(DETAIL_STORE_NAME, 'readwrite')
-      transaction.objectStore(DETAIL_STORE_NAME).clear()
-      transaction.oncomplete = () => resolve()
-      transaction.onerror = () => resolve()
-      transaction.onabort = () => resolve()
-    } catch {
-      resolve()
-    }
-  })
+  await runTransaction(database, [DETAIL_STORE_NAME, CARD_STORE_NAME], (store) => {
+    store.clear()
+    store.transaction.objectStore(CARD_STORE_NAME).clear()
+  }).catch(() => {})
 }
 
-/** 主要用于设置页或调试场景，清理全部持久化首页缓存。 */
+/** 清理全部持久化首页缓存，包括各查询的分块。 */
 export async function clearNoticeFeedCache(): Promise<void> {
   memoryCache.clear()
   const database = await openDatabase()
   if (!database) return
-
-  await new Promise<void>((resolve) => {
-    try {
-      const transaction = database.transaction(STORE_NAME, 'readwrite')
-      transaction.objectStore(STORE_NAME).clear()
-      transaction.oncomplete = () => resolve()
-      transaction.onerror = () => resolve()
-      transaction.onabort = () => resolve()
-    } catch {
-      resolve()
-    }
-  })
+  await runTransaction(database, [STORE_NAME, PAGE_STORE_NAME], (store) => {
+    store.clear()
+    store.transaction.objectStore(PAGE_STORE_NAME).clear()
+  }).catch(() => {})
 }

@@ -11,13 +11,18 @@ vi.mock('../utils/request', () => ({
 }))
 
 import { resetSourceCatalogStateForTests, useSourceCatalog } from './useSourceCatalog'
-import { clearSourceCatalogCache } from '../utils/sourceCatalogCache'
+import {
+  clearSourceCatalogCache,
+  SOURCE_CATALOG_CACHE_MAX_AGE_MS,
+  writeSourceCatalogCache,
+} from '../utils/sourceCatalogCache'
 
 describe('useSourceCatalog', () => {
   afterEach(async () => {
     resetSourceCatalogStateForTests()
     await clearSourceCatalogCache()
     vi.clearAllMocks()
+    vi.useRealTimers()
   })
 
   it('shares one in-flight request between consumers', async () => {
@@ -67,6 +72,43 @@ describe('useSourceCatalog', () => {
 
     expect(catalog.sourceItems.value).toEqual(SOURCE_CATALOG_FALLBACK)
     expect(catalog.error.value).toContain('已展示内置来源')
+  })
+
+  it('revalidates a network snapshot at expiry, retaining it across a failed refresh', async () => {
+    vi.useFakeTimers()
+    setActivePinia(createPinia())
+    const initial = [{ name: '教务处', group: '校级部门', noticeCount: 20 }]
+    mocks.fetchSources
+      .mockResolvedValueOnce(initial)
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce([])
+    const catalog = useSourceCatalog()
+    await catalog.loadSources()
+    vi.advanceTimersByTime(SOURCE_CATALOG_CACHE_MAX_AGE_MS - 1)
+    await expect(catalog.loadSources()).resolves.toBe(true)
+    vi.advanceTimersByTime(1)
+    await expect(catalog.loadSources()).resolves.toBe(false)
+    expect(catalog.sourceItems.value).toEqual(initial)
+    expect(catalog.error.value).toContain('缓存来源')
+    await expect(catalog.loadSources()).resolves.toBe(false)
+    await expect(catalog.loadSources(true)).resolves.toBe(true)
+    expect(catalog.sourceItems.value).toEqual([])
+  })
+
+  it('does not start a network cooldown when only hydrating a nearly expired cache', async () => {
+    vi.useFakeTimers()
+    setActivePinia(createPinia())
+    await writeSourceCatalogCache({
+      items: [],
+      fetchedAt: new Date(Date.now() - SOURCE_CATALOG_CACHE_MAX_AGE_MS + 1).toISOString(),
+    })
+    const catalog = useSourceCatalog()
+    mocks.fetchSources.mockResolvedValue([{ name: '教务处', group: '校级部门', noticeCount: 21 }])
+    await catalog.loadSources()
+    expect(catalog.origin.value).toBe('cache')
+    vi.advanceTimersByTime(1)
+    await catalog.loadSources()
+    expect(catalog.sourceItems.value[0]?.noticeCount).toBe(21)
   })
 
   it('does not refetch a fresh source snapshot on every page mount', async () => {

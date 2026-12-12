@@ -63,18 +63,32 @@ export function useVirtualGrid(options: UseVirtualGridOptions) {
     scrollMargin.value = Math.max(0, margin)
   }
 
-  // 列数变化时按“顶部第一个通知”保持阅读位置。
-  watch(options.columns, async (nextColumns, previousColumns) => {
-    const topRow = virtualizer.value.getVirtualItems()[0]
-    const topItemIndex = topRow ? topRow.index * previousColumns : 0
-    await nextTick()
-    const nextRowIndex = Math.min(
-      Math.max(0, Math.floor(topItemIndex / Math.max(1, nextColumns))),
-      Math.max(0, rows.value.length - 1),
-    )
-    virtualizer.value.scrollToIndex(nextRowIndex, { align: 'start' })
-    updateScrollMargin()
-  })
+  // 在虚拟器套用新列数之前，用旧行的实测位置定位视口，不能把 overscan 当作可见行。
+  watch(
+    options.columns,
+    async (nextColumns, previousColumns, onCleanup) => {
+      const scroller = options.scrollElement.value
+      if (!scroller || !options.container.value || scroller.scrollTop <= scrollMargin.value) return
+      const topRow = virtualizer.value.getVirtualItemForOffset(scroller.scrollTop)
+      if (!topRow) return
+      const itemIndex = topRow.index * previousColumns
+      const inset = scroller.scrollTop - topRow.start
+      let cancelled = false
+      onCleanup(() => {
+        cancelled = true
+      })
+      await nextTick()
+      if (cancelled || !rows.value.length || options.scrollElement.value !== scroller) return
+      updateScrollMargin()
+      await nextTick()
+      if (cancelled || !options.container.value || options.scrollElement.value !== scroller) return
+      const index = Math.min(Math.floor(itemIndex / Math.max(1, nextColumns)), rows.value.length - 1)
+      const grid = virtualizer.value
+      const target = grid.getOffsetForIndex(index, 'start')
+      if (target) grid.scrollToOffset(target[0] + inset)
+    },
+    { flush: 'sync' },
+  )
 
   watch(
     [options.scrollElement, options.container, () => rows.value.length],

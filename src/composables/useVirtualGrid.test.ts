@@ -1,4 +1,4 @@
-import { createApp, h, nextTick, ref } from 'vue'
+import { createApp, effectScope, h, nextTick, ref } from 'vue'
 import type { App } from 'vue'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { NoticeItem } from '../types/notice'
@@ -49,6 +49,43 @@ describe('useVirtualGrid', () => {
     app?.unmount()
     app = null
     vi.restoreAllMocks()
+  })
+
+  it('anchors the visible row rather than overscan on resize', async ({ onTestFinished }) => {
+    const scroller = document.createElement('div')
+    const container = document.createElement('div')
+    Object.defineProperties(scroller, {
+      clientHeight: { value: 500 },
+      clientWidth: { value: 800 },
+      scrollHeight: { value: 50000 },
+    })
+    vi.spyOn(container, 'getBoundingClientRect').mockImplementation(
+      () => new DOMRect(0, 120 - scroller.scrollTop, 800, 50000),
+    )
+    const columns = ref(4)
+    const scope = effectScope()
+    onTestFinished(() => scope.stop())
+    const grid = scope.run(() => useVirtualGrid({
+      items: ref(Array.from({ length: 300 }, (_, i) => makeNotice(i))),
+      columns,
+      scrollElement: ref(scroller),
+      container: ref(container),
+      estimateRowHeight: 100,
+      overscan: 3,
+    }))!
+    await nextTick()
+    await nextTick()
+    const virtualizer = grid.virtualizer.value
+    virtualizer.resizeItem(2, 250)
+    scroller.scrollTop = 120 + 10 * 100 + 150 + 25
+    scroller.dispatchEvent(new Event('scroll'))
+    expect(grid.virtualRows.value[0]?.index).toBe(7)
+    const scroll = vi.spyOn(virtualizer, 'scrollToOffset').mockImplementation(() => {})
+    columns.value = 2
+    await nextTick()
+    await nextTick()
+    await nextTick()
+    expect(scroll).toHaveBeenCalledWith(120 + 20 * 100 + 25)
   })
 
   it('renders only the visible row range for 300 notices', async () => {

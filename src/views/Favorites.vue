@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useUserSettingsStore } from '../stores/userSettings'
 import type { NoticeItem } from '../types/notice'
@@ -10,13 +10,14 @@ import { loadBatchNotices } from '../composables/useBatchNoticeLoader'
 import { comparePublishDate } from '../utils/date'
 import AppBanner from '../components/AppBanner.vue'
 
-const REQUEST_LIMIT = 1000
+const PAGE_SIZE = 50
 
 const router = useRouter()
 const store = useUserSettingsStore()
 const { isMobile } = useWindowSize()
 
-const notices = ref<NoticeItem[]>([])
+const notices = shallowRef<NoticeItem[]>([])
+const page = ref(1)
 const loading = ref(true)
 const loadError = ref('')
 const selectedFolder = ref<string | null>(null)
@@ -29,59 +30,54 @@ const folderTabs = computed(() => [
   ...store.folders.map((folder) => ({ id: folder.id, name: folder.name })),
 ])
 
-const filteredNotices = computed(() => {
-  const filtered = selectedFolder.value
-    ? notices.value.filter(
-        (notice) => (store.starredFolderMap[notice.id] ?? 'default') === selectedFolder.value,
-      )
-    : notices.value
-  // 置顶通知浮动到列表顶部：最近置顶的排最前，非置顶项保留收藏夹内的发布日期倒序。
-  const pinnedSet = new Set(store.pinnedIds)
-  if (pinnedSet.size === 0) return filtered
-  const pinnedOrder = new Map(store.pinnedIds.map((id, i) => [id, i]))
-  return [...filtered].sort((a, b) => {
-    const pa = pinnedSet.has(a.id)
-    const pb = pinnedSet.has(b.id)
-    if (pa && pb) {
-      return (pinnedOrder.get(b.id) ?? 0) - (pinnedOrder.get(a.id) ?? 0)
-    }
-    if (pa) return -1
-    if (pb) return 1
-    return 0
-  })
+// 先按收藏夹和置顶顺序选 ID，再取一页。较早的收藏不会因为未加载而无法筛选。
+const pinnedOrder = computed(() => new Map(store.pinnedIds.map((id, i) => [id, i + 1])))
+const folderIds = computed(() => {
+  const ids = selectedFolder.value
+    ? store.starredIds.filter((id) => (store.starredFolderMap[id] ?? 'default') === selectedFolder.value)
+    : [...store.starredIds]
+  ids.reverse()
+  const order = pinnedOrder.value
+  if (order.size) ids.sort((a, b) => (order.get(b) ?? 0) - (order.get(a) ?? 0))
+  return ids
 })
+const pageCount = computed(() => Math.ceil(folderIds.value.length / PAGE_SIZE))
+const pageIds = computed(() => folderIds.value.slice((page.value - 1) * PAGE_SIZE, page.value * PAGE_SIZE))
 
 async function loadFavorites(): Promise<void> {
   const rid = ++requestId
   controller?.abort()
+  const ids = pageIds.value
+  const requested = new Set(ids)
+  notices.value = notices.value.filter((notice) => requested.has(notice.id))
+  loadError.value = ''
+  loading.value = ids.length > 0
+  if (!ids.length) return
+
   const ctrl = new AbortController()
   controller = ctrl
-
-  loading.value = true
-  loadError.value = ''
-
   try {
-    const result = await loadBatchNotices(store.starredIds, {
-      maxIds: REQUEST_LIMIT,
-      signal: ctrl.signal,
-      light: true,
-    })
+    const result = await loadBatchNotices(ids, { signal: ctrl.signal, light: true })
     if (ctrl.signal.aborted || rid !== requestId) return
 
-    // 与首页一致：按发布日期倒序，同日按 ID 稳定排序
-    result.items.sort(
+    // 网络重试不清空当前页；部分失败也保留上次成功展示的卡片。
+    const merged = new Map(notices.value.map((notice) => [notice.id, notice]))
+    for (const notice of result.items) {
+      if (requested.has(notice.id)) merged.set(notice.id, notice)
+    }
+    const order = pinnedOrder.value
+    notices.value = Array.from(merged.values()).sort(
       (a, b) =>
+        (order.get(b.id) ?? 0) - (order.get(a.id) ?? 0) ||
         comparePublishDate(a.publishDate, b.publishDate, 'desc') || a.id.localeCompare(b.id),
     )
-    notices.value = result.items
-
     const warnings: string[] = []
     if (result.omittedCount > 0) warnings.push(`仅展示最近 ${REQUEST_LIMIT} 条收藏`)
     if (result.staleFallbackCount > 0) {
       warnings.push(`有 ${result.staleFallbackCount} 条收藏使用缓存数据`)
     }
     if (result.failedCount > 0) warnings.push(`有 ${result.failedCount} 条收藏加载失败`)
-    loadError.value = warnings.join('；')
+    loadError.value = warnings.join('；') || (notices.value.length ? '' : '收藏加载失败')
   } catch (error) {
     if (ctrl.signal.aborted || rid !== requestId) return
     loadError.value = error instanceof Error ? error.message : '收藏加载失败'
@@ -105,11 +101,21 @@ function handleStar(id: string): void {
   notices.value = notices.value.filter((notice) => notice.id !== id)
 }
 
-onMounted(() => {
-  void loadFavorites()
+watch(selectedFolder, () => {
+  page.value = 1
 })
+watch(pageCount, (count) => {
+  page.value = Math.min(page.value, Math.max(1, count))
+})
+watch(pageIds, () => void loadFavorites(), { immediate: true })
 
+function retryOnline(): void {
+  if (loadError.value && !loading.value) void loadFavorites()
+}
+
+onMounted(() => window.addEventListener('online', retryOnline))
 onBeforeUnmount(() => {
+  window.removeEventListener('online', retryOnline)
   requestId += 1
   controller?.abort()
   controller = null
@@ -126,7 +132,7 @@ onBeforeUnmount(() => {
     <v-container fluid class="pa-0">
       <!-- 收藏夹筛选 -->
       <div
-        v-if="!loading && notices.length > 0"
+        v-if="store.starredIds.length"
         class="d-flex flex-wrap align-center ga-2 px-4 pt-3"
         role="tablist"
         aria-label="按收藏夹筛选"
@@ -167,13 +173,14 @@ onBeforeUnmount(() => {
       </AppBanner>
 
       <!-- 骨架屏 -->
-      <SkeletonLoader v-if="loading" type="card" />
+      <SkeletonLoader v-if="loading && !notices.length" type="card" />
+      <div v-else-if="loading" role="status" class="text-center pt-3">正在更新收藏…</div>
 
       <!-- 卡片网格（与首页一致） -->
-      <div v-else-if="notices.length > 0" class="pa-4">
+      <div v-if="notices.length > 0" class="pa-4">
         <v-row>
           <v-col
-            v-for="notice in filteredNotices"
+            v-for="notice in notices"
             :key="notice.id"
             cols="12"
             :sm="isMobile ? 12 : 6"
@@ -191,19 +198,20 @@ onBeforeUnmount(() => {
           </v-col>
         </v-row>
 
-        <!-- 筛选后为空 -->
-        <v-card v-if="filteredNotices.length === 0" flat class="text-center pa-8 bg-transparent">
-          <v-icon size="48" color="grey" class="mb-2">$folder</v-icon>
-          <v-card-title class="text-medium-emphasis">该收藏夹暂无通知</v-card-title>
-        </v-card>
       </div>
-
-      <!-- 无任何收藏 -->
-      <div v-else class="empty-state">
+      <div v-else-if="!store.starredIds.length" class="empty-state">
         <v-icon size="64" color="grey" class="mb-2">$starOutline</v-icon>
         <div class="text-title-large text-medium-emphasis">暂无收藏通知</div>
         <div class="text-body-small text-medium-emphasis mt-1">去首页点击星标收藏通知</div>
       </div>
+      <div v-else-if="!folderIds.length" class="empty-state">该收藏夹暂无通知</div>
+      <div v-else-if="!loading" class="empty-state">暂时无法显示本页收藏，请检查网络后重试。</div>
+
+      <nav v-if="pageCount > 1" aria-label="收藏分页" class="d-flex justify-center align-center ga-3 pa-3">
+        <v-btn variant="text" :disabled="page === 1" @click="page--">上一页</v-btn>
+        <span aria-live="polite">第 {{ page }} / {{ pageCount }} 页</span>
+        <v-btn variant="text" :disabled="page >= pageCount" @click="page++">下一页</v-btn>
+      </nav>
     </v-container>
   </div>
 </template>
