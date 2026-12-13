@@ -43,13 +43,9 @@ String buildCalendarIcs(
     throw const FormatException('导出日历的结束日期早于开始日期');
   }
   final snapshot = (generatedAt ?? DateTime.now()).toUtc();
-  final stamp =
-      '${snapshot.toIso8601String().replaceAll('-', '').replaceAll(':', '').split('.').first}Z';
-  // CalendarEntry has no revision. Match the web snapshot revision (RFC INTEGER).
-  final sequence = snapshot
-      .difference(DateTime.utc(2000))
-      .inSeconds
-      .clamp(0, 2147483647);
+  String utcStamp(DateTime value) =>
+      '${value.toUtc().toIso8601String().replaceAll('-', '').replaceAll(':', '').split('.').first}Z';
+  final stamp = utcStamp(snapshot);
   final lines = <String>[
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
@@ -60,6 +56,11 @@ String buildCalendarIcs(
   final emitted = <String>{};
   for (final entry in entries) {
     final publishDate = entry.publishDate;
+    final modified = entry.updatedAt == null ? null : DateTime.parse(entry.updatedAt!).toUtc();
+    // Match the calendar feed's epoch; legacy servers expose only the snapshot.
+    final sequence = (modified?.difference(DateTime.utc(2000)).inSeconds ?? entry.revision ??
+        snapshot.difference(DateTime.utc(2000)).inSeconds)
+        .clamp(0, 2147483647);
     final dates = <(String, String)>[
       if (publishDate != null && publishDate != entry.deadline)
         ('publish', publishDate),
@@ -77,7 +78,7 @@ String buildCalendarIcs(
         'BEGIN:VEVENT',
         'UID:${_escape(uid)}',
         'DTSTAMP:$stamp',
-        'LAST-MODIFIED:$stamp',
+        'LAST-MODIFIED:${utcStamp(modified ?? snapshot)}',
         'SEQUENCE:$sequence',
         'DTSTART;VALUE=DATE:${value.replaceAll('-', '')}',
         'DTEND;VALUE=DATE:${dateOnly(nextDate).replaceAll('-', '')}',

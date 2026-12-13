@@ -81,6 +81,8 @@ void main() {
     const entry = CalendarEntry(
       id: 'same',
       title: '当日截止',
+      revision: 12,
+      updatedAt: '2026-10-29T08:00:00+08:00',
       source: '学院',
       publishDate: '2026-10-30',
       deadline: '2026-10-30',
@@ -107,6 +109,8 @@ void main() {
           CalendarEntry(
             id: 'same',
             title: '延期',
+            revision: 13,
+            updatedAt: '2026-10-29T18:00:00Z',
             source: '学院',
             publishDate: '2026-10-30',
             deadline: '2026-10-31',
@@ -121,7 +125,17 @@ void main() {
     expect(postponed, contains('UID:same-publish@notifai'));
     int revision(String ics) =>
         int.parse(RegExp(r'SEQUENCE:(\d+)').firstMatch(ics)![1]!);
-    expect(revision(postponed), greaterThan(revision(result)));
+    final initial = DateTime.utc(2026, 10, 29).difference(DateTime.utc(2000)).inSeconds;
+    expect(revision(result), initial);
+    expect(revision(postponed), initial + 18 * 3600);
+    expect(postponed, contains('LAST-MODIFIED:20261029T180000Z'));
+    final repeated = buildCalendarIcs(const [entry], rangeStart: '2026-10-30',
+      rangeEnd: '2026-10-30', generatedAt: DateTime.utc(2026, 11));
+    expect(revision(repeated), initial);
+    final noTimestamp = CalendarEntry.fromJson({...entry.toJson(), 'updatedAt': null});
+    expect(revision(buildCalendarIcs([noTimestamp], rangeStart: '2026-10-30',
+        rangeEnd: '2026-10-30')), 12);
+    expect(repeated, contains('LAST-MODIFIED:20261029T000000Z'));
   });
 
   test('escapes injection, folds UTF-8 octets and emits CRLF only', () {

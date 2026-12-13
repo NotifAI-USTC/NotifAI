@@ -38,6 +38,7 @@ class _CalendarActions extends PlatformActions {
   _CalendarActions() : super(webBaseUrl: defaultWebBase);
 
   ({String start, String end, String entryId})? exported;
+  List<CalendarEntry> exportedEntries = const [];
 
   @override
   Future<void> exportCalendar(
@@ -45,7 +46,8 @@ class _CalendarActions extends PlatformActions {
     required String rangeStart,
     required String rangeEnd,
   }) async {
-    exported = (start: rangeStart, end: rangeEnd, entryId: entries.single.id);
+    exportedEntries = entries;
+    exported = (start: rangeStart, end: rangeEnd, entryId: entries.first.id);
   }
 }
 
@@ -89,7 +91,8 @@ void main() {
       MaterialApp(home: CalendarScreen(services: services)),
     );
     await tester.pumpAndSettle();
-    expect(find.textContaining('本月通知超过 500 条'), findsOneWidget);
+    expect(find.textContaining('日历数据已截断'), findsOneWidget);
+    expect(find.textContaining('暂不能导出'), findsOneWidget);
     expect(find.textContaining('共 501 条'), findsOneWidget);
 
     await tester.tap(find.byTooltip('下一月'));
@@ -99,6 +102,57 @@ void main() {
     expect(find.textContaining('共 501 条'), findsOneWidget);
   });
 
+  testWidgets('统计同日发布和截止，导出同一订阅范围且仅保留截止事件', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(800, 1200));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.runAsync(() => settings.update(settings.value.copyWith(
+      subscriptionMode: 'custom', subscribedDepts: ['教务处'])));
+    repository.results.add(const CalendarResult(entries: [
+      CalendarEntry(id: 'first', title: '考试报名', source: '教务处',
+        publishDate: '2026-10-02', deadline: '2026-10-03', revision: 9),
+      CalendarEntry(id: 'same', title: '当天截止', source: '图书馆',
+        publishDate: '2026-10-02', deadline: '2026-10-02'),
+    ], total: 2, truncated: false));
+    final actions = _CalendarActions();
+    await tester.pumpWidget(MaterialApp(home: CalendarScreen(
+      clock: () => DateTime(2026, 10, 2),
+      services: AppServices(store: store, repository: repository, settings: settings,
+        actions: actions, reminders: services.reminders))));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('发布 2 · 截止 1'), findsOneWidget);
+    await tester.tap(find.text('导出可见范围 ICS'));
+    await tester.pumpAndSettle();
+    expect(actions.exportedEntries.map((entry) => entry.id), unorderedEquals(['first', 'same']));
+    await tester.tap(find.text('仅截止'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('仅订阅来源'));
+    await tester.pumpAndSettle();
+    expect(find.text('当天截止'), findsNothing);
+    await tester.tap(find.text('导出可见范围 ICS'));
+    await tester.pumpAndSettle();
+    final only = actions.exportedEntries.single;
+    expect(only.publishDate, isNull);
+    expect(only.deadline, '2026-10-03');
+    expect(only.revision, 9);
+  });
+
+  testWidgets('跨午夜及恢复前台时自动切换到新的本地月份', (tester) async {
+    var now = DateTime(2026, 10, 31, 23, 59, 59);
+    repository.results.addAll(List.filled(3, const CalendarResult(
+        entries: [], total: 0, truncated: false)));
+    await tester.pumpWidget(MaterialApp(home: CalendarScreen(services: services, clock: () => now)));
+    await tester.pumpAndSettle();
+    expect(find.text('2026年10月'), findsOneWidget);
+    now = DateTime(2026, 11);
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    expect(find.text('2026年11月'), findsOneWidget);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    now = DateTime(2026, 12);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.text('2026年12月'), findsOneWidget);
+  });
   testWidgets('先显示对应月或周的缓存，离线时按实际日期范围导出', (tester) async {
     await tester.binding.setSurfaceSize(const Size(800, 1200));
     addTearDown(() => tester.binding.setSurfaceSize(null));

@@ -16,6 +16,7 @@ import 'detail.dart';
 
 part 'organizer/preferences.dart';
 part 'organizer/collections.dart';
+part 'organizer/calendar.dart';
 part 'organizer/user.dart';
 
 class _PageBody extends StatelessWidget {

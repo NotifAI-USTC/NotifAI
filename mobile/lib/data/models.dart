@@ -270,6 +270,33 @@ class NoticeAttachment {
   Map<String, dynamic> toJson() => {'name': name, 'url': url};
 }
 
+String? _sourceId(Object? value) {
+  if (value == null) return null;
+  if (value is! String || !RegExp(r'^[A-Za-z0-9_-]{1,200}$').hasMatch(value)) {
+    throw const DataValidationException('来源 ID 格式无效');
+  }
+  return value;
+}
+
+String? _choice(Object? value, Set<String> choices) {
+  if (value == null) return null;
+  if (value is! String || !choices.contains(value)) {
+    throw const DataValidationException('不支持的通知字段值');
+  }
+  return value;
+}
+
+const matchFieldNames = {
+  'title': '标题',
+  'source': '来源',
+  'aiSummary': '摘要',
+  'cleanContent': '正文',
+};
+const noticeSortNames = {
+  'latest': '最新发布',
+  'relevance': '相关度',
+  'deadline': '截止日期',
+};
 class Notice {
   Notice({
     required this.id,
@@ -285,6 +312,16 @@ class Notice {
     this.contentType,
     this.firstSeen,
     this.lastCrawl,
+    this.sourceId,
+    this.canonicalId,
+    this.analysisStatus,
+    this.analysisDetails,
+    this.revision,
+    this.metadataUpdatedAt,
+    this.contentUpdatedAt,
+    this.analysisUpdatedAt,
+    this.matchField,
+    this.matchSnippet,
     List<String> categories = const [],
     List<NoticeAttachment> attachments = const [],
   }) : categories = List.unmodifiable(categories),
@@ -298,6 +335,10 @@ class Notice {
       originUrl,
       cleanContent;
   final String? publishDate, deadline, contentType, firstSeen, lastCrawl;
+  final int? revision;
+  final Map<String, dynamic>? analysisDetails;
+  final String? sourceId, canonicalId, analysisStatus, metadataUpdatedAt,
+      contentUpdatedAt, analysisUpdatedAt, matchField, matchSnippet;
   final List<String> categories;
   final List<NoticeAttachment> attachments;
   factory Notice.fromJson(Object? json) {
@@ -331,6 +372,18 @@ class Notice {
       attachments: rawAttachments.map(NoticeAttachment.fromJson).toList(),
       firstSeen: validatedTimestamp(r['firstSeen']),
       lastCrawl: validatedTimestamp(r['lastCrawl']),
+      sourceId: _sourceId(r['sourceId']),
+      canonicalId: r['canonicalId'] == null ? null : validatedNoticeId(r['canonicalId']),
+      analysisDetails: r['analysisDetails'] == null ? null : Map.unmodifiable(validatedRecord(r['analysisDetails'])),
+      analysisStatus: _choice(r['analysisStatus'], const {
+        'pending', 'failed', 'unavailable', 'completed', 'needs_review',
+      }),
+      revision: r['revision'] == null ? null : validatedCount(r['revision']),
+      metadataUpdatedAt: validatedTimestamp(r['metadataUpdatedAt']),
+      contentUpdatedAt: validatedTimestamp(r['contentUpdatedAt']),
+      analysisUpdatedAt: validatedTimestamp(r['analysisUpdatedAt']),
+      matchField: _choice(r['matchField'], matchFieldNames.keys.toSet()),
+      matchSnippet: r['matchSnippet'] == null ? null : _text(r['matchSnippet'], '命中片段', 2048),
     );
   }
   Map<String, dynamic> toJson() => {
@@ -349,6 +402,16 @@ class Notice {
     'attachments': attachments.map((a) => a.toJson()).toList(),
     'firstSeen': firstSeen,
     'lastCrawl': lastCrawl,
+    if (sourceId != null) 'sourceId': sourceId,
+    if (canonicalId != null) 'canonicalId': canonicalId,
+    if (analysisStatus != null) 'analysisStatus': analysisStatus,
+    if (analysisDetails != null) 'analysisDetails': analysisDetails,
+    if (revision != null) 'revision': revision,
+    if (metadataUpdatedAt != null) 'metadataUpdatedAt': metadataUpdatedAt,
+    if (contentUpdatedAt != null) 'contentUpdatedAt': contentUpdatedAt,
+    if (analysisUpdatedAt != null) 'analysisUpdatedAt': analysisUpdatedAt,
+    if (matchField != null) 'matchField': matchField,
+    if (matchSnippet != null) 'matchSnippet': matchSnippet,
   };
 }
 
@@ -388,18 +451,21 @@ class NoticePage {
     required List<Notice> items,
     required this.total,
     this.nextCursor,
+    this.snapshot,
     this.invalidItemCount = 0,
     int? rawItemCount,
   }) : items = List.unmodifiable(items),
        rawItemCount = rawItemCount ?? items.length + invalidItemCount;
   final List<Notice> items;
-  final int total, invalidItemCount, rawItemCount;
-  final String? nextCursor;
+  final int? total;
+  final int invalidItemCount, rawItemCount;
+  final String? nextCursor, snapshot;
   factory NoticePage.fromJson(Object? json) {
     final r = validatedRecord(json);
     final rows = validatedRows(r['items'], Notice.fromJson, (n) => n.id);
-    final total = validatedCount(r['total'], max: 10000000);
-    if (total < rows.items.length) {
+    final total = r.containsKey('total') && r['total'] == null
+        ? null : validatedCount(r['total'], max: 10000000);
+    if (total != null && total < rows.items.length) {
       throw const DataValidationException('总数小于实际通知数量');
     }
     final cursor = r['nextCursor'] == null
@@ -409,6 +475,7 @@ class NoticePage {
       items: rows.items,
       total: total,
       nextCursor: cursor,
+      snapshot: validatedTimestamp(r['snapshot']),
       invalidItemCount: rows.invalidItemCount,
       rawItemCount: rows.rawItemCount,
     );
@@ -417,6 +484,7 @@ class NoticePage {
     'items': items.map((n) => n.toJson()).toList(),
     'total': total,
     'nextCursor': nextCursor,
+    if (snapshot != null) 'snapshot': snapshot,
   };
 }
 
@@ -487,13 +555,20 @@ class CalendarEntry {
     required this.publishDate,
     this.deadline,
     this.contentType,
+    this.sourceId,
+    this.revision,
+    this.updatedAt,
   });
   final String id, title, source;
-  final String? publishDate, deadline, contentType;
+  final String? publishDate, deadline, contentType, sourceId, updatedAt;
+  final int? revision;
   factory CalendarEntry.fromJson(Object? json) {
     final r = validatedRecord(json);
     return CalendarEntry(
       id: validatedNoticeId(r['id']),
+      sourceId: _sourceId(r['sourceId']),
+      revision: r['revision'] == null ? null : validatedCount(r['revision']),
+      updatedAt: validatedTimestamp(r['updatedAt']),
       title: _text(r['title'], '标题', 500),
       source: normalizeSource(_text(r['source'], '来源', 200)),
       publishDate: _optionalDate(r['publishDate']),
@@ -508,6 +583,9 @@ class CalendarEntry {
     'publishDate': publishDate,
     'deadline': deadline,
     'contentType': contentType,
+    if (sourceId != null) 'sourceId': sourceId,
+    if (revision != null) 'revision': revision,
+    if (updatedAt != null) 'updatedAt': updatedAt,
   };
 }
 
@@ -519,6 +597,9 @@ class DeadlineEntry extends CalendarEntry {
     required super.publishDate,
     required String deadline,
     super.contentType,
+    super.sourceId,
+    super.revision,
+    super.updatedAt,
     this.aiSummary = '',
     this.targetAudience = '',
   }) : super(deadline: deadline);
@@ -535,6 +616,9 @@ class DeadlineEntry extends CalendarEntry {
       publishDate: entry.publishDate,
       deadline: _date(r['deadline']),
       contentType: entry.contentType,
+      sourceId: entry.sourceId,
+      revision: entry.revision,
+      updatedAt: entry.updatedAt,
       aiSummary: _optionalText(r['aiSummary'], 10000),
       targetAudience: _optionalText(r['targetAudience'], 2000),
     );
@@ -552,13 +636,15 @@ class CalendarResult {
     required this.entries,
     required this.total,
     required this.truncated,
+    this.nextCursor,
   });
   final List<CalendarEntry> entries;
   final int total;
   final bool truncated;
-  factory CalendarResult.fromJson(Object? json) {
+  final String? nextCursor;
+  factory CalendarResult.fromJson(Object? json, {int max = 500}) {
     final r = validatedRecord(json);
-    final rows = validatedRows(r['items'], CalendarEntry.fromJson, (n) => n.id);
+    final rows = validatedRows(r['items'], CalendarEntry.fromJson, (n) => n.id, max: max);
     final total = r['total'] == null
         ? rows.items.length
         : validatedCount(r['total'], max: 10000000);
@@ -571,7 +657,9 @@ class CalendarResult {
     return CalendarResult(
       entries: rows.items,
       total: total,
-      truncated: r['truncated'] == true,
+      truncated: r['truncated'] == true || rows.invalidItemCount != 0 ||
+          r['nextCursor'] != null,
+      nextCursor: r['nextCursor'] == null ? null : _text(r['nextCursor'], '日历光标', 4096),
     );
   }
 }
@@ -628,6 +716,13 @@ class NoticeQuery {
     this.dateFrom,
     this.dateTo,
     List<String> sources = const [],
+    List<String> sourceIds = const [],
+    this.sort = 'latest',
+    this.includeUnanalyzed = false,
+    this.includeTotal = true,
+    this.includeSnippet = false,
+    this.synonyms = false,
+    this.snapshot,
     List<String> categories = const [],
     List<String> excludeIds = const [],
     this.hasDeadline,
@@ -637,21 +732,25 @@ class NoticeQuery {
     this.light = true,
   }) : source = source == null ? null : normalizeSource(source),
        sources = List.unmodifiable(sources.map(normalizeSource)),
+       sourceIds = List.unmodifiable(sourceIds),
        categories = List.unmodifiable(categories),
        excludeIds = List.unmodifiable(excludeIds);
   final String? keyword, source, contentType, dateFrom, dateTo, cursor;
-  final List<String> sources, categories, excludeIds;
+  final List<String> sources, sourceIds, categories, excludeIds;
+  final String? snapshot;
+  final String sort;
+  final bool includeTotal, includeSnippet, includeUnanalyzed, synonyms;
   final bool? hasDeadline;
   final int page, pageSize;
   final bool light;
   Map<String, dynamic> toParameters() {
     if (page < 1 ||
-        page > 9007199254740991 ||
+        page > 2147483647 ||
         pageSize < 1 ||
         pageSize > 1000) {
       throw const DataValidationException('page 或 pageSize 超出有效范围');
     }
-    if (sources.length > 100 ||
+    if (sources.length > 2000 || sourceIds.length > 2000 ||
         categories.length > 17 ||
         excludeIds.length > 500) {
       throw const DataValidationException('查询数组长度超限');
@@ -661,7 +760,19 @@ class NoticeQuery {
       'pageSize': '$pageSize',
       'light': '$light',
     };
-    if (keyword != null) params['keyword'] = _text(keyword, '关键词', 200);
+    if (!noticeSortNames.containsKey(sort)) {
+      throw const DataValidationException('排序方式无效');
+    }
+    if (sort != 'latest') params['sort'] = sort;
+    if (snapshot != null) params['snapshot'] = validatedTimestamp(snapshot);
+    if (includeUnanalyzed) params['includeUnanalyzed'] = 'true';
+    if (!includeTotal) params['includeTotal'] = 'false';
+    if (includeSnippet) params['includeSnippet'] = 'true';
+    if (synonyms) params['synonyms'] = 'true';
+    if (keyword != null) params['keyword'] = _text(keyword, '关键词', 512);
+    if (sourceIds.isNotEmpty) {
+      params['sourceIds[]'] = sourceIds.map((id) => _sourceId(id)!).toSet().toList();
+    }
     if (source != null) {
       params['source'] = normalizeSource(_text(source, '来源', 200));
     }
@@ -701,7 +812,7 @@ class NoticeQuery {
     final params = toParameters()
       ..remove('page')
       ..remove('cursor');
-    for (final key in ['sources[]', 'categories[]', 'excludeIds[]']) {
+    for (final key in ['sources[]', 'sourceIds[]', 'categories[]', 'excludeIds[]']) {
       if (params[key] is List<String>) (params[key] as List<String>).sort();
     }
     return jsonEncode(params);
@@ -714,6 +825,13 @@ class NoticeQuery {
     Object? dateFrom = _unchanged,
     Object? dateTo = _unchanged,
     List<String>? sources,
+    List<String>? sourceIds,
+    String? sort,
+    bool? synonyms,
+    bool? includeSnippet,
+    bool? includeTotal,
+    bool? includeUnanalyzed,
+    Object? snapshot = _unchanged,
     List<String>? categories,
     List<String>? excludeIds,
     Object? hasDeadline = _unchanged,
@@ -732,6 +850,13 @@ class NoticeQuery {
         : dateFrom as String?,
     dateTo: identical(dateTo, _unchanged) ? this.dateTo : dateTo as String?,
     sources: sources ?? this.sources,
+    sourceIds: sourceIds ?? this.sourceIds,
+    sort: sort ?? this.sort,
+    synonyms: synonyms ?? this.synonyms,
+    includeSnippet: includeSnippet ?? this.includeSnippet,
+    includeTotal: includeTotal ?? this.includeTotal,
+    includeUnanalyzed: includeUnanalyzed ?? this.includeUnanalyzed,
+    snapshot: identical(snapshot, _unchanged) ? this.snapshot : snapshot as String?,
     categories: categories ?? this.categories,
     excludeIds: excludeIds ?? this.excludeIds,
     hasDeadline: identical(hasDeadline, _unchanged)

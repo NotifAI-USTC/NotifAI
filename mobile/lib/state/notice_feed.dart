@@ -8,10 +8,16 @@ import '../data/notice_repository.dart';
 import 'recommendations.dart';
 import 'user_settings.dart';
 
+enum FeedScope { following, all, discover }
+
 class FeedFilters {
   const FeedFilters({
     this.keyword = '',
     this.source,
+    this.sourceId,
+    this.allSources = false,
+    this.synonyms = false,
+    this.sort = 'latest',
     this.contentType,
     this.categories = const [],
     this.dateFrom,
@@ -21,13 +27,15 @@ class FeedFilters {
     this.isStarred,
     this.tags = const [],
   });
-  final String keyword;
-  final String? source, contentType, dateFrom, dateTo;
+  final String keyword, sort;
+  final bool allSources, synonyms;
+  final String? source, sourceId, contentType, dateFrom, dateTo;
   final List<String> categories, tags;
   final bool? hasDeadline, isRead, isStarred;
 
   bool get hasConstraints =>
       source != null ||
+      sourceId != null || allSources || synonyms || sort != 'latest' ||
       contentType != null ||
       categories.isNotEmpty ||
       dateFrom != null ||
@@ -53,6 +61,10 @@ class NoticeFeed extends ChangeNotifier {
   final RecommendationController? recommendations;
   final List<Notice> _items = [];
   FeedFilters? filters;
+  FeedScope scope = FeedScope.following;
+  bool _ignoreHidden = false;
+  bool get ignoringHidden => _ignoreHidden;
+  String? _snapshot;
   String keyword = '';
   String? error, cacheMessage;
   String? feedbackError;
@@ -67,7 +79,18 @@ class NoticeFeed extends ChangeNotifier {
   List<Notice> _recommendationItems = const [];
   bool _feedbackEnabled = false;
   List<Notice> get loaded => List.unmodifiable(_items);
-  bool get isBrowsingDefault => filters == null && keyword.trim().isEmpty;
+  bool get isBrowsingDefault => scope == FeedScope.following &&
+      filters == null && keyword.trim().isEmpty;
+  bool get discovering => scope == FeedScope.discover && filters == null && keyword.trim().isEmpty;
+  bool get useRecommendations => isBrowsingDefault || discovering;
+  bool get followsSubscriptions => scope == FeedScope.following && filters?.allSources != true;
+  bool get emptySubscription => followsSubscriptions && subscribedSources?.isEmpty == true;
+
+  Future<void> switchScope(FeedScope next, {bool clearHidden = false}) async {
+    scope = next;
+    _ignoreHidden = clearHidden;
+    await apply(null);
+  }
 
   // null means all sources; an empty custom intersection means no results.
   List<String>? get subscribedSources {
@@ -94,6 +117,8 @@ class NoticeFeed extends ChangeNotifier {
     return jsonEncode([
       settings.profileVersion,
       subscribedSources,
+      if (subscribedSources case final sources?)
+        [for (final name in sources) repository.liveSourceIds[name]],
       p.categoryMode,
       p.subscribedCategories,
       p.blacklistKeywords,
@@ -162,14 +187,28 @@ class NoticeFeed extends ChangeNotifier {
 
   NoticeQuery get query {
     final p = settings.value;
+    final f = filters;
+    final inherited = followsSubscriptions && p.categoryMode == 'custom' &&
+        (f?.categories.isEmpty ?? true);
+    final term = keyword.trim();
+    final single = f?.source != null || f?.sourceId != null;
+    // The API unions source, sources and sourceIds. An explicit selection must
+    // never be widened by appending all subscribed sources.
+    final names = followsSubscriptions && !single ? subscribedSources ?? const <String>[] : const <String>[];
+    final ids = repository.liveSourceIds;
+    final selectedId = f?.sourceId ?? ids[f?.source];
     return NoticeQuery(
-      keyword: keyword.trim().isEmpty ? null : keyword.trim(),
-      source: filters?.source,
-      contentType: filters?.contentType,
-      categories:
-          filters?.categories ??
-          (p.categoryMode == 'custom' ? p.subscribedCategories : const []),
-      sources: subscribedSources ?? const [],
+      keyword: term.isEmpty ? null : term,
+      includeSnippet: term.isNotEmpty,
+      synonyms: term.isNotEmpty && f?.synonyms == true,
+      sort: f?.sort ?? 'latest',
+      includeTotal: false,
+      source: f?.source,
+      sourceIds: [if (selectedId != null) selectedId, for (final name in names) ?ids[name]],
+      contentType: f?.contentType,
+      categories: inherited ? p.subscribedCategories : f?.categories ?? const [],
+      includeUnanalyzed: inherited,
+      sources: names,
       dateFrom: filters?.dateFrom,
       dateTo: filters?.dateTo,
       hasDeadline: filters?.hasDeadline,
@@ -182,11 +221,11 @@ class NoticeFeed extends ChangeNotifier {
 
   bool _hiddenOnDefault(String id) =>
       _hiddenReadIds.contains(id) ||
-      (recommendations?.isDismissedForFeed(id) == true && isBrowsingDefault);
+      (recommendations?.isDismissedForFeed(id) == true && useRecommendations);
 
   bool _blacklisted(Notice n) {
     final words = settings.value.blacklistKeywords;
-    if (words.isEmpty) return false;
+    if (_ignoreHidden || words.isEmpty) return false;
     final text = '${n.title} ${normalizeSource(n.source)} ${n.aiSummary}'
         .toLowerCase();
     return words.any((word) => text.contains(word.toLowerCase()));
@@ -197,9 +236,11 @@ class NoticeFeed extends ChangeNotifier {
     final p = settings.value;
     // The server searches full content; light responses omit that content, so
     // keyword matches cannot be rechecked against only the visible fields.
-    return (q.source == null || normalizeSource(n.source) == q.source) &&
-        (q.sources.isEmpty || q.sources.contains(normalizeSource(n.source))) &&
-        (q.categories.isEmpty || n.categories.any(q.categories.contains)) &&
+    final name = normalizeSource(n.source);
+    return ((q.source == null && q.sources.isEmpty && q.sourceIds.isEmpty) ||
+            name == q.source || q.sources.contains(name) || q.sourceIds.contains(n.sourceId)) &&
+        (q.categories.isEmpty || (q.includeUnanalyzed && n.categories.isEmpty) ||
+            n.categories.any(q.categories.contains)) &&
         (q.contentType == null || n.contentType == q.contentType) &&
         (q.dateFrom == null ||
             (n.publishDate != null &&
@@ -213,29 +254,30 @@ class NoticeFeed extends ChangeNotifier {
         (filters?.isStarred == null ||
             p.starredIds.contains(n.id) == filters!.isStarred) &&
         !_blacklisted(n) &&
-        (filters?.tags.every(
-              (tag) => (p.customTags[n.id] ?? const []).contains(tag),
-            ) ??
-            true);
+        ((filters?.tags.isEmpty ?? true) ||
+            filters!.tags.any((p.customTags[n.id] ?? const <String>[]).contains));
   }
 
   List<Notice> get visible {
-    final featured = isBrowsingDefault && _feedbackEnabled
+    final q = query;
+    final featured = useRecommendations && _feedbackEnabled
         ? [
             for (final item in _recommendationItems)
-              if (!_hiddenOnDefault(item.id) && !_blacklisted(item)) item,
+              if (discovering
+                  ? !_hiddenOnDefault(item.id) && !_blacklisted(item)
+                  : !emptySubscription && _matches(item, q)) item,
           ]
         : const <Notice>[];
     final featuredIds = featured.isEmpty
         ? const <String>{}
         : {for (final item in featured) item.id};
-    final q = query;
     final entries = [
       ...featured,
-      if (subscribedSources?.isEmpty != true)
+      if (!emptySubscription && !discovering)
         for (final item in _items)
           if (!featuredIds.contains(item.id) && _matches(item, q)) item,
     ];
+    if (!isBrowsingDefault || settings.value.pinnedIds.isEmpty) return entries;
     final order = {for (var i = 0; i < entries.length; i++) entries[i].id: i};
     final pins = {
       for (var i = 0; i < settings.value.pinnedIds.length; i++)
@@ -252,11 +294,15 @@ class NoticeFeed extends ChangeNotifier {
   }
 
   Future<void> search(String text) async {
+    if (scope == FeedScope.discover && text.trim().isNotEmpty) scope = FeedScope.all;
     keyword = text;
     await refresh(useCache: true, clear: true);
   }
 
   Future<void> apply(FeedFilters? next) async {
+    if (next != null && (next.hasConstraints || next.keyword.trim().isNotEmpty)) {
+      scope = next.allSources ? FeedScope.all : FeedScope.following;
+    }
     filters = next?.hasConstraints == true ? next : null;
     keyword = next?.keyword ?? '';
     _preferenceKey = _preferencesKey();
@@ -270,13 +316,13 @@ class NoticeFeed extends ChangeNotifier {
         ? settings.value.readIds.toSet()
         : const {};
     feedbackError = null;
-    if (isBrowsingDefault) {
+    if (useRecommendations) {
       recommendations?.beginFeedRefresh();
       if (recommendations case final controller?) {
         unawaited(Future.microtask(controller.refreshRecommendations));
       }
     }
-    if (subscribedSources?.isEmpty == true) {
+    if (discovering || emptySubscription) {
       // Omitting sources[] would otherwise request every source.
       _items.clear();
       total = invalidItemCount = 0;
@@ -292,18 +338,40 @@ class NoticeFeed extends ChangeNotifier {
     scanPaused = false;
     if (clear) {
       _items.clear();
-      total = 0;
+      total = invalidItemCount = 0;
+      finished = false;
+      _cursor = _snapshot = null;
+      _cursorMode = false;
+      _nextPage = 1;
       cacheMessage = null;
     }
     _notify();
     if (useCache && _items.isEmpty) {
       try {
-        final cached = await repository.cachedFeed(q);
+        var cached = await repository.cachedFeed(q);
+        if (cached == null && q.sources.isNotEmpty && q.sourceIds.isEmpty) {
+          // A cold offline start has no live IDs. Recover the identical query
+          // key from the last catalog without excluding any saved source.
+          final catalog = await repository.cachedSources();
+          if (!_current(generation)) return;
+          if (catalog != null) {
+            final names = q.sources.toSet();
+            final ids = [for (final item in catalog.value) if (names.contains(item.name)) ?item.id];
+            if (ids.isNotEmpty) cached = await repository.cachedFeed(q.copyWith(sourceIds: ids));
+          }
+        }
+        if (cached == null && q.sort == 'latest' && !q.synonyms && q.sourceIds.isEmpty) {
+          // Older snapshots requested a count, did not ask for snippets and
+          // may not include the unclassified rows. They are still useful offline.
+          cached = await repository.cachedFeed(q.copyWith(
+              includeTotal: true, includeSnippet: false, includeUnanalyzed: false));
+        }
         if (!_current(generation)) return;
         if (cached != null) {
           _items.addAll(cached.value.items);
           unawaited(_loadFeedback(cached.value.items));
-          total = cached.value.total;
+          total = cached.value.total ?? cached.value.items.length;
+          invalidItemCount = cached.value.invalidItemCount;
           cacheMessage =
               '显示${cached.stale ? '较旧的' : ''}本地缓存（${cached.savedAt.toLocal().toString().substring(0, 16)}）。';
           _notify();
@@ -329,7 +397,7 @@ class NoticeFeed extends ChangeNotifier {
     if (isBrowsingDefault && _feedbackEnabled) return true;
     final f = filters;
     final preferences = settings.value;
-    if (preferences.blacklistKeywords.isNotEmpty) return true;
+    if (!_ignoreHidden && preferences.blacklistKeywords.isNotEmpty) return true;
     if (f == null) return false;
     if (f.isRead == true || f.isStarred == true || f.tags.isNotEmpty) {
       return true;
@@ -348,21 +416,26 @@ class NoticeFeed extends ChangeNotifier {
     var page = replacing ? 1 : _nextPage;
     var cursor = replacing ? null : _cursor;
     var cursorMode = replacing ? false : _cursorMode;
+    var snapshot = replacing ? null : _snapshot;
     final batch = <Notice>[];
     var invalid = replacing ? 0 : invalidItemCount;
     var done = false;
-    var count = total;
+    int? count;
     final needsScan = _mayFilterLocally(q);
     final cursors = <String>{?cursor};
     try {
       for (var attempt = 0; attempt < 5; attempt++) {
         final response = await repository.list(
-          q.copyWith(page: page, cursor: cursor),
+          q.copyWith(page: page, cursor: cursor, snapshot: snapshot),
         );
         if (!_current(generation)) return;
         count = response.total;
+        if (snapshot != null && response.snapshot != null && snapshot != response.snapshot) {
+          throw const ApiException('分页快照已变更，请刷新');
+        }
+        snapshot ??= response.snapshot;
         invalid += response.invalidItemCount;
-        cursorMode = cursorMode || response.nextCursor != null;
+        cursorMode = cursorMode || response.nextCursor != null || snapshot != null || count == null;
         if (response.nextCursor != null && !cursors.add(response.nextCursor!)) {
           throw const ApiException('服务端返回重复分页游标，请重试');
         }
@@ -370,7 +443,7 @@ class NoticeFeed extends ChangeNotifier {
         cursor = response.nextCursor;
         done =
             response.rawItemCount == 0 ||
-            (cursorMode ? cursor == null : page * q.pageSize >= count);
+            (cursorMode ? cursor == null : page * q.pageSize >= count!);
         page++;
         if (done || batch.any((n) => _matches(n, q)) || !needsScan) break;
       }
@@ -387,7 +460,8 @@ class NoticeFeed extends ChangeNotifier {
       _nextPage = page;
       _cursor = cursor;
       _cursorMode = cursorMode;
-      total = count;
+      _snapshot = snapshot;
+      total = count ?? _items.length;
       invalidItemCount = invalid;
       finished = done;
       scanPaused = needsScan && !done && !batch.any((n) => _matches(n, q));
@@ -400,8 +474,10 @@ class NoticeFeed extends ChangeNotifier {
           q,
           NoticePage(
             items: _items.take(500).toList(),
-            total: total,
+            total: count,
             nextCursor: _cursor,
+            snapshot: snapshot,
+            invalidItemCount: invalid,
           ),
         );
       } catch (e) {

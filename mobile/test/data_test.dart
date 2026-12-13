@@ -255,13 +255,105 @@ void main() {
         NoticeQuery(page: 0),
         NoticeQuery(pageSize: 1001),
         NoticeQuery(categories: ['bad']),
-        NoticeQuery(sources: List.filled(101, 'a')),
+        NoticeQuery(sources: List.filled(2001, 'a')),
+        NoticeQuery(sourceIds: ['bad/source']),
+        NoticeQuery(sort: 'random'),
         NoticeQuery(dateFrom: '2026-11-01', dateTo: '2026-10-01'),
         NoticeQuery(excludeIds: ['../x']),
       ]) {
         expect(bad.toParameters, throwsA(isA<DataValidationException>()));
       }
     });
+  });
+
+  test('正文与分析分开更新，旧抓取时间不能覆盖较新 revision', () async {
+    final latest = Notice.fromJson({
+      ...noticeJson(), 'sourceId': 'cs', 'revision': 8,
+      'analysisStatus': 'needs_review',
+      'analysisDetails': {'status': 'needs_review'},
+      'canonicalId': 'canonical_1',
+      'analysisUpdatedAt': '2026-10-31T08:00:00Z',
+      'metadataUpdatedAt': '2026-10-30T08:00:00Z',
+      'contentUpdatedAt': '2026-10-30T07:00:00Z',
+      'lastCrawl': '2026-10-30T08:00:00Z', 'cleanContent': '',
+    });
+    final detail = Notice.fromJson({...noticeJson(), 'revision': 7,
+      'lastCrawl': '2026-11-01T08:00:00Z'});
+    final repository = NoticeRepository(store: store, baseUrl: 'https://example.org');
+    addTearDown(repository.dispose);
+    await repository.saveFeed(NoticeQuery(), NoticePage(items: [latest], total: null));
+    await repository.saveDetail(detail);
+    final merged = (await repository.cachedNotice('n1', includeFeed: true))!.value;
+    expect(merged.cleanContent, detail.cleanContent);
+    expect(merged.toJson(), {...latest.toJson(), 'cleanContent': detail.cleanContent});
+    for (final patch in [
+      {'revision': -1}, {'contentUpdatedAt': '2026-02-31T00:00:00Z'},
+      {'matchField': 'rawHtml'}, {'analysisStatus': 'invented'},
+    ]) {
+      expect(() => Notice.fromJson({...noticeJson(), ...patch}), throwsA(isA<DataValidationException>()));
+    }
+  });
+
+  test('长筛选改用 JSON POST，保留完整数组、类型与分页条件', () async {
+    final sources = List.generate(140, (i) => '院系-$i');
+    final client = StreamingClient((request) async {
+      expect(request.method, 'POST');
+      expect(request.url.path, '/api/notices/search');
+      expect(request.url.hasQuery, isFalse);
+      final data = jsonDecode((request as http.Request).body) as Map;
+      expect(data, {
+        'sources': sources, 'sourceIds': ['cs'], 'categories': ['exam'],
+        'keyword': '推免', 'sort': 'relevance', 'includeSnippet': true,
+        'synonyms': true, 'includeUnanalyzed': true, 'includeTotal': false,
+        'page': 2, 'pageSize': 15, 'cursor': 'cursor', 'excludeIds': ['hidden'],
+        'light': true, 'hasDeadline': false,
+      });
+      return jsonResponse({'items': [{...noticeJson(), 'sourceId': 'cs',
+        'matchSnippet': '推荐免试申请', 'matchField': 'cleanContent'}],
+        'total': null, 'nextCursor': null, 'snapshot': '2026-11-01T00:00:00Z'});
+    });
+    final repository = NoticeRepository(store: store, baseUrl: 'https://example.org/api', client: client);
+    addTearDown(repository.dispose);
+    final page = await repository.list(NoticeQuery(sources: sources, sourceIds: ['cs'],
+      categories: ['exam'], keyword: '推免', includeSnippet: true, sort: 'relevance',
+      synonyms: true, includeUnanalyzed: true, includeTotal: false, excludeIds: ['hidden'],
+      hasDeadline: false).copyWith(page: 2, cursor: 'cursor'));
+    expect(page.total, isNull);
+    expect(page.items.single.matchSnippet, '推荐免试申请');
+    expect(page.items.single.matchField, 'cleanContent');
+  });
+
+  test('完整日历跨页缓存；循环游标不会破坏已有内容', () async {
+    var broken = false;
+    final client = StreamingClient((request) async {
+      final params = request.url.queryParameters;
+      if (params['day'] != null) {
+        expect(params['day'], '2026-10-30');
+        expect(params['deadlineOnly'], 'true');
+        expect(params['sourceIds[]'], 'cs');
+        return jsonResponse(pageJson([noticeJson()]));
+      }
+      final first = params['cursor'] == null;
+      return jsonResponse({
+        'items': first ? List.generate(500, (i) => noticeJson('n$i')) : [
+          {...noticeJson('last'), 'revision': 4, 'sourceId': 'cs', 'updatedAt': '2026-10-31T03:00:00Z'},
+        ],
+        'total': broken ? 502 : 501,
+        'truncated': first || broken, 'nextCursor': first || broken ? 'more' : null,
+      });
+    });
+    final repository = NoticeRepository(store: store, baseUrl: 'https://example.org/api', client: client);
+    addTearDown(repository.dispose);
+    final full = await repository.calendar(month: '2026-10');
+    expect(full.entries.last.id, 'last');
+    expect(full.truncated, isFalse);
+    broken = true;
+    await expectLater(repository.calendar(month: '2026-10'), throwsA(isA<ApiException>()));
+    final cached = (await repository.cachedCalendar(month: '2026-10'))!.value;
+    expect(cached.entries, hasLength(501));
+    expect(cached.entries.last.revision, 4);
+    expect(cached.entries.last.updatedAt, '2026-10-31T03:00:00Z');
+    await repository.calendarPage(day: '2026-10-30', sourceIds: ['cs'], deadlineOnly: true);
   });
 
   group('SQLite 持久性与原子性', () {

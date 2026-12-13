@@ -64,15 +64,15 @@ void main() {
 
   test('source limits count normalized unique names and reject replacement without writes', () async {
     final allowed = [
-      ...List.generate(99, (index) => '来源-$index'),
+      ...List.generate(1999, (index) => '来源-$index'),
       ' 计算机科学与技术学院 ',
       '计算机学院',
     ];
     await settings.importBackup(jsonEncode({'subscribedDepts': allowed}));
-    expect(settings.value.subscribedDepts, hasLength(100));
+    expect(settings.value.subscribedDepts, hasLength(2000));
     expect(settings.value.subscribedDepts.last, '计算机学院');
     final before = settings.value.toJson();
-    final excessive = [...allowed, '第101个独立来源'];
+    final excessive = [...allowed, '超出协议范围的来源'];
     var notifications = 0;
     settings.addListener(() => notifications++);
     expect(
@@ -101,10 +101,10 @@ void main() {
     expect(settings.value.toJson(), before);
     expect(await store.read(settingsStorageKey), before);
     expect(await store.read(onboardingFlagStorageKey), isNull);
-    expect(settings.error, contains('100'));
+    expect(settings.error, contains('2000'));
     expect(notifications, 0);
     await settings.update(settings.value.copyWith(subscribedDepts: allowed));
-    expect(settings.value.subscribedDepts, hasLength(100));
+    expect(settings.value.subscribedDepts, hasLength(2000));
   });
 
   test(
@@ -140,11 +140,8 @@ void main() {
       final migrated = await store.read(settingsStorageKey) as Map;
       expect(migrated['subscribedDepts'], sources);
       expect(migrated['schemaVersion'], 3);
-      await expectLater(
-        loaded.setTheme('dark'),
-        throwsA(isA<FormatException>()),
-      );
-      expect(await store.read(settingsStorageKey), migrated);
+      await loaded.setTheme('dark');
+      expect((await store.read(settingsStorageKey) as Map)['subscribedDepts'], sources);
       await loaded.update(
         loaded.value.copyWith(subscribedDepts: sources.take(100).toList()),
       );

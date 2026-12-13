@@ -103,6 +103,7 @@ class _FeedScreenState extends State<FeedScreen> {
       final entries = await repository.deadlines(
         days: 3,
         sources: sources ?? const [],
+        sourceIds: [if (sources != null) for (final name in sources) ?repository.liveSourceIds[name]],
         pageSize: 10,
       );
       if (mounted && sequence == _ddlGeneration) {
@@ -140,7 +141,10 @@ class _FeedScreenState extends State<FeedScreen> {
       MaterialPageRoute(
         builder: (_) => _FilterScreen(
           services: widget.services,
-          filters: feed.filters ?? const FeedFilters(),
+          filters: feed.filters ?? FeedFilters(
+            allSources: feed.scope != FeedScope.following || feed.subscribedSources != null ||
+                widget.services.settings.value.categoryMode == 'custom',
+          ),
           keyword: _search.text,
         ),
       ),
@@ -148,8 +152,93 @@ class _FeedScreenState extends State<FeedScreen> {
     if (!mounted || result == null) return;
     _debounce?.cancel();
     _search.text = result.keyword;
+    feed.applyLiveSourceCatalog();
     await feed.apply(result);
     _scrollToTop();
+  }
+
+  void _switch(FeedScope scope, {bool clear = false}) {
+    _debounce?.cancel();
+    _search.clear();
+    FocusScope.of(context).unfocus();
+    unawaited(feed.switchScope(scope, clearHidden: clear));
+    _scrollToTop();
+  }
+
+  Widget _scopes() => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 16),
+    child: SegmentedButton<FeedScope>(
+      expandedInsets: EdgeInsets.zero,
+      showSelectedIcon: false,
+      segments: const [
+        ButtonSegment(value: FeedScope.following, label: Text('关注')),
+        ButtonSegment(value: FeedScope.all, label: Text('全部')),
+        ButtonSegment(value: FeedScope.discover, label: Text('发现')),
+      ],
+      selected: {feed.scope},
+      onSelectionChanged: (values) => _switch(values.single),
+    ),
+  );
+
+  Widget _filterSummary() {
+    final p = widget.services.settings.value;
+    final f = feed.filters;
+    final query = feed.query;
+    final reasons = [
+      if (feed.discovering)
+        widget.services.recommendations?.enabled == true
+            ? widget.services.recommendations!.strict ? '仅推荐订阅范围内的通知' : '根据兴趣推荐，可包含未关注的来源'
+            : '发现仅在登录并开启个性化通知推荐后可用。',
+      if (feed.ignoringHidden) '已临时清除筛选和关键词屏蔽，切换栏目即可恢复',
+      if (query.source != null) query.source!
+      else if (query.sources.isNotEmpty) '关注 ${query.sources.length} 个来源'
+      else if (f?.allSources == true || feed.scope == FeedScope.all) '跨订阅搜索全部通知',
+      if (query.categories.isNotEmpty)
+        '${query.categories.map((key) => categoryNames[key]).join('、')}${query.includeUnanalyzed ? '（含未分类）' : ''}',
+      if (query.contentType != null) contentTypeNames[query.contentType]!,
+      if (query.dateFrom != null) '${query.dateFrom} 至 ${query.dateTo}',
+      if (query.hasDeadline != null) query.hasDeadline! ? '有截止日期' : '无截止日期',
+      if (f?.isRead != null) f!.isRead! ? '已读' : '未读',
+      if (f?.isStarred != null) f!.isStarred! ? '已收藏' : '未收藏',
+      if (f != null && f.tags.isNotEmpty) '任一标签：${f.tags.join('、')}',
+      if (query.synonyms) '含同义词',
+      if (query.sort != 'latest') noticeSortNames[query.sort]!,
+      if (feed.isBrowsingDefault && p.readIds.isNotEmpty) '刷新后隐藏已读',
+      if (!feed.ignoringHidden && p.blacklistKeywords.isNotEmpty) '已屏蔽 ${p.blacklistKeywords.length} 个关键词',
+    ];
+    if (reasons.isEmpty && feed.keyword.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Row(children: [
+        Expanded(child: Text(reasons.isEmpty ? '按关键词搜索' : reasons.join(' · '),
+            style: Theme.of(context).textTheme.bodyMedium)),
+        if (!feed.discovering)
+          TextButton(onPressed: () => feed.ignoringHidden
+              ? _switch(FeedScope.following)
+              : _switch(FeedScope.all, clear: true),
+            child: Text(feed.ignoringHidden ? '恢复关注' : '临时清除')),
+      ]),
+    );
+  }
+
+  Widget _result(Notice notice, bool recommended) {
+    final card = HomeNoticeCard(notice: notice, services: widget.services, recommended: recommended);
+    final field = matchFieldNames[notice.matchField];
+    final snippet = notice.matchSnippet;
+    return KeyedSubtree(
+      key: ValueKey(notice.id),
+      child: feed.keyword.trim().isEmpty || (field == null && snippet == null) ? card : Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+            child: Text('${field ?? '关键词'}命中${snippet == null ? '' : '：$snippet'}',
+              style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: Theme.of(context).colorScheme.primary)),
+          ),
+          card,
+        ],
+      ),
+    );
   }
 
   void _scrollToTop() {
@@ -176,7 +265,7 @@ class _FeedScreenState extends State<FeedScreen> {
               final p = widget.services.settings.value;
               final recommendation = widget.services.recommendations;
               final recommendedIds =
-                  feed.isBrowsingDefault &&
+                  feed.useRecommendations &&
                       recommendation?.enabled == true &&
                       recommendation!.items.isNotEmpty
                   ? {
@@ -188,11 +277,13 @@ class _FeedScreenState extends State<FeedScreen> {
                   ? {for (var i = 0; i < visible.length; i++) visible[i].id: i}
                   : null;
               final activeSources = feed.subscribedSources?.toSet();
+              final sourceIds = {if (activeSources != null) for (final name in activeSources)
+                ?widget.services.repository.liveSourceIds[name]};
               final deadlines = _deadlines
                   .where(
                     (entry) =>
                         (activeSources == null ||
-                            activeSources.contains(entry.source)) &&
+                            activeSources.contains(entry.source) || sourceIds.contains(entry.sourceId)) &&
                         !p.blacklistKeywords.any(
                           (word) =>
                               '${entry.title} ${entry.source} ${entry.aiSummary}'
@@ -287,7 +378,9 @@ class _FeedScreenState extends State<FeedScreen> {
                             ScrollViewKeyboardDismissBehavior.onDrag,
                         physics: const AlwaysScrollableScrollPhysics(),
                         slivers: [
-                          SliverToBoxAdapter(
+                          SliverToBoxAdapter(child: _scopes()),
+                          SliverToBoxAdapter(child: _filterSummary()),
+                          if (feed.isBrowsingDefault) SliverToBoxAdapter(
                             child: DeadlineNoticeBar(
                               notices: deadlines,
                               onOpen: (id) => Navigator.push(
@@ -301,7 +394,7 @@ class _FeedScreenState extends State<FeedScreen> {
                               ),
                             ),
                           ),
-                          if (_ddlFailed && feed.error == null)
+                          if (feed.isBrowsingDefault && _ddlFailed && feed.error == null)
                             SliverToBoxAdapter(
                               child: Padding(
                                 padding: const EdgeInsets.symmetric(
@@ -341,7 +434,7 @@ class _FeedScreenState extends State<FeedScreen> {
                                   horizontal: 12,
                                 ),
                                 child: ErrorNotice(
-                                  message: _ddlFailed
+                                  message: _ddlFailed && feed.isBrowsingDefault
                                       ? '${feed.error}\n近期截止通知也未更新。'
                                       : feed.error!,
                                   onRetry: feed.loading ? null : _refresh,
@@ -357,7 +450,7 @@ class _FeedScreenState extends State<FeedScreen> {
                                 ),
                               ),
                             ),
-                          if ((feed.isBrowsingDefault
+                          if ((feed.useRecommendations
                                   ? recommendation?.listError
                                   : null)
                               case final message?)
@@ -394,14 +487,7 @@ class _FeedScreenState extends State<FeedScreen> {
                                 : (key) =>
                                       feedbackIndices[(key as ValueKey<String>)
                                           .value],
-                            itemBuilder: (context, index) => HomeNoticeCard(
-                              key: ValueKey(visible[index].id),
-                              notice: visible[index],
-                              services: widget.services,
-                              recommended: recommendedIds.contains(
-                                visible[index].id,
-                              ),
-                            ),
+                            itemBuilder: (context, index) => _result(visible[index], recommendedIds.contains(visible[index].id)),
                           ),
                           if (!feed.loading &&
                               visible.isEmpty &&
@@ -412,7 +498,8 @@ class _FeedScreenState extends State<FeedScreen> {
                                 title: feed.finished
                                     ? '没有匹配的通知'
                                     : '已扫描的数据暂无匹配项',
-                                message: feed.subscribedSources?.isEmpty == true
+                                message: feed.discovering ? '可切换到全部，按时间浏览公开通知。'
+                                    : feed.emptySubscription
                                     ? '已订阅的来源当前均不可用，可在订阅管理中调整。'
                                     : !feed.finished
                                     ? '本地筛选可能需要继续读取后续页面。'
@@ -485,6 +572,9 @@ class _FilterScreenState extends State<_FilterScreen> {
   late final TextEditingController _tags = TextEditingController(
     text: widget.filters.tags.join('，'),
   );
+  late bool _allSources = widget.filters.allSources;
+  late bool _synonyms = widget.filters.synonyms;
+  late String _sort = widget.filters.sort;
   late String? _source = widget.filters.source,
       _type = widget.filters.contentType;
   late final Set<String> _categories = widget.filters.categories.toSet();
@@ -544,6 +634,8 @@ class _FilterScreenState extends State<_FilterScreen> {
     _tags.clear();
     setState(() {
       _source = _type = _from = _to = null;
+      _sort = 'latest';
+      _allSources = _synonyms = false;
       _deadline = _read = _starred = null;
       _categories.clear();
       _resetVersion++;
@@ -560,6 +652,11 @@ class _FilterScreenState extends State<_FilterScreen> {
     final filters = FeedFilters(
       keyword: keyword,
       source: _source,
+      sourceId: _sources.where((item) => item.name == _source).firstOrNull?.id ??
+          (widget.filters.source == _source ? widget.filters.sourceId : null),
+      allSources: _allSources,
+      sort: _sort,
+      synonyms: _synonyms,
       contentType: _type,
       categories: _categories.toList(),
       dateFrom: _from,
@@ -805,20 +902,29 @@ class _FilterScreenState extends State<_FilterScreen> {
                   padding: const EdgeInsets.all(20),
                   children: [
                     _keywordField(),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('搜索全部通知（跨订阅）'),
+                      value: _allSources,
+                      onChanged: (value) => setState(() {
+                        _allSources = value;
+                        if (!value) _source = null;
+                      }),
+                    ),
                     const SizedBox(height: 16),
                     if (_loading)
                       const LinearProgressIndicator(semanticsLabel: '正在加载筛选目录'),
                     if (_error != null)
                       ErrorNotice(message: _error!, onRetry: _load),
                     DropdownButtonFormField<String>(
-                      key: ValueKey(('来源', _resetVersion)),
+                      key: ValueKey(('来源', _resetVersion, _allSources)),
                       initialValue: _source ?? '',
                       isExpanded: true,
                       decoration: const InputDecoration(labelText: '来源'),
                       items: [
-                        const DropdownMenuItem(
+                        DropdownMenuItem(
                           value: '',
-                          child: Text('全部订阅来源'),
+                          child: Text(_allSources ? '全部来源' : '全部订阅来源'),
                         ),
                         for (final name in {
                           ..._sources.map((source) => source.name),
@@ -829,8 +935,10 @@ class _FilterScreenState extends State<_FilterScreen> {
                             child: Text(name, overflow: TextOverflow.ellipsis),
                           ),
                       ],
-                      onChanged: (value) =>
-                          setState(() => _source = value == '' ? null : value),
+                      onChanged: (value) => setState(() {
+                        _source = value == '' ? null : value;
+                        if (_source != null) _allSources = true;
+                      }),
                     ),
                     const SizedBox(height: 16),
                     DropdownButtonFormField<String>(
@@ -877,6 +985,22 @@ class _FilterScreenState extends State<_FilterScreen> {
                       ],
                     ),
                     const SizedBox(height: 16),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('搜索同义词'),
+                      subtitle: const Text('例如：推免、推荐免试'),
+                      value: _synonyms,
+                      onChanged: (value) => setState(() => _synonyms = value),
+                    ),
+                    DropdownButtonFormField<String>(
+                      key: ValueKey(('排序', _resetVersion)),
+                      initialValue: _sort,
+                      decoration: const InputDecoration(labelText: '排序'),
+                      items: [for (final option in noticeSortNames.entries)
+                        DropdownMenuItem(value: option.key, child: Text(option.value))],
+                      onChanged: (value) => _sort = value!,
+                    ),
+                    const SizedBox(height: 16),
                     ListTile(
                       contentPadding: EdgeInsets.zero,
                       title: const Text('发布日期范围'),
@@ -909,7 +1033,7 @@ class _FilterScreenState extends State<_FilterScreen> {
                       maxLength: 1000,
                       decoration: const InputDecoration(
                         labelText: '标签筛选',
-                        helperText: '用逗号分隔；通知须同时包含这些标签。',
+                        helperText: '用逗号分隔，匹配任一标签即可。',
                       ),
                     ),
                   ],

@@ -229,6 +229,75 @@ void main() {
     expect(feed!.visible.map((n) => n.id), ['kept']);
     expect(feed!.visible.single.cleanContent, isEmpty);
   });
+  test('默认分类保留未分析项；显式分类和文体严格，跨订阅标签取并集', () async {
+    final dataset = [
+      notice('pending', '尚未分析'),
+      Notice(id: 'other', title: '其他院系', source: '图书馆', publishDate: null,
+        contentType: 'notice', categories: const ['exam'], originUrl: ''),
+      Notice(id: 'exam', title: '考试', source: '教务处', publishDate: null,
+        contentType: 'notice', categories: const ['exam'], originUrl: ''),
+      notice('hidden', '屏蔽项'),
+    ];
+    await settings.update(settings.value.copyWith(
+      subscriptionMode: 'custom', subscribedDepts: ['教务处'], categoryMode: 'custom',
+      subscribedCategories: ['exam'], blacklistKeywords: ['屏蔽'],
+      customTags: {'other': ['A'], 'pending': ['B']},
+    ));
+    final queries = <Uri>[];
+    handle = (request) async {
+      queries.add(request.uri);
+      respond(request, dataset, dataset.length);
+    };
+    feed = NoticeFeed(repository, settings);
+    await feed!.refresh();
+    expect(feed!.visible.map((n) => n.id), ['pending', 'exam']);
+    expect(queries.last.queryParameters['includeUnanalyzed'], 'true');
+    await feed!.apply(const FeedFilters(categories: ['exam']));
+    expect(queries.last.queryParameters['includeUnanalyzed'], isNull);
+    expect(feed!.visible.single.id, 'exam');
+    await feed!.apply(const FeedFilters(contentType: 'notice'));
+    expect(feed!.visible.single.id, 'exam');
+    await feed!.apply(const FeedFilters(allSources: true, tags: ['A', 'B']));
+    expect(queries.last.queryParameters['sources[]'], isNull);
+    expect(queries.last.queryParameters['categories[]'], isNull);
+    expect(feed!.visible.map((n) => n.id), ['pending', 'other']);
+    await feed!.switchScope(FeedScope.all, clearHidden: true);
+    expect(feed!.visible.map((n) => n.id), containsAll(['other', 'hidden']));
+    await feed!.switchScope(FeedScope.following);
+    expect(feed!.visible.map((n) => n.id), ['pending', 'exam']);
+    final count = queries.length;
+    await feed!.switchScope(FeedScope.discover);
+    expect(feed!.visible, isEmpty);
+    expect(queries.length, count);
+  });
+
+  test('短词搜索不依赖总数，分页延续快照、排序并保留命中提示', () async {
+    const snapshot = '2026-11-01T00:00:00Z';
+    handle = (request) async {
+      final q = request.uri.queryParameters;
+      expect(q['includeSnippet'], 'true');
+      expect(q['sort'], 'relevance');
+      expect(q['synonyms'], 'true');
+      final next = q['cursor'] != null;
+      if (next) expect(q['snapshot'], snapshot);
+      request.response.headers.contentType = ContentType.json;
+      request.response.write(jsonEncode({
+        'items': [{...notice(next ? 'b' : 'a', '名额').toJson(),
+          'matchField': 'cleanContent', 'matchSnippet': '推荐免试'}],
+        'nextCursor': next ? null : 'more', 'snapshot': snapshot, 'total': null,
+      }));
+      await request.response.close();
+    };
+    feed = NoticeFeed(repository, settings);
+    await feed!.apply(const FeedFilters(keyword: '推免', sort: 'relevance', synonyms: true));
+    expect(feed!.finished, isFalse);
+    await feed!.loadMore();
+    expect(feed!.finished, isTrue);
+    expect(feed!.visible.map((n) => n.id), ['a', 'b']);
+    final cached = (await repository.cachedFeed(feed!.query))!.value;
+    expect(cached.snapshot, snapshot);
+    expect(cached.items.last.matchSnippet, '推荐免试');
+  });
   test('来源筛选对旧别名归一后本地匹配', () async {
     handle = (request) async {
       expect(request.uri.queryParameters['source'], '本科招生网');

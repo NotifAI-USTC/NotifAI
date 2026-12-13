@@ -28,8 +28,8 @@ const _icons = {
 };
 
 void _checkSourceLimit(List<String> departments) {
-  if (departments.length > 100) {
-    throw const FormatException('订阅来源最多选择 100 个，请减少来源后重试');
+  if (departments.length > 2000) {
+    throw const FormatException('订阅来源最多选择 2000 个，请减少来源后重试');
   }
 }
 

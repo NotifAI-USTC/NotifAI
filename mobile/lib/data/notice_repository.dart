@@ -63,6 +63,21 @@ class NoticeBatchResult extends Iterable<Notice> {
 /// Compare server revisions first. With no comparable revisions, use the
 /// cache timestamps, not the order in which the two stores were read.
 int compareNoticeFreshness(Notice a, Notice b) {
+  if (a.revision != null && b.revision != null) {
+    final order = a.revision!.compareTo(b.revision!);
+    if (order != 0) return order;
+  }
+  DateTime? updated(Notice n) {
+    DateTime? latest;
+    for (final value in [n.contentUpdatedAt, n.metadataUpdatedAt, n.analysisUpdatedAt]) {
+      if (value == null) continue;
+      final time = DateTime.parse(value);
+      if (latest == null || time.isAfter(latest)) latest = time;
+    }
+    return latest;
+  }
+  final first = updated(a), second = updated(b);
+  if (first != null && second != null) return first.compareTo(second);
   final left = a.lastCrawl, right = b.lastCrawl;
   if (left == null || right == null) return 0;
   return DateTime.parse(left).compareTo(DateTime.parse(right));
@@ -93,6 +108,17 @@ Notice mergeNoticeBody(Notice metadata, Notice? detail) {
     contentType: metadata.contentType,
     firstSeen: metadata.firstSeen,
     lastCrawl: metadata.lastCrawl,
+    sourceId: metadata.sourceId,
+    canonicalId: metadata.canonicalId,
+    analysisStatus: metadata.analysisStatus,
+    analysisDetails: metadata.analysisDetails ??
+        (metadata.analysisUpdatedAt == detail.analysisUpdatedAt ? detail.analysisDetails : null),
+    revision: metadata.revision,
+    metadataUpdatedAt: metadata.metadataUpdatedAt,
+    contentUpdatedAt: metadata.contentUpdatedAt,
+    analysisUpdatedAt: metadata.analysisUpdatedAt,
+    matchField: metadata.matchField,
+    matchSnippet: metadata.matchSnippet,
     categories: metadata.categories,
     attachments: detail.attachments,
   );
@@ -125,6 +151,8 @@ class NoticeRepository {
   Future<List<SourceItem>>? _sourceRequest;
   Set<String>? _liveSourceNames;
   Set<String>? get liveSourceNames => _liveSourceNames;
+  Map<String,String> _sourceIds = const {};
+  Map<String,String> get liveSourceIds => _sourceIds;
   static const _listLimit = 16 * 1024 * 1024;
   static const _detailLimit = 8 * 1024 * 1024;
   static const _calendarCacheLimit = 12;
@@ -261,7 +289,19 @@ class NoticeRepository {
   }
 
   Future<NoticePage> list(NoticeQuery query) async {
-    final json = await _request('notices', query: query.toParameters());
+    final params = query.toParameters();
+    final long = _base.resolve('notices').replace(queryParameters: params).toString().length > 1800;
+    final json = long
+        ? await _request('notices/search', body: {
+            for (final entry in params.entries)
+              entry.key.replaceFirst('[]', ''): switch (entry.key) {
+                'page' || 'pageSize' => int.parse(entry.value as String),
+                'includeTotal' || 'includeUnanalyzed' || 'includeSnippet' ||
+                'hasDeadline' || 'synonyms' || 'light' => entry.value == 'true',
+                _ => entry.value,
+              },
+          })
+        : await _request('notices', query: params);
     return _parse(() => NoticePage.fromJson(json));
   }
 
@@ -352,6 +392,7 @@ class NoticeRepository {
     final items = _parse(() => _sourceItems(json));
     if (items.isNotEmpty) {
       _liveSourceNames = Set.unmodifiable(items.map((item) => item.name));
+      _sourceIds = Map.unmodifiable({for (final item in items) if (item.id != null) item.name: item.id!});
     }
     await _tryCache(
       () => _serial(
@@ -422,15 +463,58 @@ class NoticeRepository {
     }
   }
 
+  Future<CalendarResult> calendarPage({
+    String? month,
+    String? week,
+    String? day,
+    String? source,
+    List<String> sources = const [],
+    List<String> sourceIds = const [],
+    bool deadlineOnly = false,
+    int page = 1,
+    int pageSize = 500,
+    String? cursor,
+  }) async {
+    if (day != null && (month != null || week != null) || pageSize > 500) {
+      throw const DataValidationException('日历范围或分页无效');
+    }
+    final range = day == null ? _calendarRange(month, week) : MapEntry('day', dateOnly(parseDateOnly(day)));
+    final params = NoticeQuery(source: source, sources: sources, sourceIds: sourceIds,
+        page: page, pageSize: pageSize, cursor: cursor).toParameters()
+      ..remove('light')
+      ..[range.key] = range.value;
+    if (deadlineOnly) params['deadlineOnly'] = 'true';
+    final json = await _request('notices/calendar', query: params);
+    return _parse(() => CalendarResult.fromJson(json));
+  }
+
+  // Keep a single, unfiltered offline snapshot per range. Apply the same local
+  // projection for viewing and export, including on pre-pagination servers.
   Future<CalendarResult> calendar({String? month, String? week}) async {
     final range = _calendarRange(month, week);
     final key = _calendarKey(range);
     return _cacheLatest<CalendarResult>('calendar.$key', () async {
-      final json = await _request(
-        'notices/calendar',
-        query: {range.key: range.value},
-      );
-      return _parse(() => CalendarResult.fromJson(json));
+      final entries = <CalendarEntry>[];
+      final ids = <String>{}, cursors = <String>{};
+      String? cursor;
+      int? total;
+      while (true) {
+        final page = await calendarPage(month: month, week: week, cursor: cursor);
+        total ??= page.total;
+        if (total != page.total || page.entries.any((entry) => !ids.add(entry.id))) {
+          throw const ApiException('日历内容在翻页时发生变化，请刷新');
+        }
+        entries.addAll(page.entries);
+        cursor = page.nextCursor;
+        if (cursor == null) {
+          // The last page alone may be shorter than the overall total.
+          return CalendarResult(entries: List.unmodifiable(entries), total: total,
+            truncated: entries.length != total || page.truncated);
+        }
+        if (!cursors.add(cursor) || page.entries.isEmpty || entries.length >= total) {
+          throw const ApiException('日历分页异常，请重试');
+        }
+      }
     }, (result) => _saveCalendar(key, result));
   }
 
@@ -443,10 +527,11 @@ class NoticeRepository {
     if (raw == null) return null;
     final r = _envelope(raw);
     final value = validatedRecord(r['value']);
-    final result = CalendarResult.fromJson(value);
+    final result = CalendarResult.fromJson(value, max: 10000000);
     if (r['range'] != key ||
         value['total'] == null ||
         value['truncated'] == null ||
+        (!result.truncated && result.total != result.entries.length) ||
         result.entries.length != (value['items'] as List).length) {
       throw const DataValidationException('离线日历范围、条目或计数无效');
     }
@@ -462,6 +547,9 @@ class NoticeRepository {
       'total': result.total,
       'truncated': result.truncated,
     })..['range'] = key;
+    if (utf8.encode(jsonEncode(envelope)).length > _listLimit) {
+      throw const DataValidationException('日历离线缓存超过 16 MiB');
+    }
     final changes = <String, Object?>{'${_prefix}calendar.$key': envelope};
     if (index.length > _calendarCacheLimit) {
       changes['${_prefix}calendar.${index.removeAt(0)}'] = null;
@@ -473,6 +561,7 @@ class NoticeRepository {
   Future<List<DeadlineEntry>> deadlines({
     int days = 3,
     List<String> sources = const [],
+    List<String> sourceIds = const [],
     int page = 1,
     int pageSize = 50,
   }) async {
@@ -487,11 +576,32 @@ class NoticeRepository {
     final query =
         NoticeQuery(
             sources: sources,
+            sourceIds: sourceIds,
             page: page,
             pageSize: pageSize,
           ).toParameters()
           ..remove('light')
           ..['days'] = '$days';
+    // This route is GET-only. The home strip needs just the earliest page:
+    // merge each partition's earliest page in the service's (deadline,id) order.
+    final names = query['sources[]'] as List<String>? ?? const <String>[];
+    final ids = query['sourceIds[]'] as List<String>? ?? const <String>[];
+    if (page == 1 && names.length + ids.length > 1 &&
+        _base.resolve('notices/deadlines').replace(queryParameters: query).toString().length > 6000) {
+      final split = (names.length + ids.length) ~/ 2;
+      final nameSplit = split.clamp(0, names.length);
+      final idSplit = split - nameSplit;
+      final left = await deadlines(days: days, pageSize: pageSize,
+          sources: names.take(nameSplit).toList(), sourceIds: ids.take(idSplit).toList());
+      final right = await deadlines(days: days, pageSize: pageSize,
+          sources: names.skip(nameSplit).toList(), sourceIds: ids.skip(idSplit).toList());
+      final unique = {for (final item in left.followedBy(right)) item.id: item}.values.toList();
+      unique.sort((a, b) {
+        final order = a.deadline.compareTo(b.deadline);
+        return order != 0 ? order : a.id.compareTo(b.id);
+      });
+      return unique.take(pageSize).toList();
+    }
     final json = await _request('notices/deadlines', query: query);
     return _parse(() {
       final r = validatedRecord(json);
@@ -509,8 +619,8 @@ class NoticeRepository {
   }
 
   List<SourceItem> _sourceItems(Object? json) {
-    if (json is! List || json.length > 1000) {
-      throw const DataValidationException('来源目录必须是至多 1000 项的数组');
+    if (json is! List || json.length > 2000) {
+      throw const DataValidationException('来源目录必须是至多 2000 项的数组');
     }
     final rawNames = <String>{};
     final items = <String, SourceItem>{};
@@ -762,6 +872,7 @@ class NoticeRepository {
         items: page.items,
         total: page.total,
         nextCursor: page.nextCursor,
+        snapshot: page.snapshot,
         invalidItemCount: invalid,
         rawItemCount: count,
       ),
