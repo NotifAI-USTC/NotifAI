@@ -7,6 +7,7 @@ import type {
   NoticeContentType,
   NoticeBatchResponse,
   NoticeItem,
+  NoticeSort,
   SourceItem,
   StatsResponse,
 } from '../types/notice'
@@ -107,10 +108,20 @@ request.interceptors.response.use(
 
 export default request
 
-export interface FetchNoticesParams {
+interface SourceFilters {
+  sources?: string[]
+  sourceIds?: string[]
+}
+
+export interface FetchNoticesParams extends SourceFilters {
   keyword?: string
   source?: string
-  sources?: string[]
+  sort?: NoticeSort
+  snapshot?: string
+  includeTotal?: boolean
+  includeUnanalyzed?: boolean
+  synonyms?: boolean
+  includeSnippet?: boolean
   /** AI 分类 key；多项为 OR 语义。 */
   categories?: NoticeCategoryKey[]
   /** AI 内容类型，单选精确匹配。 */
@@ -133,8 +144,14 @@ export interface FetchNoticesParams {
   pageSize?: number
 }
 
-/** GET /notices/calendar 查询参数（month 与 week 二选一） */
-export interface FetchCalendarParams {
+/** GET /notices/calendar 查询参数（month、week、day 三选一） */
+export interface FetchCalendarParams extends SourceFilters {
+  day?: string
+  deadlineOnly?: boolean
+  source?: string
+  page?: number
+  pageSize?: number
+  cursor?: string
   /** 月份 YYYY-MM，如 2026-08 */
   month?: string
   /** 周 YYYY-Www，如 2026-W32 */
@@ -142,11 +159,9 @@ export interface FetchCalendarParams {
 }
 
 /** GET /notices/deadlines 查询参数。 */
-export interface FetchDeadlinesParams {
+export interface FetchDeadlinesParams extends SourceFilters {
   /** 从今天起未来 N 天，范围为 1 到 365。 */
   days?: number
-  /** 来源 OR 过滤。 */
-  sources?: string[]
   page?: number
   pageSize?: number
 }
@@ -165,6 +180,66 @@ function validateOptionalIsoTime(value: unknown, name: string): string | undefin
     throw new DataValidationError(`${name} 必须是合法的 ISO8601 时间字符串`)
   }
   return value
+}
+
+function validateSources(params: SourceFilters): SourceFilters {
+  const result: SourceFilters = {}
+  for (const field of ['sources', 'sourceIds'] as const) {
+    const values = params[field]
+    if (values === undefined) continue
+    if (!Array.isArray(values) || values.length === 0 || values.length > 2000) {
+      throw new DataValidationError(`${field} 必须是 1 到 2000 项的字符串数组`)
+    }
+    for (const value of values) {
+      if (typeof value !== 'string' || !value.trim() || value.length > 200) {
+        throw new DataValidationError(`${field} 包含无效来源`)
+      }
+    }
+    result[field] = [...new Set(values)]
+  }
+  return result
+}
+
+// 只合并下方显式注册的公共读取，不拦截共享 Axios 实例上的账号或写操作。
+interface PendingRead {
+  controller: AbortController
+  promise: Promise<unknown>
+  subscribers: number
+}
+const pendingReads = new Map<string, PendingRead>()
+
+function publicRead(
+  endpoint: string,
+  params: unknown,
+  signal: AbortSignal | undefined,
+  start: (transport: AbortSignal) => Promise<unknown>,
+): Promise<unknown> {
+  if (signal?.aborted) return Promise.reject(new axios.CanceledError())
+  const key = JSON.stringify([endpoint, params])
+  let pending = pendingReads.get(key)
+  if (!pending) {
+    const controller = new AbortController()
+    const promise = start(controller.signal).finally(() => {
+      // 最后一位调用者取消后，同键重试可能已经启动。
+      if (pendingReads.get(key)?.controller === controller) pendingReads.delete(key)
+    })
+    pending = { controller, promise, subscribers: 0 }
+    pendingReads.set(key, pending)
+  }
+  const read = pending
+  read.subscribers++
+  if (!signal) return read.promise
+  return new Promise((resolve, reject) => {
+    const cancel = () => {
+      reject(new axios.CanceledError())
+      if (--read.subscribers === 0 && pendingReads.get(key) === read) {
+        pendingReads.delete(key)
+        read.controller.abort()
+      }
+    }
+    signal.addEventListener('abort', cancel, { once: true })
+    read.promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', cancel))
+  })
 }
 
 function waitForMockDelay(delay: number, signal?: AbortSignal): Promise<void> {
@@ -193,19 +268,17 @@ export async function fetchNotices(
   const useMock = shouldUseMock()
   const page = params.page ?? 1
   const pageSize = params.pageSize ?? 15
-  if (!Number.isSafeInteger(page) || page < 1) {
+  if (!Number.isSafeInteger(page) || page < 1 || page > 2147483647) {
     throw new DataValidationError('page 必须是正整数')
   }
   if (!Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 1000) {
     throw new DataValidationError('pageSize 必须是 1 到 1000 之间的整数')
   }
-  const keyword = validateOptionalText(params.keyword, 'keyword', 200)
-  const source = validateOptionalText(params.source, 'source', 200)
-  if (params.sources !== undefined) {
-    if (!Array.isArray(params.sources) || params.sources.length > 100) {
-      throw new DataValidationError('sources 必须是至多 100 项的字符串数组')
-    }
-    params.sources.forEach((item, index) => validateOptionalText(item, `sources[${index}]`, 200))
+  const keyword = validateOptionalText(params.keyword, 'keyword', 512)
+  const source = validateOptionalText(params.source, 'source')
+  const { sort } = params
+  if (sort !== undefined && sort !== 'latest' && sort !== 'relevance' && sort !== 'deadline') {
+    throw new DataValidationError('sort 不是支持的排序方式')
   }
   if (params.categories !== undefined) {
     if (!Array.isArray(params.categories) || params.categories.length > 17) {
@@ -233,12 +306,22 @@ export async function fetchNotices(
   if (rangeFrom && rangeTo && rangeFrom > rangeTo) {
     throw new DataValidationError('rangeFrom 不能晚于 rangeTo')
   }
-  if (params.hasDeadline !== undefined && typeof params.hasDeadline !== 'boolean') {
-    throw new DataValidationError('hasDeadline 必须是布尔值')
+  for (const field of [
+    'hasDeadline',
+    'light',
+    'includeTotal',
+    'includeSnippet',
+    'includeUnanalyzed',
+    'synonyms',
+  ] as const) {
+    if (params[field] !== undefined && typeof params[field] !== 'boolean') {
+      throw new DataValidationError(`${field} 必须是布尔值`)
+    }
   }
   const since = validateOptionalIsoTime(params.since, 'since')
-  if (params.light !== undefined && typeof params.light !== 'boolean') {
-    throw new DataValidationError('light 必须是布尔值')
+  const snapshot = validateOptionalIsoTime(params.snapshot, 'snapshot')
+  if (since && snapshot && Date.parse(since) > Date.parse(snapshot)) {
+    throw new DataValidationError('since 不能晚于 snapshot')
   }
   let excludeIds: string[] | undefined
   if (params.excludeIds !== undefined) {
@@ -253,22 +336,17 @@ export async function fetchNotices(
       ),
     ]
   }
-  let cursor: string | undefined
-  if (params.cursor !== undefined) {
-    if (
-      typeof params.cursor !== 'string' ||
-      params.cursor.length === 0 ||
-      params.cursor.length > 4096
-    ) {
-      throw new DataValidationError('cursor 必须是 1 到 4096 个字符的字符串')
-    }
-    cursor = params.cursor
-  }
-
+  const cursor = validateOptionalText(params.cursor, 'cursor', 4096)
   const validatedParams: FetchNoticesParams = {
     keyword,
     source,
-    sources: params.sources ? [...new Set(params.sources)] : undefined,
+    ...validateSources(params),
+    sort,
+    snapshot,
+    includeTotal: params.includeTotal,
+    includeUnanalyzed: params.includeUnanalyzed,
+    includeSnippet: params.includeSnippet,
+    synonyms: params.synonyms,
     categories: params.categories ? [...new Set(params.categories)] : undefined,
     contentType: params.contentType,
     dateFrom,
@@ -283,43 +361,50 @@ export async function fetchNotices(
     page,
     pageSize,
   }
-  if (import.meta.env.DEV && useMock) {
-    const { mockFetchNotices } = await import('../mock/notices')
-    // 模拟网络延迟
-    await waitForMockDelay(300 + Math.random() * 500, signal)
-    return parseNoticeListResponse(mockFetchNotices(validatedParams))
-  }
-
-  const res = await request.get<unknown>('/notices', {
-    maxContentLength: MAX_NOTICE_LIST_RESPONSE_BYTES,
-    params: validatedParams,
-    paramsSerializer: { indexes: false },
-    signal,
-    suppressGlobalError: true,
+  // 校验后的对象按固定字段顺序构造；不直接使用调用方对象生成合并键。
+  const data = await publicRead('/notices', validatedParams, signal, async (transport) => {
+    if (import.meta.env.DEV && useMock) {
+      const { mockFetchNotices } = await import('../mock/notices')
+      await waitForMockDelay(300 + Math.random() * 500, transport)
+      return mockFetchNotices(validatedParams)
+    }
+    const config = {
+      maxContentLength: MAX_NOTICE_LIST_RESPONSE_BYTES,
+      signal: transport,
+      suppressGlobalError: true,
+    }
+    const query = { params: validatedParams, paramsSerializer: { indexes: false } }
+    // 按 Axios 实际编码后的 URL 判断，中文、数组键和游标均计入长度。
+    const longQuery = request.getUri({ url: '/notices', ...query }).length > 1800
+    const response = longQuery
+      ? await request.post<unknown>('/notices/search', validatedParams, config)
+      : await request.get<unknown>('/notices', { ...config, ...query })
+    return response.data
   })
-  return parseNoticeListResponse(res.data)
+  return parseNoticeListResponse(data, validatedParams.light)
 }
 
 /** 获取单条通知详情 */
 export async function fetchNoticeById(id: string, signal?: AbortSignal): Promise<NoticeItem> {
   const useMock = shouldUseMock()
   const validatedId = assertNoticeId(id)
-  if (import.meta.env.DEV && useMock) {
-    const { mockFetchNoticeById } = await import('../mock/notices')
-    await waitForMockDelay(200 + Math.random() * 300, signal)
-    const notice = mockFetchNoticeById(validatedId)
-    if (!notice) {
-      throw new Error('通知不存在')
+  const url = `/notices/${encodeURIComponent(validatedId)}`
+  const data = await publicRead(url, undefined, signal, async (transport) => {
+    if (import.meta.env.DEV && useMock) {
+      const { mockFetchNoticeById } = await import('../mock/notices')
+      await waitForMockDelay(200 + Math.random() * 300, transport)
+      const notice = mockFetchNoticeById(validatedId)
+      if (!notice) throw new Error('通知不存在')
+      return notice
     }
-    return parseNoticeItem(notice)
-  }
-
-  const res = await request.get<unknown>(`/notices/${encodeURIComponent(validatedId)}`, {
-    maxContentLength: MAX_NOTICE_DETAIL_RESPONSE_BYTES,
-    signal,
-    suppressGlobalError: true,
+    const response = await request.get<unknown>(url, {
+      maxContentLength: MAX_NOTICE_DETAIL_RESPONSE_BYTES,
+      signal: transport,
+      suppressGlobalError: true,
+    })
+    return response.data
   })
-  return parseNoticeItem(res.data)
+  return parseNoticeItem(data)
 }
 
 const MAX_BATCH_IDS = 500
@@ -335,25 +420,28 @@ export async function fetchNoticesByIds(
     throw new DataValidationError(`ids 必须是 1 到 ${MAX_BATCH_IDS} 项的数组`)
   }
   const uniqueIds = [...new Set(ids.map((id) => assertNoticeId(id, 'ids 元素')))]
-  const light = options.light === true
-  if (import.meta.env.DEV && useMock) {
-    const { mockFetchNoticesByIds } = await import('../mock/notices')
-    await waitForMockDelay(200 + Math.random() * 300, signal)
-    return parseNoticeBatchResponse(mockFetchNoticesByIds(uniqueIds, light))
+  if (options.light !== undefined && typeof options.light !== 'boolean') {
+    throw new DataValidationError('light 必须是布尔值')
   }
-  const res = await request.post<unknown>(
-    '/notices/batch',
-    light ? { ids: uniqueIds, light: true } : { ids: uniqueIds },
-    {
+  const light = options.light === true
+  const body = light ? { ids: uniqueIds, light: true } : { ids: uniqueIds }
+  const data = await publicRead('/notices/batch', body, signal, async (transport) => {
+    if (import.meta.env.DEV && useMock) {
+      const { mockFetchNoticesByIds } = await import('../mock/notices')
+      await waitForMockDelay(200 + Math.random() * 300, transport)
+      return mockFetchNoticesByIds(uniqueIds, light)
+    }
+    const response = await request.post<unknown>('/notices/batch', body, {
       maxContentLength: MAX_NOTICE_LIST_RESPONSE_BYTES,
-      signal,
+      signal: transport,
       suppressGlobalError: true,
-    },
-  )
-  return parseNoticeBatchResponse(res.data)
+    })
+    return response.data
+  })
+  return parseNoticeBatchResponse(data, light)
 }
 
-/** 获取日历轻量视图（GET /notices/calendar），month 与 week 二选一。 */
+/** 获取日历轻量视图（GET /notices/calendar）。 */
 export async function fetchCalendarNotices(
   params: FetchCalendarParams = {},
   signal?: AbortSignal,
@@ -361,29 +449,57 @@ export async function fetchCalendarNotices(
   const useMock = shouldUseMock()
   const month = validateOptionalText(params.month, 'month', 20)
   const week = validateOptionalText(params.week, 'week', 20)
-  if (Boolean(month) === Boolean(week)) {
-    throw new DataValidationError('month 与 week 必须二选一')
+  const day = validateOptionalText(params.day, 'day', 10)
+  if ([month, week, day].filter(Boolean).length !== 1) {
+    throw new DataValidationError('须指定 day，或在 month 与 week 中二选一，不能同时指定')
   }
-  if (month && !/^\d{4}-\d{2}$/.test(month)) {
+  if (month && !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
     throw new DataValidationError('month 必须是 YYYY-MM 格式')
   }
-  if (week && !/^\d{4}-W\d{2}$/.test(week)) {
+  if (week && !/^\d{4}-W(0[1-9]|[1-4]\d|5[0-3])$/.test(week)) {
     throw new DataValidationError('week 必须是 YYYY-Www 格式')
   }
-  const query = month ? { month } : { week }
-
-  if (import.meta.env.DEV && useMock) {
-    const { mockFetchCalendarNotices } = await import('../mock/notices')
-    await waitForMockDelay(200 + Math.random() * 300, signal)
-    return parseCalendarListResponse(mockFetchCalendarNotices(query))
+  if (day) assertDateOnly(day, 'day')
+  const { deadlineOnly, page, pageSize } = params
+  if (deadlineOnly !== undefined && typeof deadlineOnly !== 'boolean') {
+    throw new DataValidationError('deadlineOnly 必须是布尔值')
   }
-  const res = await request.get<unknown>('/notices/calendar', {
-    params: query,
-    maxContentLength: MAX_NOTICE_LIST_RESPONSE_BYTES,
-    signal,
-    suppressGlobalError: true,
+  if (page !== undefined && (!Number.isSafeInteger(page) || page < 1 || page > 2147483647)) {
+    throw new DataValidationError('page 必须是正整数')
+  }
+  if (
+    pageSize !== undefined &&
+    (!Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 500)
+  ) {
+    throw new DataValidationError('pageSize 必须是 1 到 500 之间的整数')
+  }
+  const query: FetchCalendarParams = {
+    ...(month ? { month } : week ? { week } : { day }),
+    ...validateSources(params),
+    ...(params.source !== undefined && { source: validateOptionalText(params.source, 'source') }),
+    ...(params.cursor !== undefined && {
+      cursor: validateOptionalText(params.cursor, 'cursor', 4096),
+    }),
+    ...(deadlineOnly !== undefined && { deadlineOnly }),
+    ...(page !== undefined && { page }),
+    ...(pageSize !== undefined && { pageSize }),
+  }
+  const data = await publicRead('/notices/calendar', query, signal, async (transport) => {
+    if (import.meta.env.DEV && useMock) {
+      const { mockFetchCalendarNotices } = await import('../mock/notices')
+      await waitForMockDelay(200 + Math.random() * 300, transport)
+      return mockFetchCalendarNotices(query)
+    }
+    const response = await request.get<unknown>('/notices/calendar', {
+      params: query,
+      paramsSerializer: { indexes: false },
+      maxContentLength: MAX_NOTICE_LIST_RESPONSE_BYTES,
+      signal: transport,
+      suppressGlobalError: true,
+    })
+    return response.data
   })
-  return parseCalendarListResponse(res.data)
+  return parseCalendarListResponse(data)
 }
 
 /** 获取即将截止轻量列表（GET /notices/deadlines）。 */
@@ -399,88 +515,84 @@ export async function fetchDeadlineNotices(
   if (!Number.isSafeInteger(days) || days < 1 || days > 365) {
     throw new DataValidationError('days 必须是 1 到 365 之间的整数')
   }
-  if (!Number.isSafeInteger(page) || page < 1) {
+  if (!Number.isSafeInteger(page) || page < 1 || page > 2147483647) {
     throw new DataValidationError('page 必须是正整数')
   }
   if (!Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 500) {
     throw new DataValidationError('pageSize 必须是 1 到 500 之间的整数')
   }
-  if (params.sources !== undefined) {
-    if (
-      !Array.isArray(params.sources) ||
-      params.sources.length === 0 ||
-      params.sources.length > 100
-    ) {
-      throw new DataValidationError('sources 必须是 1 到 100 项的字符串数组')
+  const query: FetchDeadlinesParams = { days, ...validateSources(params), page, pageSize }
+  const data = await publicRead('/notices/deadlines', query, signal, async (transport) => {
+    if (import.meta.env.DEV && useMock) {
+      const { mockFetchDeadlineNotices } = await import('../mock/notices')
+      await waitForMockDelay(150 + Math.random() * 250, transport)
+      return mockFetchDeadlineNotices(query)
     }
-    params.sources.forEach((item, index) => validateOptionalText(item, `sources[${index}]`, 200))
-  }
-
-  const validatedParams: FetchDeadlinesParams = {
-    days,
-    sources: params.sources ? [...new Set(params.sources)] : undefined,
-    page,
-    pageSize,
-  }
-  if (import.meta.env.DEV && useMock) {
-    const { mockFetchDeadlineNotices } = await import('../mock/notices')
-    await waitForMockDelay(150 + Math.random() * 250, signal)
-    return parseDeadlineListResponse(mockFetchDeadlineNotices(validatedParams))
-  }
-  const res = await request.get<unknown>('/notices/deadlines', {
-    params: validatedParams,
-    paramsSerializer: { indexes: false },
-    maxContentLength: MAX_NOTICE_LIST_RESPONSE_BYTES,
-    signal,
-    suppressGlobalError: true,
+    const response = await request.get<unknown>('/notices/deadlines', {
+      params: query,
+      paramsSerializer: { indexes: false },
+      maxContentLength: MAX_NOTICE_LIST_RESPONSE_BYTES,
+      signal: transport,
+      suppressGlobalError: true,
+    })
+    return response.data
   })
-  return parseDeadlineListResponse(res.data)
+  return parseDeadlineListResponse(data)
 }
 
 /** 获取来源列表（GET /sources）。 */
 export async function fetchSources(signal?: AbortSignal): Promise<SourceItem[]> {
   const useMock = shouldUseMock()
-  if (import.meta.env.DEV && useMock) {
-    const { mockFetchSources } = await import('../mock/notices')
-    await waitForMockDelay(150 + Math.random() * 250, signal)
-    return parseSourceListResponse(mockFetchSources())
-  }
-  const res = await request.get<unknown>('/sources', {
-    maxContentLength: MAX_NOTICE_LIST_RESPONSE_BYTES,
-    signal,
-    suppressGlobalError: true,
+  const data = await publicRead('/sources', undefined, signal, async (transport) => {
+    if (import.meta.env.DEV && useMock) {
+      const { mockFetchSources } = await import('../mock/notices')
+      await waitForMockDelay(150 + Math.random() * 250, transport)
+      return mockFetchSources()
+    }
+    const response = await request.get<unknown>('/sources', {
+      maxContentLength: MAX_NOTICE_LIST_RESPONSE_BYTES,
+      signal: transport,
+      suppressGlobalError: true,
+    })
+    return response.data
   })
-  return parseSourceListResponse(res.data)
+  return parseSourceListResponse(data)
 }
 
 /** 获取 AI 通知分类列表（GET /categories）。 */
 export async function fetchCategories(signal?: AbortSignal): Promise<NoticeCategoryItem[]> {
   const useMock = shouldUseMock()
-  if (import.meta.env.DEV && useMock) {
-    const { mockFetchCategories } = await import('../mock/notices')
-    await waitForMockDelay(150 + Math.random() * 250, signal)
-    return parseCategoryListResponse(mockFetchCategories())
-  }
-  const res = await request.get<unknown>('/categories', {
-    maxContentLength: MAX_NOTICE_LIST_RESPONSE_BYTES,
-    signal,
-    suppressGlobalError: true,
+  const data = await publicRead('/categories', undefined, signal, async (transport) => {
+    if (import.meta.env.DEV && useMock) {
+      const { mockFetchCategories } = await import('../mock/notices')
+      await waitForMockDelay(150 + Math.random() * 250, transport)
+      return mockFetchCategories()
+    }
+    const response = await request.get<unknown>('/categories', {
+      maxContentLength: MAX_NOTICE_LIST_RESPONSE_BYTES,
+      signal: transport,
+      suppressGlobalError: true,
+    })
+    return response.data
   })
-  return parseCategoryListResponse(res.data)
+  return parseCategoryListResponse(data)
 }
 
 /** 获取聚合统计（GET /stats）。 */
 export async function fetchStats(signal?: AbortSignal): Promise<StatsResponse> {
   const useMock = shouldUseMock()
-  if (import.meta.env.DEV && useMock) {
-    const { mockFetchStats } = await import('../mock/notices')
-    await waitForMockDelay(150 + Math.random() * 250, signal)
-    return parseStatsResponse(mockFetchStats())
-  }
-  const res = await request.get<unknown>('/stats', {
-    maxContentLength: MAX_NOTICE_LIST_RESPONSE_BYTES,
-    signal,
-    suppressGlobalError: true,
+  const data = await publicRead('/stats', undefined, signal, async (transport) => {
+    if (import.meta.env.DEV && useMock) {
+      const { mockFetchStats } = await import('../mock/notices')
+      await waitForMockDelay(150 + Math.random() * 250, transport)
+      return mockFetchStats()
+    }
+    const response = await request.get<unknown>('/stats', {
+      maxContentLength: MAX_NOTICE_LIST_RESPONSE_BYTES,
+      signal: transport,
+      suppressGlobalError: true,
+    })
+    return response.data
   })
-  return parseStatsResponse(res.data)
+  return parseStatsResponse(data)
 }

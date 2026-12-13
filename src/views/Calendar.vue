@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import { getActivePinia } from 'pinia'
+import { useUserSettingsStore } from '../stores/userSettings'
 import {
   ApiConfigurationError,
   fetchCalendarNotices,
@@ -18,7 +20,7 @@ import {
 } from '../utils/date'
 import { getSourceColor } from '../types/notice'
 import { getContrastTextColor } from '../utils/color'
-import type { CalendarItem } from '../types/notice'
+import type { CalendarItem, CalendarListResponse } from '../types/notice'
 import { useWindowSize } from '../composables/useWindowSize'
 import { useToday } from '../composables/useToday'
 import { buildMonthIcs, downloadIcs } from '../utils/ics'
@@ -26,7 +28,18 @@ import AppBanner from '../components/AppBanner.vue'
 
 const router = useRouter()
 const { isMobile } = useWindowSize()
-const MAX_CALENDAR_ITEMS = 500
+const PAGE_SIZE = 500
+const settings = getActivePinia() ? useUserSettingsStore() : null
+const deadlineOnly = ref(false)
+const subscribedOnly = ref(false)
+const filters = computed<FetchCalendarParams>(() => ({
+  ...(deadlineOnly.value && { deadlineOnly: true }),
+  ...(subscribedOnly.value &&
+    settings?.subscriptionMode === 'custom' && {
+      sources: [...settings.effectiveSubscribedDepts],
+    }),
+}))
+const filterKey = computed(() => JSON.stringify(filters.value))
 
 interface CalendarEvent {
   name: string
@@ -60,11 +73,26 @@ interface WeekDay {
 const MAX_EVENTS_PER_CELL = 3
 const WEEKDAY_LABELS = ['一', '二', '三', '四', '五', '六', '日']
 
-const notices = ref<CalendarItem[]>([])
 const loading = ref(true)
 const loadError = ref('')
-interface LoadedRange {
-  truncated: boolean
+const pagingError = ref('')
+const paging = ref(false)
+const exporting = ref(false)
+const dayLoading = ref(false)
+const dayError = ref('')
+let dayController: AbortController | null = null
+
+interface CalendarPages {
+  items: CalendarItem[]
+  nextCursor: string | null
+  total: number
+  warning: string
+  seenCursors: Set<string>
+  seenIds: Set<string>
+}
+interface LoadedRange extends CalendarPages {
+  params: FetchCalendarParams
+  filterKey: string
   key: string
   label: string
   date: string
@@ -72,6 +100,8 @@ interface LoadedRange {
 }
 
 const lastLoadedRange = ref<LoadedRange | null>(null)
+const notices = computed(() => lastLoadedRange.value?.items ?? [])
+const dayPages = ref<CalendarPages | null>(null)
 const failedTarget = ref<{ date: string; mode: 'month' | 'week'; label: string } | null>(null)
 const today = useToday()
 const todayStr = computed(() => formatLocalDate(today.value))
@@ -122,7 +152,7 @@ const visibleRange = computed(() =>
 )
 const visibleRangeKey = computed(() => {
   const range = visibleRange.value
-  return range ? `${viewMode.value}:${range.start}` : ''
+  return range ? `${viewMode.value}:${range.start}:${filterKey.value}` : ''
 })
 
 const visibleLabel = computed(() => {
@@ -145,7 +175,10 @@ function noticeTouchesRange(notice: CalendarItem, start: string, end: string): b
   const deadlineInRange = Boolean(
     notice.deadline && notice.deadline >= start && notice.deadline <= end,
   )
-  return publishInRange || deadlineInRange
+  return (
+    (deadlineInRange || (!deadlineOnly.value && publishInRange)) &&
+    (!filters.value.sources || filters.value.sources.includes(notice.source))
+  )
 }
 
 function navigate(delta: number): void {
@@ -173,7 +206,7 @@ const calendarEvents = computed<CalendarEvent[]>(() => {
       // 同日只保留截止事件，延期后仍沿用原截止事件的 UID。
       const start = type === 'deadline' ? notice.deadline : notice.publishDate
       if (!start || start < range.start || start > range.end) continue
-      if (type === 'publish' && start === notice.deadline) continue
+      if (type === 'publish' && (deadlineOnly.value || start === notice.deadline)) continue
       const color =
         type === 'publish'
           ? getSourceColor(notice.source)
@@ -201,27 +234,34 @@ const calendarEvents = computed<CalendarEvent[]>(() => {
 })
 
 const canExport = computed(
-  () => !loading.value && !loadError.value && loadedVisibleRange.value && calendarEvents.value.length > 0,
+  () =>
+    !loading.value &&
+    !paging.value &&
+    !exporting.value &&
+    !loadError.value &&
+    loadedVisibleRange.value &&
+    (calendarEvents.value.length > 0 || !!lastLoadedRange.value?.nextCursor),
 )
 
-// 选中日期的事件
-const selectedDateEvents = computed(() => {
-  if (!selectedDate.value) return []
-  return calendarEvents.value.filter((e) => e.start === selectedDate.value)
-})
-
-// 去重后的选中日期通知
-const selectedDateNotices = computed(() => {
-  const seen = new Set<string>()
-  const result: CalendarItem[] = []
-  for (const event of selectedDateEvents.value) {
-    if (!seen.has(event.noticeId)) {
-      seen.add(event.noticeId)
-      result.push(event.notice)
-    }
+// 同日发布和截止只计截止，和导出一致；统计仅覆盖已经加载的页。
+const eventsByDate = computed(() => {
+  const grouped = new Map<string, CalendarEvent[]>()
+  for (const event of calendarEvents.value) {
+    const bucket = grouped.get(event.start)
+    if (bucket) bucket.push(event)
+    else grouped.set(event.start, [event])
   }
-  return result
+  return grouped
 })
+const selectedDateNotices = computed(() => {
+  if (!selectedDate.value) return []
+  return (
+    dayPages.value?.items ?? eventsByDate.value.get(selectedDate.value)?.map((e) => e.notice) ?? []
+  )
+})
+const selectedDeadlineCount = computed(
+  () => selectedDateNotices.value.filter((notice) => notice.deadline === selectedDate.value).length,
+)
 
 const selectedDateLabel = computed(() => {
   if (!selectedDate.value) return ''
@@ -229,6 +269,12 @@ const selectedDateLabel = computed(() => {
 })
 
 function handleDayClick(dateStr: string): void {
+  if (
+    visibleRange.value &&
+    (dateStr < visibleRange.value.start || dateStr > visibleRange.value.end)
+  ) {
+    calendarDate.value = dateStr
+  }
   selectedDate.value = selectedDate.value === dateStr ? null : dateStr
 }
 
@@ -242,13 +288,6 @@ const monthGrid = computed<CalendarCell[][]>(() => {
   const year = first.getFullYear()
   const month = first.getMonth()
   const leadingOffset = (first.getDay() + 6) % 7 // 周一=0 ... 周日=6
-
-  const eventsByDate = new Map<string, CalendarEvent[]>()
-  for (const event of calendarEvents.value) {
-    const list = eventsByDate.get(event.start) ?? []
-    list.push(event)
-    eventsByDate.set(event.start, list)
-  }
 
   const cells: CalendarCell[] = []
   const startDate = new Date(year, month, 1 - leadingOffset)
@@ -265,7 +304,7 @@ const monthGrid = computed<CalendarCell[][]>(() => {
       inMonth: date.getMonth() === month && date.getFullYear() === year,
       isToday: dateStr === todayStr.value,
       isSelected: dateStr === selectedDate.value,
-      events: eventsByDate.get(dateStr) ?? [],
+      events: eventsByDate.value.get(dateStr) ?? [],
     })
   }
 
@@ -283,13 +322,6 @@ const weekGrid = computed<WeekDay[]>(() => {
   const start = parseLocalDate(range.start)
   if (!start) return []
 
-  const eventsByDate = new Map<string, CalendarEvent[]>()
-  for (const event of calendarEvents.value) {
-    const list = eventsByDate.get(event.start) ?? []
-    list.push(event)
-    eventsByDate.set(event.start, list)
-  }
-
   const days: WeekDay[] = []
   for (let index = 0; index < 7; index += 1) {
     const date = new Date(start.getFullYear(), start.getMonth(), start.getDate() + index)
@@ -300,14 +332,16 @@ const weekGrid = computed<WeekDay[]>(() => {
       weekdayLabel: WEEKDAY_LABELS[index],
       isToday: dateStr === todayStr.value,
       isSelected: dateStr === selectedDate.value,
-      events: eventsByDate.get(dateStr) ?? [],
+      events: eventsByDate.value.get(dateStr) ?? [],
     })
   }
   return days
 })
 
 function dayAriaLabel(day: WeekDay | CalendarCell): string {
-  const eventSummary = day.events.length > 0 ? `，${day.events.length} 项通知` : ''
+  const deadlines = day.events.filter((event) => event.type === 'deadline').length
+  const eventSummary =
+    day.events.length > 0 ? `，${day.events.length} 项通知，${deadlines} 项截止` : ''
   return `${formatPublishDate(day.dateStr)}${eventSummary}`
 }
 
@@ -320,17 +354,143 @@ function goToDetail(id: string) {
   void router.push({ name: 'Detail', params: { id } })
 }
 
-function handleExportIcs(): void {
-  if (!canExport.value || !visibleRange.value) return
-  const events = calendarEvents.value.map((event) => ({
-    uid: `${event.noticeId}-${event.type}`,
-    start: event.start,
-    title: `${event.type === 'deadline' ? '截止' : '发布'} · ${event.name}`,
-    description: `来源: ${event.source}\n${event.type === 'deadline' ? '截止日期' : '发布日期'}: ${event.start}`,
-  }))
-  const rangeKey = visibleRange.value.start
-  downloadIcs(`notifai-calendar-${rangeKey}.ics`, buildMonthIcs(events))
+function collectPage(
+  response: CalendarListResponse,
+  start: string,
+  end: string,
+  previous?: CalendarPages,
+): CalendarPages {
+  if (response.items.length > PAGE_SIZE) throw new Error('通知数量超过日历单页上限')
+  const pages: CalendarPages = previous ?? {
+    items: [],
+    nextCursor: null,
+    total: response.total,
+    warning: '',
+    seenCursors: new Set<string>(),
+    seenIds: new Set<string>(),
+  }
+  const next = response.nextCursor ?? null
+  if (next && pages.seenCursors.has(next)) throw new Error('日历游标重复')
+  if (next && pages.seenCursors.size >= pages.total) throw new Error('日历页数超过通知总数')
+  const before = pages.items.length
+  for (const item of response.items) {
+    if (pages.seenIds.has(item.id) || !noticeTouchesRange(item, start, end)) continue
+    pages.seenIds.add(item.id)
+    pages.items.push(item)
+  }
+  if (previous && next && before === pages.items.length) throw new Error('日历翻页未取得新数据')
+  if (next) pages.seenCursors.add(next)
+  pages.nextCursor = next
+  if (response.invalidItemCount) pages.warning = '部分通知格式无效，已跳过'
+  if (!next && response.truncated) pages.warning = '当前范围通知超过服务端单次上限'
+  else if (!next && pages.items.length < pages.total && !pages.warning)
+    pages.warning = '当前范围的通知未完整加载'
+  return pages
 }
+
+async function loadMore(exportAll = false): Promise<void> {
+  const loaded = lastLoadedRange.value
+  const range = visibleRange.value
+  if (!loadedVisibleRange.value || !loaded?.nextCursor || !range || paging.value || loading.value)
+    return
+  const controller = new AbortController()
+  loadController = controller
+  paging.value = true
+  pagingError.value = ''
+  try {
+    // 保留成功的页；失败后从同一游标重试，不重新下载整个范围。
+    while (loaded.nextCursor) {
+      const response = await fetchCalendarNotices(
+        { ...loaded.params, cursor: loaded.nextCursor },
+        controller.signal,
+      )
+      if (controller.signal.aborted || loaded.key !== visibleRangeKey.value) return
+      collectPage(response, range.start, range.end, loaded)
+      if (!exportAll) break
+    }
+  } catch {
+    if (!controller.signal.aborted) {
+      pagingError.value = exportAll
+        ? '部分通知加载失败，未导出 ICS，请重试导出。'
+        : '部分通知加载失败，请重试。'
+    }
+  } finally {
+    if (loadController === controller) {
+      paging.value = false
+      loadController = null
+    }
+  }
+}
+
+async function handleExportIcs(): Promise<void> {
+  const loaded = lastLoadedRange.value
+  if (!canExport.value || !visibleRange.value || !loaded) return
+  exporting.value = true
+  try {
+    if (loaded.nextCursor) await loadMore(true)
+    if (
+      loaded !== lastLoadedRange.value ||
+      !loadedVisibleRange.value ||
+      loaded.nextCursor ||
+      pagingError.value
+    )
+      return
+    const events = calendarEvents.value.map((event) => ({
+      uid: `${event.noticeId}-${event.type}`,
+      revision: event.notice.revision,
+      updatedAt: event.notice.updatedAt,
+      start: event.start,
+      title: `${event.type === 'deadline' ? '截止' : '发布'} · ${event.name}`,
+      description: `来源: ${event.source}\n${event.type === 'deadline' ? '截止日期' : '发布日期'}: ${event.start}`,
+    }))
+    if (events.length)
+      downloadIcs(`notifai-calendar-${visibleRange.value.start}.ics`, buildMonthIcs(events))
+  } finally {
+    if (loaded === lastLoadedRange.value) exporting.value = false
+  }
+}
+
+async function loadSelectedDay(): Promise<void> {
+  const day = selectedDate.value
+  if (!day || dayLoading.value || !loadedVisibleRange.value) return
+  const controller = new AbortController()
+  dayController = controller
+  dayLoading.value = true
+  dayError.value = ''
+  try {
+    const response = await fetchCalendarNotices(
+      {
+        ...filters.value,
+        day,
+        pageSize: PAGE_SIZE,
+        cursor: dayPages.value?.nextCursor ?? undefined,
+      },
+      controller.signal,
+    )
+    if (controller.signal.aborted || day !== selectedDate.value || !loadedVisibleRange.value) return
+    dayPages.value = collectPage(response, day, day, dayPages.value ?? undefined)
+  } catch {
+    if (!controller.signal.aborted) dayError.value = '当日通知加载失败，当前仅显示已加载的通知。'
+  } finally {
+    if (dayController === controller) {
+      dayLoading.value = false
+      dayController = null
+    }
+  }
+}
+
+// 完整范围直接读本地统计；只在范围尚未载全且用户点选日期后才查单日。
+watch(
+  [selectedDate, visibleRangeKey, lastLoadedRange, () => !!lastLoadedRange.value?.nextCursor],
+  () => {
+    dayController?.abort()
+    dayController = null
+    dayLoading.value = false
+    dayError.value = ''
+    dayPages.value = null
+    if (selectedDate.value && lastLoadedRange.value?.nextCursor) void loadSelectedDay()
+  },
+)
 
 function eventAriaLabel(event: CalendarEvent): string {
   const type = event.type === 'deadline' ? '截止' : '发布'
@@ -355,9 +515,12 @@ async function loadVisibleRange() {
   loadController = controller
   loading.value = true
   loadError.value = ''
+  paging.value = false
+  exporting.value = false
+  pagingError.value = ''
 
   try {
-    // 使用轻量日历接口（GET /notices/calendar），一次请求获取整个月/周
+    // 首屏只取一页。不要枚举日期，也不要预取未浏览的范围。
     let params: FetchCalendarParams
     if (viewMode.value === 'week') {
       const week = getIsoWeek(calendarDate.value)
@@ -367,24 +530,23 @@ async function loadVisibleRange() {
       params = { month: range.start.slice(0, 7) }
     }
 
-    const response = await fetchCalendarNotices(params, controller.signal)
+    params = { ...params, ...filters.value, pageSize: PAGE_SIZE }
+    const response =
+      params.sources?.length === 0
+        ? { items: [], total: 0, truncated: false }
+        : await fetchCalendarNotices(params, controller.signal)
     if (controller.signal.aborted || requestId !== loadRequestId || key !== visibleRangeKey.value) {
       return
     }
 
-    if (response.items.length > MAX_CALENDAR_ITEMS) {
-      throw new Error('通知数量超过日历加载上限')
-    }
-    // 后端按发布日/截止日命中范围返回，这里再做一次防御性过滤
-    const rangeNotices = response.items.filter((notice) =>
-      noticeTouchesRange(notice, range.start, range.end),
-    )
-    notices.value = rangeNotices
+    const pages = collectPage(response, range.start, range.end)
     loadError.value = ''
     failedTarget.value = null
     lastLoadedRange.value = {
+      ...pages,
+      params,
+      filterKey: filterKey.value,
       key,
-      truncated: response.truncated || response.total > response.items.length,
       label: visibleLabel.value,
       date: calendarDate.value,
       mode: viewMode.value,
@@ -401,7 +563,12 @@ async function loadVisibleRange() {
     // 网络失败时恢复上一次成功加载的范围，确保旧事件仍可见；导航和重试
     // 仍使用 failedTarget，避免用户被困在旧范围。
     const previous = lastLoadedRange.value
-    if (previous && previous.key !== visibleRangeKey.value && notices.value.length > 0) {
+    if (
+      previous &&
+      previous.filterKey === filterKey.value &&
+      previous.key !== key &&
+      notices.value.length > 0
+    ) {
       restoredRangeKey = previous.key
       calendarDate.value = previous.date
       viewMode.value = previous.mode
@@ -425,7 +592,7 @@ watch(
     if (selectedDate.value !== calendarDate.value) selectedDate.value = null
     void loadVisibleRange()
   },
-  { immediate: true },
+  { immediate: typeof window !== 'undefined' },
 )
 
 /** 失败后显示的旧范围不能作为下一次导航起点；重试则回到失败的目标范围。 */
@@ -447,6 +614,7 @@ function retryVisibleRange(): void {
 onBeforeUnmount(() => {
   loadRequestId += 1
   loadController?.abort()
+  dayController?.abort()
   loadController = null
 })
 </script>
@@ -466,12 +634,31 @@ onBeforeUnmount(() => {
         prepend-icon="$fileDownload"
         class="ml-2"
         :disabled="!canExport"
+        :loading="exporting"
         :aria-label="viewMode === 'week' ? '导出当周日历' : '导出当月日历'"
         @click="handleExportIcs"
       >
         导出 ICS
       </v-btn>
     </v-app-bar>
+
+    <div class="d-flex ga-2 flex-wrap align-center px-3 py-2" role="group" aria-label="日历筛选">
+      <v-btn
+        :aria-pressed="deadlineOnly"
+        :variant="deadlineOnly ? 'flat' : 'outlined'"
+        color="primary"
+        @click="deadlineOnly = !deadlineOnly"
+        >仅看截止</v-btn
+      >
+      <v-btn
+        :aria-pressed="subscribedOnly"
+        :variant="subscribedOnly ? 'flat' : 'outlined'"
+        color="primary"
+        @click="subscribedOnly = !subscribedOnly"
+        >仅看订阅</v-btn
+      >
+      <span v-if="filters.sources?.length === 0" role="status">当前没有可用的订阅来源</span>
+    </div>
 
     <!-- 首次加载遮罩；已有数据时只显示轻量进度条，不遮挡旧日历。 -->
     <v-card
@@ -499,7 +686,7 @@ onBeforeUnmount(() => {
     </AppBanner>
 
     <AppBanner
-      v-if="loadError && lastLoadedRange && failedTarget"
+      v-if="loadError && loadedVisibleRange && lastLoadedRange && failedTarget"
       type="warning"
       variant="tonal"
       density="compact"
@@ -510,15 +697,36 @@ onBeforeUnmount(() => {
     </AppBanner>
 
     <AppBanner
-      v-if="loadedVisibleRange && lastLoadedRange?.truncated && !loading"
+      v-if="loadedVisibleRange && lastLoadedRange?.warning && !loading"
       type="warning"
       variant="tonal"
       density="compact"
       class="ma-3"
       role="status"
     >
-      当前范围的通知未完整加载，日历和导出的 ICS 仅包含已加载的 {{ notices.length }} 条通知。
+      {{ lastLoadedRange.warning }}，日历和导出的 ICS 仅包含已加载的 {{ notices.length }} 条通知。
     </AppBanner>
+
+    <div
+      v-if="loadedVisibleRange && lastLoadedRange?.nextCursor"
+      class="d-flex ga-2 align-center flex-wrap px-3 pb-2"
+    >
+      <span role="status"
+        >已加载 {{ notices.length }} /
+        {{ lastLoadedRange.total }} 条，按日统计仅含已加载通知。</span
+      >
+      <v-btn
+        variant="tonal"
+        :loading="paging"
+        :disabled="paging || !!loadError"
+        @click="loadMore()"
+      >
+        {{ pagingError ? '重试加载更多' : '加载更多' }}
+      </v-btn>
+    </div>
+    <AppBanner v-if="pagingError" class="ma-3" type="warning" role="alert">{{
+      pagingError
+    }}</AppBanner>
 
     <v-card
       v-if="loadError && notices.length === 0 && !loading"
@@ -607,7 +815,10 @@ onBeforeUnmount(() => {
                 @keydown.enter.self.prevent="handleDayClick(cell.dateStr)"
                 @keydown.space.self.prevent="handleDayClick(cell.dateStr)"
               >
-                <div class="month-grid__date">{{ cell.dayNumber }}</div>
+                <div class="d-flex align-center ga-1">
+                  <span class="month-grid__date">{{ cell.dayNumber }}</span>
+                  <small v-if="cell.events.length">{{ cell.events.length }} 项</small>
+                </div>
                 <div class="month-grid__events">
                   <template
                     v-for="event in cell.events.slice(0, MAX_EVENTS_PER_CELL)"
@@ -643,33 +854,43 @@ onBeforeUnmount(() => {
           </div>
 
           <div v-else class="mobile-agenda" aria-label="当月议程">
-            <v-list v-if="calendarEvents.length > 0" lines="two">
+            <v-list v-if="calendarEvents.length > 0 || lastLoadedRange?.nextCursor" lines="two">
               <v-list-subheader>当月议程</v-list-subheader>
-              <v-list-item
-                v-for="event in calendarEvents"
-                :key="`${event.type}-${event.noticeId}-${event.start}`"
-                :title="event.name"
-                :aria-label="eventAriaLabel(event)"
-                :subtitle="`${formatPublishDate(event.start)} · ${event.source}`"
-                @click="goToDetail(event.noticeId)"
-              >
-                <template #prepend>
-                  <v-icon :color="event.color">
-                    {{ event.type === 'deadline' ? '$clockAlertOutline' : '$bullhornOutline' }}
-                  </v-icon>
-                </template>
-                <template #append>
-                  <v-chip
-                    size="x-small"
-                    :color="event.type === 'deadline' ? 'warning' : 'primary'"
-                    variant="tonal"
-                  >
-                    {{ event.type === 'deadline' ? '截止' : '发布' }}
-                  </v-chip>
-                </template>
-              </v-list-item>
+              <template v-for="cell in monthGrid.flat()" :key="cell.dateStr">
+                <v-list-item
+                  v-if="cell.inMonth && (cell.events.length || lastLoadedRange?.nextCursor)"
+                  :title="formatPublishDate(cell.dateStr)"
+                  :subtitle="`${cell.events.length} 项`"
+                  :aria-label="dayAriaLabel(cell)"
+                  :active="cell.isSelected"
+                  @click="handleDayClick(cell.dateStr)"
+                />
+                <v-list-item
+                  v-for="event in cell.events"
+                  :key="`${event.type}-${event.noticeId}-${event.start}`"
+                  :title="event.name"
+                  :aria-label="eventAriaLabel(event)"
+                  :subtitle="`${formatPublishDate(event.start)} · ${event.source}`"
+                  @click="goToDetail(event.noticeId)"
+                >
+                  <template #prepend>
+                    <v-icon :color="event.color">
+                      {{ event.type === 'deadline' ? '$clockAlertOutline' : '$bullhornOutline' }}
+                    </v-icon>
+                  </template>
+                  <template #append>
+                    <v-chip
+                      size="x-small"
+                      :color="event.type === 'deadline' ? 'warning' : 'primary'"
+                      variant="tonal"
+                    >
+                      {{ event.type === 'deadline' ? '截止' : '发布' }}
+                    </v-chip>
+                  </template>
+                </v-list-item>
+              </template>
             </v-list>
-            <div v-else class="mobile-agenda-empty">
+            <div v-else-if="!loading" class="mobile-agenda-empty">
               <v-icon size="36" color="grey">$calendarBlankOutline</v-icon>
               <span>当月暂无通知</span>
             </div>
@@ -699,6 +920,7 @@ onBeforeUnmount(() => {
               >
                 <div class="week-grid__date">
                   <span class="week-grid__weekday">{{ day.weekdayLabel }}</span>
+                  <small v-if="day.events.length">{{ day.events.length }} 项</small>
                   <span
                     class="week-grid__daynum"
                     :class="{ 'week-grid__daynum--today': day.isToday }"
@@ -805,12 +1027,20 @@ onBeforeUnmount(() => {
       </div>
 
       <!-- 选中日期的通知面板 -->
+      <v-progress-linear v-if="dayLoading" indeterminate aria-label="加载当日通知" />
+      <AppBanner v-if="dayError" role="alert" type="warning" class="ma-3">
+        {{ dayError }}
+        <template #append><v-btn variant="text" @click="loadSelectedDay">重试</v-btn></template>
+      </AppBanner>
+      <AppBanner v-if="dayPages?.warning" role="status" type="warning" class="ma-3">{{
+        dayPages.warning
+      }}</AppBanner>
       <v-expand-transition>
         <div v-if="selectedDate && selectedDateNotices.length > 0" class="selected-panel">
           <div class="selected-header">
             <span class="selected-label">{{ selectedDateLabel }}</span>
             <v-chip size="small" color="primary" variant="tonal">
-              {{ selectedDateNotices.length }} 条通知
+              {{ selectedDateNotices.length }} 条通知 · {{ selectedDeadlineCount }} 项截止
             </v-chip>
           </div>
           <v-list density="compact" class="selected-list">
@@ -847,10 +1077,21 @@ onBeforeUnmount(() => {
         </div>
       </v-expand-transition>
 
+      <v-btn
+        v-if="dayPages?.nextCursor && !dayError"
+        class="mx-3"
+        :loading="dayLoading"
+        :disabled="dayLoading"
+        @click="loadSelectedDay"
+        >加载更多当日通知（{{ dayPages.items.length }}/{{ dayPages.total }}）</v-btn
+      >
+
       <!-- 选中日期无通知 -->
       <v-expand-transition>
         <v-card
-          v-if="selectedDate && selectedDateNotices.length === 0"
+          v-if="
+            selectedDate && !loading && !dayLoading && !dayError && selectedDateNotices.length === 0
+          "
           flat
           class="mx-3 mt-2 text-center pa-4 bg-transparent"
         >

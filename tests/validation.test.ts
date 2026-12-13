@@ -47,6 +47,32 @@ it('accepts a bounded notice response and returns a fresh object', () => {
   assert.equal(parsed.invalidItemCount, 0)
 })
 
+it('retains validated search, analysis and revision metadata across notice responses', () => {
+  const timestamp = '2026-08-01T01:23:45+08:00'
+  const metadata = {
+    sourceId: 'teach', canonicalId: 'new-id', revision: 3, contentUpdatedAt: timestamp,
+    metadataUpdatedAt: timestamp, analysisUpdatedAt: null, analysisStatus: 'needs_review',
+    matchField: 'title', matchSnippet: '选课通知', analysisDetails: { keywords: ['选课'] },
+  }
+  const item = { ...validNotice(), ...metadata }
+  const result = parseNoticeListResponse({ items: [item], snapshot: timestamp, total: null, nextCursor: 'next' })
+  assert.equal(result.total, null)
+  assert.equal(result.snapshot, timestamp)
+  assert.deepEqual(result.items[0], { ...item, contentType: null, firstSeen: null, lastCrawl: null })
+  const calendar = parseCalendarListResponse({ items: [{ ...item, updatedAt: timestamp }], nextCursor: 'next' })
+  assert.equal(calendar.items[0].updatedAt, timestamp)
+  assert.equal(calendar.items[0].revision, 3)
+  assert.equal(calendar.nextCursor, 'next')
+  assert.equal(parseDeadlineItem(item).sourceId, 'teach')
+  assert.equal(parseNoticeItem({ ...item, analysisStatus: 'unknown' }).analysisStatus, undefined)
+  for (const malformed of [
+    { revision: -1 }, { revision: 1.5 }, { sourceId: 42 }, { metadataUpdatedAt: 'bad' },
+    { matchField: 'html' }, { matchSnippet: {} }, { analysisStatus: 'bogus' }, { analysisDetails: [] },
+  ]) assert.throws(() => parseNoticeItem({ ...item, ...malformed }), DataValidationError)
+  assert.throws(() => parseCalendarListResponse({ items: [], nextCursor: '' }), DataValidationError)
+  assert.throws(() => parseNoticeListResponse({ items: [], total: null, snapshot: 'bad' }), DataValidationError)
+})
+
 it('rejects route traversal and reserved characters in notice IDs', () => {
   assert.throws(() => assertNoticeId('../admin'), DataValidationError)
   assert.throws(() => assertNoticeId('notice/1'), DataValidationError)

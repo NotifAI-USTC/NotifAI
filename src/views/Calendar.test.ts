@@ -1,12 +1,17 @@
 import { enableAutoUnmount, flushPromises, shallowMount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CalendarItem } from '../types/notice'
+import { createPinia } from 'pinia'
 import { getLocalToday } from '../utils/date'
 
 const mocks = vi.hoisted(() => ({
   fetchCalendarNotices: vi.fn(),
   downloadIcs: vi.fn(),
   push: vi.fn(),
+}))
+
+vi.mock('../stores/userSettings', () => ({
+  useUserSettingsStore: () => ({ subscriptionMode: 'custom', effectiveSubscribedDepts: ['教务处'] }),
 }))
 
 vi.mock('../utils/request', () => ({
@@ -43,6 +48,7 @@ const slot = { template: '<div><slot /><slot name="append" /></div>' }
 function mountCalendar() {
   return shallowMount(Calendar, {
     global: {
+      plugins: [createPinia()],
       stubs: {
         AppBanner: slot,
         VAppBar: slot,
@@ -56,13 +62,13 @@ function mountCalendar() {
         VCardTitle: true,
         VCardSubtitle: true,
         VIcon: true,
-        VChip: true,
+        VChip: slot,
         VList: true,
         VListSubheader: true,
         VListItem: true,
         VListItemTitle: true,
         VListItemSubtitle: true,
-        VExpandTransition: true,
+        VExpandTransition: slot,
       },
     },
   })
@@ -139,6 +145,80 @@ describe('Calendar events', () => {
       'notifai-calendar-2026-11-02.ics', expect.stringContaining('SUMMARY:截止 · 下周'),
     )
     expect(wrapper.text()).not.toContain('仅包含已加载')
+  })
+
+  it('loads one range page, requests a day only on selection and exports all remaining pages', async () => {
+    const today = getLocalToday()
+    const first = makeItem({ id: 'one', publishDate: today })
+    const second = makeItem({ id: 'two', deadline: today, updatedAt: '2026-09-01T10:00:00Z' })
+    const last = makeItem({ id: 'three', deadline: '2026-10-02' })
+    mocks.fetchCalendarNotices
+      .mockResolvedValueOnce({ items: [first], total: 3, truncated: true, nextCursor: 'one' })
+      .mockResolvedValueOnce({ items: [first, second], total: 2, truncated: false, nextCursor: null })
+      .mockResolvedValueOnce({ items: [second], total: 3, truncated: true, nextCursor: 'two' })
+      .mockResolvedValueOnce({ items: [last], total: 3, truncated: false, nextCursor: null })
+    const wrapper = mountCalendar()
+    await flushPromises()
+    expect(mocks.fetchCalendarNotices).toHaveBeenCalledOnce()
+    expect(wrapper.text()).toContain('已加载 1 / 3')
+    await wrapper.get('[aria-current="date"]').trigger('click')
+    await flushPromises()
+    expect(mocks.fetchCalendarNotices.mock.calls[1][0]).toMatchObject({ day: today })
+    expect(wrapper.get('.selected-panel').text()).toContain('2 条通知 · 1 项截止')
+    await wrapper.get('[aria-label="导出当月日历"]').trigger('click')
+    await flushPromises()
+    expect(mocks.fetchCalendarNotices.mock.calls.slice(2).map(([arg]) => arg.cursor)).toEqual(['one', 'two'])
+    const data = mocks.downloadIcs.mock.calls[0][1]
+    expect(data.match(/^UID:.+$/gm).sort()).toEqual([
+      'UID:one-publish@notifai', 'UID:three-deadline@notifai', 'UID:two-deadline@notifai',
+    ])
+    expect(data).toContain('LAST-MODIFIED:20260901T100000Z')
+  })
+
+  it('does not export partial results on transport failure or a repeated cursor and resumes on retry', async () => {
+    const first = makeItem({ deadline: getLocalToday() })
+    const second = makeItem({ id: 'other', deadline: getLocalToday() })
+    mocks.fetchCalendarNotices
+      .mockResolvedValueOnce({ items: [first], total: 2, truncated: true, nextCursor: 'more' })
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ items: [second], total: 2, truncated: true, nextCursor: 'more' })
+      .mockResolvedValueOnce({ items: [second], total: 2, truncated: false, nextCursor: null })
+    const wrapper = mountCalendar()
+    await flushPromises()
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await wrapper.get('[aria-label="导出当月日历"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.text()).toContain('未导出 ICS')
+      expect(wrapper.findAll('.event-chip')).toHaveLength(1)
+      expect(mocks.downloadIcs).not.toHaveBeenCalled()
+    }
+    await wrapper.get('[aria-label="导出当月日历"]').trigger('click')
+    await flushPromises()
+    expect(mocks.downloadIcs).toHaveBeenCalledOnce()
+    expect(wrapper.findAll('.event-chip')).toHaveLength(2)
+    expect(mocks.fetchCalendarNotices.mock.calls.slice(1).every(([arg]) => arg.cursor === 'more')).toBe(true)
+  })
+
+  it('limits subscribed deadlines to their deadline event without extra per-day requests', async () => {
+    const today = getLocalToday()
+    mocks.fetchCalendarNotices.mockResolvedValue({
+      items: [makeItem({ deadline: today, publishDate: '2026-10-01' })], total: 1, truncated: false,
+    })
+    const wrapper = mountCalendar()
+    await flushPromises()
+    for (const label of ['仅看截止', '仅看订阅']) {
+      await wrapper.findAll('button').find((button) => button.text() === label)!.trigger('click')
+      await flushPromises()
+    }
+    expect(mocks.fetchCalendarNotices.mock.calls.at(-1)?.[0]).toMatchObject({
+      sources: ['教务处'], deadlineOnly: true,
+    })
+    expect(wrapper.findAll('.event-chip')).toHaveLength(1)
+    await wrapper.get('[aria-current="date"]').trigger('click')
+    await flushPromises()
+    expect(mocks.fetchCalendarNotices).toHaveBeenCalledTimes(3)
+    await wrapper.get('[aria-label="导出当月日历"]').trigger('click')
+    expect(mocks.downloadIcs.mock.calls[0][1]).not.toContain('-publish@notifai')
   })
 
   it('rolls over at midnight but does not replace a manually navigated month on resume', async () => {

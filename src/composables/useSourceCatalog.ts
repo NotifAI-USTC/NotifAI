@@ -45,18 +45,19 @@ let loadPromise: Promise<boolean> | null = null
 let activeController: AbortController | null = null
 
 function syncSourcesToStore(store: ReturnType<typeof useUserSettingsStore>): void {
-  const names = sourceItems.value.map((source) => source.name)
   if (origin.value !== 'network' || !hasFreshSnapshot()) {
     // Fallback and persisted snapshots are useful for rendering, but neither
     // is fresh enough to prove that a saved dynamic source disappeared.
-    store.registerSources(names)
+    store.registerSources(sourceItems.value)
     return
   }
-  store.replaceAvailableSources(names)
+  store.replaceAvailableSources(sourceItems.value)
 }
 
 function hasFreshSnapshot(): boolean {
-  return origin.value !== 'fallback' && Date.now() - cachedFetchedAt < SOURCE_CATALOG_CACHE_MAX_AGE_MS
+  return (
+    origin.value !== 'fallback' && Date.now() - cachedFetchedAt < SOURCE_CATALOG_CACHE_MAX_AGE_MS
+  )
 }
 
 async function loadCatalog(
@@ -65,7 +66,10 @@ async function loadCatalog(
 ): Promise<boolean> {
   if (!force) {
     if (hasFreshSnapshot()) return true
-    if (lastRequestAttemptAt > 0 && Date.now() - lastRequestAttemptAt < SOURCE_REQUEST_COOLDOWN_MS) {
+    if (
+      lastRequestAttemptAt > 0 &&
+      Date.now() - lastRequestAttemptAt < SOURCE_REQUEST_COOLDOWN_MS
+    ) {
       return false
     }
   }

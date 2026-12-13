@@ -97,7 +97,7 @@ describe('request cancellation', () => {
     expect(snackbar.showError).not.toHaveBeenCalled()
   })
 
-  it('passes AbortSignal through both notice request APIs', async () => {
+  it('uses independent cancellable transports for list and detail requests', async () => {
     const notice = createNotice('notice-1')
     const get = vi
       .spyOn(request, 'get')
@@ -107,13 +107,14 @@ describe('request cancellation', () => {
 
     await fetchNotices({ page: 1, pageSize: 15 }, controller.signal)
     await fetchNoticeById('notice-1', controller.signal)
+    expect(get.mock.calls[0][1]?.signal).not.toBe(get.mock.calls[1][1]?.signal)
 
     expect(get).toHaveBeenNthCalledWith(
       1,
       '/notices',
       expect.objectContaining({
         maxContentLength: 16 * 1024 * 1024,
-        signal: controller.signal,
+        signal: expect.any(AbortSignal),
       }),
     )
     expect(get).toHaveBeenNthCalledWith(
@@ -121,10 +122,54 @@ describe('request cancellation', () => {
       '/notices/notice-1',
       expect.objectContaining({
         maxContentLength: 8 * 1024 * 1024,
-        signal: controller.signal,
+        signal: expect.any(AbortSignal),
         suppressGlobalError: true,
       }),
     )
+  })
+
+  it('shares transport but cancels only the caller that left', async () => {
+    const pending = Promise.withResolvers<AxiosResponse<unknown>>()
+    const get = vi.spyOn(request, 'get').mockReturnValueOnce(pending.promise)
+    const first = new AbortController()
+    const second = new AbortController()
+    const a = fetchNotices({ sourceIds: ['teach'] }, first.signal)
+    const b = fetchNotices({ sourceIds: ['teach'] }, second.signal)
+    expect(get).toHaveBeenCalledTimes(1)
+    first.abort()
+    await expect(a).rejects.toMatchObject({ code: 'ERR_CANCELED' })
+    expect(get.mock.calls[0][1]?.signal?.aborted).toBe(false)
+    pending.resolve({ data: { items: [createNotice('still-here')], total: 1 } } as AxiosResponse<unknown>)
+    expect((await b).items[0]?.id).toBe('still-here')
+    expect(snackbar.showError).not.toHaveBeenCalled()
+  })
+
+  it('aborts orphaned reads immediately and isolates an overlapping retry', async () => {
+    const old = Promise.withResolvers<AxiosResponse<unknown>>()
+    const fresh = Promise.withResolvers<AxiosResponse<unknown>>()
+    const get = vi.spyOn(request, 'get').mockReturnValueOnce(old.promise).mockReturnValueOnce(fresh.promise)
+    const controller = new AbortController()
+    const initial = fetchNoticeById('retry', controller.signal)
+    controller.abort()
+    expect(get.mock.calls[0][1]?.signal?.aborted).toBe(true)
+    const retry = fetchNoticeById('retry')
+    old.reject(new axios.CanceledError())
+    await expect(initial).rejects.toMatchObject({ code: 'ERR_CANCELED' })
+    await expect(fetchNoticeById('retry', controller.signal)).rejects.toMatchObject({ code: 'ERR_CANCELED' })
+    const join = fetchNoticeById('retry')
+    fresh.resolve({ data: createNotice('retry') } as AxiosResponse<unknown>)
+    const [a, b] = await Promise.all([retry, join])
+    expect(get).toHaveBeenCalledTimes(2)
+    expect(a).not.toBe(b)
+    expect(a.id).toBe('retry')
+  })
+
+  it('does not share raw Axios reads outside the public API helpers', async () => {
+    const adapter = vi.fn(async (config: InternalAxiosRequestConfig) => ({
+      data: {}, status: 200, statusText: 'OK', headers: {}, config,
+    }))
+    await Promise.all([request.get('/private', { adapter }), request.get('/private', { adapter })])
+    expect(adapter).toHaveBeenCalledTimes(2)
   })
 
   it('aborts a streamed Fetch response before it exceeds maxContentLength', async () => {
@@ -151,6 +196,56 @@ describe('request cancellation', () => {
 })
 
 describe('new API endpoints', () => {
+  it('posts long searches with plain array keys and keeps light results body-free', async () => {
+    const sourceIds = Array.from({ length: 140 }, (_, i) => `department-${i}`)
+    const sources = Array.from({ length: 101 }, (_, i) => `院系${i}`)
+    const snapshot = '2026-08-01T00:00:00Z'
+    const filters = {
+      sourceIds, sources, categories: ['exam'] as const, excludeIds: ['old'],
+      sort: 'relevance' as const, keyword: '考', light: true, includeUnanalyzed: true,
+      includeTotal: false, includeSnippet: true, synonyms: true, snapshot, cursor: 'a+/b==',
+    }
+    const post = vi.spyOn(request, 'post').mockResolvedValueOnce({
+      data: { items: [{ ...createNotice('n'), matchField: 'cleanContent', matchSnippet: '考试' }],
+        total: null, snapshot, nextCursor: null },
+    } as AxiosResponse<unknown>)
+    const result = await fetchNotices({ ...filters, categories: [...filters.categories] })
+    expect(post).toHaveBeenCalledWith('/notices/search', expect.objectContaining(filters), expect.anything())
+    expect(post.mock.calls.at(-1)?.[1]).not.toHaveProperty('sourceIds[]')
+    expect(result).toMatchObject({ total: null, snapshot, items: [{ cleanContent: '', matchSnippet: '考试' }] })
+  })
+
+  it('preserves short bracket queries and distinguishes full and light batches', async () => {
+    const get = vi.spyOn(request, 'get').mockResolvedValueOnce({ data: { items: [], total: 0 } } as AxiosResponse<unknown>)
+    await fetchNotices({ sourceIds: ['a', 'a', 'b'], sort: 'deadline' })
+    expect(request.getUri({ ...get.mock.calls.at(-1)?.[1], url: '/notices' })).toContain('sourceIds%5B%5D=a&sourceIds%5B%5D=b')
+    const post = vi.spyOn(request, 'post').mockResolvedValue({ data: { items: [createNotice('n')] } } as AxiosResponse<unknown>)
+    const [full, light] = await Promise.all([
+      fetchNoticesByIds(['n']), fetchNoticesByIds(['n'], undefined, { light: true }),
+    ])
+    expect(full.items[0].cleanContent).toContain('Notice content')
+    expect(light.items[0].cleanContent).toBe('')
+    post.mockRestore()
+  })
+
+  it('accepts single-day calendar filters and validates optional controls before transport', async () => {
+    const get = vi.spyOn(request, 'get').mockResolvedValue({ data: { items: [], total: 0, nextCursor: 'b' } } as AxiosResponse<unknown>)
+    const options = { day: '2028-02-29', cursor: 'a', deadlineOnly: true, pageSize: 30, sourceIds: ['teach'] }
+    expect((await fetchCalendarNotices(options)).nextCursor).toBe('b')
+    expect(get).toHaveBeenLastCalledWith('/notices/calendar', expect.objectContaining({ params: options }))
+    const sources = Array.from({ length: 101 }, (_, i) => `来源${i}`)
+    await fetchDeadlineNotices({ sources, sourceIds: ['teach'] })
+    expect(get.mock.calls.at(-1)?.[1]?.params).toMatchObject({ sources, sourceIds: ['teach'] })
+    await expect(fetchCalendarNotices({ day: '2027-02-29' })).rejects.toThrow(/day/)
+    await expect(fetchCalendarNotices({ ...options, month: '2028-02' })).rejects.toThrow(/day/)
+    await expect(fetchCalendarNotices({ ...options, pageSize: 501 })).rejects.toThrow(/pageSize/)
+    await expect(fetchNotices({ sort: 'unknown' as never })).rejects.toThrow(/sort/)
+    await expect(fetchNotices({ sourceIds: [''] })).rejects.toThrow(/sourceIds/)
+    await expect(fetchNotices({ snapshot: 'today' })).rejects.toThrow(/snapshot/)
+    await expect(fetchNotices({ includeUnanalyzed: 1 as never })).rejects.toThrow(/includeUnanalyzed/)
+    get.mockRestore()
+  })
+
   it('fetches notices in batch via POST /notices/batch', async () => {
     const notice = createNotice('notice-1')
     const post = vi.spyOn(request, 'post').mockResolvedValueOnce({

@@ -1,6 +1,22 @@
+export type NoticeSort = 'latest' | 'relevance' | 'deadline'
+export type NoticeMatchField = 'title' | 'source' | 'aiSummary' | 'cleanContent'
+export type NoticeAnalysisStatus =
+  'pending' | 'failed' | 'unavailable' | 'completed' | 'needs_review'
+
 /** 通知对象 */
 export interface NoticeItem {
   id: string // 通知唯一MD5/ID
+  canonicalId?: string | null
+  sourceId?: string
+  revision?: number | null
+  metadataUpdatedAt?: string | null
+  contentUpdatedAt?: string | null
+  analysisUpdatedAt?: string | null
+  analysisStatus?: NoticeAnalysisStatus
+  analysisDetails?: Record<string, unknown> | null
+  attachmentAnalysis?: string[]
+  matchField?: NoticeMatchField | null
+  matchSnippet?: string | null
   title: string // 原始标题
   source: string // 发布来源,如 "教务处", "计算机学院"
   categories: NoticeCategoryKey[] // AI 分类，最多 3 项
@@ -87,8 +103,10 @@ export function getNoticeContentTypeName(type: NoticeContentType): string {
 /** 通知列表 API 响应 */
 export interface NoticeListResponse {
   items: NoticeItem[]
-  total: number
+  /** includeTotal=false 时不执行总数查询。 */
+  total: number | null
   nextCursor: string | null
+  snapshot?: string | null
 }
 
 /** GET /notices 的分页实现；offset 用于兼容旧服务端，cursor 用于稳定翻页。 */
@@ -166,6 +184,9 @@ export function getSourceColor(source: string): string {
 
 /** 日历轻量视图条目（GET /notices/calendar） */
 export interface CalendarItem {
+  sourceId?: string
+  revision?: number | null
+  updatedAt?: string | null
   id: string
   title: string
   source: string
@@ -180,10 +201,14 @@ export interface CalendarListResponse {
   total: number
   /** 服务端是否因单次上限而截断了结果。 */
   truncated: boolean
+  /** 旧服务端没有游标，即使结果被截断。 */
+  nextCursor?: string | null
+  invalidItemCount?: number
 }
 
 /** 即将截止轻量视图条目（GET /notices/deadlines） */
 export interface DeadlineItem {
+  sourceId?: string
   id: string
   title: string
   source: string

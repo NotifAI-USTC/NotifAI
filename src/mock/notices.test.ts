@@ -86,6 +86,33 @@ describe('mock notice API', () => {
     expect(mockFetchNotices({ keyword: '补退选阶段', light: true, pageSize: 1, page: 2 }).items).toEqual([])
   })
 
+  it('matches short literal body terms, expands opt-in synonyms and never joins distinct fields', () => {
+    const body = mockFetchNotices({ keyword: '退选', includeSnippet: true, light: true, pageSize: 500 })
+    expect(body.items.find((item) => item.id === 'edu-001')).toMatchObject({
+      cleanContent: '', matchField: 'cleanContent', matchSnippet: expect.stringContaining('退选'),
+    })
+    const first = mockNotices[0]
+    expect(mockFetchNotices({ keyword: `${first.title} ${first.source}` }).items).toEqual([])
+    const expanded = mockFetchNotices({ keyword: '课程选择', synonyms: true, pageSize: 500 })
+    expect(expanded.items.map((item) => item.id)).toContain('edu-001')
+    const uncategorized = mockFetchNotices({ categories: ['exam'], includeUnanalyzed: true, pageSize: 500 })
+    expect(uncategorized.items.find((item) => item.id === 'campus-008')?.analysisStatus).toBe('pending')
+  })
+
+  it('carries a snapshot across cursors and terminates on an exact full page', () => {
+    const snapshot = '2100-01-01T00:00:00Z'
+    const params = { sort: 'deadline' as const, includeTotal: false, pageSize: 19 }
+    const first = mockFetchNotices({ ...params, snapshot })
+    expect(first.total).toBeNull()
+    expect(first.nextCursor).toBeTruthy()
+    const last = mockFetchNotices({ ...params, cursor: first.nextCursor! })
+    expect(last.snapshot).toBe(snapshot)
+    expect(last.nextCursor).toBeNull()
+    expect(new Set([...first.items, ...last.items].map(({ id }) => id)).size).toBe(mockNotices.length)
+    expect(() => mockFetchNotices({ cursor: first.nextCursor!, sort: 'latest' })).toThrow(/游标/)
+    expect(mockFetchNotices({ snapshot: '2001-01-01T00:00:00Z' }).total).toBe(0)
+  })
+
   it('matches either publish date or deadline for calendar ranges', () => {
     const target = mockNotices.find(
       (notice) => notice.deadline && notice.deadline !== notice.publishDate,
@@ -181,6 +208,21 @@ describe('mock new endpoints', () => {
     expect(new Set(result.items.map((item) => item.id))).toEqual(
       new Set(rangeResult.items.map((item) => item.id)),
     )
+  })
+
+  it('pages calendar days and uses stable source IDs across deadline endpoints', () => {
+    const day = getLocalToday()
+    const today = mockFetchCalendarNotices({ day, deadlineOnly: true })
+    expect(today.items.length).toBeGreaterThan(0)
+    const id = today.items[0].sourceId!
+    const filtered = mockFetchCalendarNotices({ day, deadlineOnly: true, sourceIds: [id] })
+    expect(filtered.items.every((item) => item.deadline === day && item.sourceId === id)).toBe(true)
+    expect(mockFetchDeadlineNotices({ sourceIds: [id] }).items[0].id).toBe(filtered.items[0].id)
+    const params = { week: getIsoWeek(day)!, pageSize: 1 }
+    const first = mockFetchCalendarNotices(params)
+    const second = mockFetchCalendarNotices({ ...params, cursor: first.nextCursor! })
+    expect(first.truncated).toBe(true)
+    expect(second.items[0].id).not.toBe(first.items[0].id)
   })
 
   it('calendar week returns items touching that ISO week', () => {

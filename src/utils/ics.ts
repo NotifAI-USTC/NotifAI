@@ -1,12 +1,15 @@
 /** 生成 .ics 日历文件（仅日期事件），供导入系统日历使用。 */
 
 import { shiftLocalDays } from './date'
+import { isValidIsoTimestamp } from './validation'
 
 export interface IcsEvent {
   uid: string
   start: string // YYYY-MM-DD
   title: string
   description?: string
+  revision?: number | null
+  updatedAt?: string | null
 }
 
 function escapeIcsText(text: string): string {
@@ -42,10 +45,8 @@ export function buildMonthIcs(
   productId = '-//NotifAI//USTC Notices//CN',
   generatedAt = new Date(),
 ): string {
-  const stamp = generatedAt.toISOString().slice(0, 19).replace(/[-:]/g, '') + 'Z'
-  // 轻量接口没有内容版本；两端都用导出快照的时间作为修订号（RFC INTEGER）。
-  const seconds = Math.floor((generatedAt.getTime() - Date.UTC(2000, 0, 1)) / 1000)
-  const sequence = Math.min(2147483647, Math.max(0, seconds))
+  const utc = (date: Date) => date.toISOString().slice(0, 19).replace(/[-:]/g, '') + 'Z'
+  const stamp = utc(generatedAt)
   const emitted = new Set<string>()
   const lines: string[] = [
     'BEGIN:VCALENDAR',
@@ -59,11 +60,18 @@ export function buildMonthIcs(
     const end = shiftLocalDays(event.start, 1)
     if (!end) throw new RangeError('导出日历的开始日期无效')
     emitted.add(event.uid)
+    // DTSTAMP 是导出时间。SEQUENCE 与订阅端共用 2000 年 UTC 起算的变更秒数。
+    const hasUpdate = isValidIsoTimestamp(event.updatedAt)
+    const modified = hasUpdate ? new Date(event.updatedAt!) : generatedAt
+    const seconds = Math.floor((modified.getTime() - Date.UTC(2000, 0, 1)) / 1000)
+    const revision = !hasUpdate && event.revision != null && Number.isSafeInteger(event.revision)
+      ? event.revision : seconds
+    const sequence = Math.min(2147483647, Math.max(0, revision))
     lines.push(
       'BEGIN:VEVENT',
       `UID:${escapeIcsText(event.uid)}@notifai`,
       `DTSTAMP:${stamp}`,
-      `LAST-MODIFIED:${stamp}`,
+      `LAST-MODIFIED:${utc(modified)}`,
       `SEQUENCE:${sequence}`,
       `DTSTART;VALUE=DATE:${event.start.replace(/-/g, '')}`,
       `DTEND;VALUE=DATE:${end.replace(/-/g, '')}`,

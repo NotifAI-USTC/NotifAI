@@ -57,11 +57,15 @@ export interface ValidatedNoticeListResponse extends NoticeListResponse {
   invalidItemCount: number
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
 function expectRecord(value: unknown, path: string): Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+  if (!isRecord(value)) {
     throw new DataValidationError(`${path} 必须是对象`)
   }
-  return value as Record<string, unknown>
+  return value
 }
 
 function expectString(value: unknown, path: string, maxLength: number, allowEmpty = false): string {
@@ -243,8 +247,113 @@ export function isValidNoticeId(value: unknown): value is string {
   return typeof value === 'string' && NOTICE_ID_PATTERN.test(value)
 }
 
-function parseNoticeFields(record: Record<string, unknown>, path: string): NoticeItem {
+function parseSourceId(record: Record<string, unknown>, path: string) {
+  return record.sourceId === undefined
+    ? {}
+    : { sourceId: expectString(record.sourceId, `${path}.sourceId`, LIMITS.source) }
+}
+
+function parseRevision(record: Record<string, unknown>, path: string) {
+  const revision = record.revision
+  if (revision === undefined) return {}
+  if (
+    revision !== null &&
+    (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0)
+  ) {
+    throw new DataValidationError(`${path}.revision 必须是非负整数或 null`)
+  }
+  return { revision }
+}
+
+function parseNoticeMetadata(record: Record<string, unknown>, path: string): Partial<NoticeItem> {
+  const fields: Partial<NoticeItem> = {
+    ...parseSourceId(record, path),
+    ...parseRevision(record, path),
+  }
+  const { canonicalId, analysisStatus, matchField, matchSnippet } = record
+  if (Array.isArray(record.attachmentAnalysis)) {
+    fields.attachmentAnalysis = record.attachmentAnalysis
+      .slice(0, 50)
+      .flatMap((entry) => {
+        if (typeof entry === 'string') return entry.length <= 800 ? [entry] : []
+        if (!isRecord(entry) || typeof entry.name !== 'string' || !Array.isArray(entry.candidates))
+          return []
+        const name = entry.name.slice(0, 200)
+        return entry.candidates.slice(0, 10).flatMap((candidate) => {
+          if (
+            !isRecord(candidate) ||
+            typeof candidate.evidence !== 'string' ||
+            typeof candidate.date !== 'string' ||
+            typeof candidate.page !== 'number' ||
+            !Number.isSafeInteger(candidate.page)
+          )
+            return []
+          return [
+            name +
+              ' · 第 ' +
+              candidate.page +
+              ' 页 · ' +
+              candidate.date.slice(0, 10) +
+              '：' +
+              candidate.evidence.slice(0, 320),
+          ]
+        })
+      })
+      .slice(0, 50)
+  }
+  if (record.analysisDetails !== undefined) {
+    fields.analysisDetails =
+      record.analysisDetails === null
+        ? null
+        : expectRecord(record.analysisDetails, `${path}.analysisDetails`)
+  }
+  if (canonicalId !== undefined) {
+    fields.canonicalId =
+      canonicalId === null ? null : assertNoticeId(canonicalId, `${path}.canonicalId`)
+  }
+  for (const field of ['metadataUpdatedAt', 'contentUpdatedAt', 'analysisUpdatedAt'] as const) {
+    if (record[field] !== undefined)
+      fields[field] = optionalIsoTimestamp(record[field], `${path}.${field}`)
+  }
+  // 旧后端的 unknown 表示无可靠分析状态，不能当作已完成或导致整条通知丢失。
+  if (analysisStatus != null && analysisStatus !== 'unknown') {
+    if (
+      analysisStatus !== 'pending' &&
+      analysisStatus !== 'failed' &&
+      analysisStatus !== 'unavailable' &&
+      analysisStatus !== 'completed' &&
+      analysisStatus !== 'needs_review'
+    ) {
+      throw new DataValidationError(`${path}.analysisStatus 无效`)
+    }
+    fields.analysisStatus = analysisStatus
+  }
+  if (matchField !== undefined) {
+    if (
+      matchField !== null &&
+      matchField !== 'title' &&
+      matchField !== 'source' &&
+      matchField !== 'aiSummary' &&
+      matchField !== 'cleanContent'
+    ) {
+      throw new DataValidationError(`${path}.matchField 无效`)
+    }
+    fields.matchField = matchField
+  }
+  if (matchSnippet !== undefined) {
+    fields.matchSnippet =
+      matchSnippet === null ? null : expectString(matchSnippet, `${path}.matchSnippet`, 1200, true)
+  }
+  return fields
+}
+
+function parseNoticeFields(
+  record: Record<string, unknown>,
+  path: string,
+  light: boolean,
+): NoticeItem {
   return {
+    ...parseNoticeMetadata(record, path),
     id: assertNoticeId(record.id, `${path}.id`),
     title: expectString(record.title, `${path}.title`, LIMITS.title),
     source: normalizeNoticeSource(expectString(record.source, `${path}.source`, LIMITS.source)),
@@ -256,7 +365,7 @@ function parseNoticeFields(record: Record<string, unknown>, path: string): Notic
     targetAudience: optionalString(record.targetAudience, LIMITS.detail),
     coreAction: optionalString(record.coreAction, LIMITS.detail),
     originUrl: optionalTrustedNoticeUrl(record.originUrl),
-    cleanContent: optionalString(record.cleanContent, LIMITS.html),
+    cleanContent: light ? '' : optionalString(record.cleanContent, LIMITS.html),
     attachments: [],
     firstSeen: optionalIsoTimestamp(record.firstSeen, `${path}.firstSeen`),
     lastCrawl: optionalIsoTimestamp(record.lastCrawl, `${path}.lastCrawl`),
@@ -303,11 +412,18 @@ function parseAttachments(
   })
 }
 
-export function parseNoticeItem(value: unknown, path = 'notice'): NoticeItem {
+export function parseNoticeItem(value: unknown, path = 'notice', light = false): NoticeItem {
   const record = expectRecord(value, path)
-  const notice = parseNoticeFields(record, path)
+  const notice = parseNoticeFields(record, path, light)
   notice.attachments = parseAttachments(record, path)
   return notice
+}
+
+/**
+ * 校验服务端返回的不透明翻页标记，不解码或修改游标。
+ */
+function parseNextCursor(value: unknown): string | null {
+  return value == null ? null : expectString(value, 'response.nextCursor', 4096)
 }
 
 /**
@@ -316,7 +432,10 @@ export function parseNoticeItem(value: unknown, path = 'notice'): NoticeItem {
  * 对于单条非法记录，默认跳过并记录 console.warn，而不是让整页失败，
  * 这样后端个别脏数据不会阻塞整个通知流。
  */
-export function parseNoticeListResponse(value: unknown): ValidatedNoticeListResponse {
+export function parseNoticeListResponse(
+  value: unknown,
+  light = false,
+): ValidatedNoticeListResponse {
   const record = expectRecord(value, 'response')
 
   if (!Array.isArray(record.items)) {
@@ -332,7 +451,7 @@ export function parseNoticeListResponse(value: unknown): ValidatedNoticeListResp
   record.items.forEach((item, index) => {
     let parsed: NoticeItem
     try {
-      parsed = parseNoticeItem(item, `response.items[${index}]`)
+      parsed = parseNoticeItem(item, `response.items[${index}]`, light)
     } catch (error) {
       // 跳过单条非法记录，避免整页失败
       console.warn(
@@ -349,37 +468,26 @@ export function parseNoticeListResponse(value: unknown): ValidatedNoticeListResp
     items.push(parsed)
   })
 
-  if (
-    typeof record.total !== 'number' ||
-    !Number.isSafeInteger(record.total) ||
-    record.total < 0 ||
-    record.total > LIMITS.total
-  ) {
-    throw new DataValidationError('response.total 无效')
-  }
-  // 非法条目会被安全跳过，total 只应与实际可用的返回项比较；否则一条
-  // 脏数据就可能把整页升级为失败，用户也看不到其余合法通知。
-  if (record.total < items.length) {
-    throw new DataValidationError('response.total 小于实际返回的通知数量')
-  }
-
-  let nextCursor: string | null = null
-  if (record.nextCursor !== undefined && record.nextCursor !== null) {
+  const total = record.total
+  if (total !== null) {
     if (
-      typeof record.nextCursor !== 'string' ||
-      record.nextCursor.length === 0 ||
-      record.nextCursor.length > 4096
+      typeof total !== 'number' ||
+      !Number.isSafeInteger(total) ||
+      total < 0 ||
+      total > LIMITS.total
     ) {
-      throw new DataValidationError('response.nextCursor 无效')
+      throw new DataValidationError('response.total 无效')
     }
-    nextCursor = record.nextCursor
+    if (total < items.length) throw new DataValidationError('response.total 小于实际返回的通知数量')
   }
-
   return {
     items,
-    total: record.total,
+    total,
     invalidItemCount: record.items.length - items.length,
-    nextCursor,
+    nextCursor: parseNextCursor(record.nextCursor),
+    ...(record.snapshot !== undefined && {
+      snapshot: optionalIsoTimestamp(record.snapshot, 'response.snapshot'),
+    }),
   }
 }
 
@@ -392,6 +500,11 @@ export function parseNoticeListResponse(value: unknown): ValidatedNoticeListResp
 export function parseCalendarItem(value: unknown, path = 'calendarItem'): CalendarItem {
   const record = expectRecord(value, path)
   return {
+    ...parseSourceId(record, path),
+    ...parseRevision(record, path),
+    ...(record.updatedAt !== undefined && {
+      updatedAt: optionalIsoTimestamp(record.updatedAt, `${path}.updatedAt`),
+    }),
     id: assertNoticeId(record.id, `${path}.id`),
     title: expectString(record.title, `${path}.title`, LIMITS.title),
     source: normalizeNoticeSource(expectString(record.source, `${path}.source`, LIMITS.source)),
@@ -447,13 +560,22 @@ export function parseCalendarListResponse(value: unknown): CalendarListResponse 
     throw new DataValidationError('response.truncated 必须是布尔值')
   }
 
-  return { items, total, truncated: record.truncated === true }
+  return {
+    items,
+    total,
+    truncated: record.truncated === true,
+    ...(record.nextCursor !== undefined && { nextCursor: parseNextCursor(record.nextCursor) }),
+    ...(record.items.length !== items.length && {
+      invalidItemCount: record.items.length - items.length,
+    }),
+  }
 }
 
 /** 解析即将截止轻量条目（GET /notices/deadlines）。 */
 export function parseDeadlineItem(value: unknown, path = 'deadlineItem'): DeadlineItem {
   const record = expectRecord(value, path)
   return {
+    ...parseSourceId(record, path),
     id: assertNoticeId(record.id, `${path}.id`),
     title: expectString(record.title, `${path}.title`, LIMITS.title),
     source: normalizeNoticeSource(expectString(record.source, `${path}.source`, LIMITS.source)),
@@ -511,7 +633,7 @@ export function parseDeadlineListResponse(value: unknown): DeadlineListResponse 
 }
 
 /** 解析批量详情响应（POST /notices/batch）。 */
-export function parseNoticeBatchResponse(value: unknown): NoticeBatchResponse {
+export function parseNoticeBatchResponse(value: unknown, light = false): NoticeBatchResponse {
   const record = expectRecord(value, 'response')
   if (!Array.isArray(record.items)) {
     throw new DataValidationError('response.items 必须是数组')
@@ -523,7 +645,7 @@ export function parseNoticeBatchResponse(value: unknown): NoticeBatchResponse {
   const items: NoticeItem[] = []
   record.items.forEach((item, index) => {
     try {
-      items.push(parseNoticeItem(item, `response.items[${index}]`))
+      items.push(parseNoticeItem(item, `response.items[${index}]`, light))
     } catch (error) {
       console.warn(
         `[NotifAI] 批量详情跳过第 ${index + 1} 条非法通知数据:`,
@@ -553,8 +675,8 @@ export function parseNoticeBatchResponse(value: unknown): NoticeBatchResponse {
 
 /** 解析来源列表响应（GET /sources）。 */
 export function parseSourceListResponse(value: unknown): SourceItem[] {
-  if (!Array.isArray(value) || value.length > LIMITS.notices) {
-    throw new DataValidationError('sources 必须是数组')
+  if (!Array.isArray(value) || value.length > 2000) {
+    throw new DataValidationError('sources 必须是至多 2000 项的数组')
   }
   const names = new Set<string>()
   return value.map((item, index) => {

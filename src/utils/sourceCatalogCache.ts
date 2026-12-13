@@ -66,7 +66,6 @@ function toSnapshot(entry: StoredSourceCatalogCacheEntry): SourceCatalogCacheSna
 }
 
 function openDatabase(): Promise<IDBDatabase | null> {
-  if (typeof indexedDB === 'undefined') return Promise.resolve(null)
   if (databasePromise) return databasePromise
 
   databasePromise = new Promise((resolve) => {

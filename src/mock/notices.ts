@@ -4,11 +4,13 @@ import type {
   DeadlineListResponse,
   NoticeCategoryItem,
   NoticeCategoryKey,
-  NoticeContentType,
+  NoticeMatchField,
+  SourceItem,
   NoticeItem,
   NoticeListResponse,
 } from '../types/notice'
 import { getIsoWeek, getLocalToday } from '../utils/date'
+import type { FetchNoticesParams, FetchCalendarParams, FetchDeadlinesParams } from '../utils/request'
 
 // 获取今天和未来几天的日期
 function getDate(daysFromNow: number): string {
@@ -1074,93 +1076,116 @@ const mockNoticeFixtures: Array<Omit<NoticeItem, 'categories'>> = [
   },
 ]
 
-export const mockNotices: NoticeItem[] = mockNoticeFixtures.map((notice) => ({
-  ...notice,
-  categories: inferMockCategories(notice),
-  firstSeen: null,
-  lastCrawl: null,
-}))
-
-function encodeMockCursor(notice: NoticeItem): string {
-  const payload = JSON.stringify({ p: notice.publishDate ?? '', m: notice.id })
-  return globalThis.btoa(payload).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '')
-}
-
-function decodeMockCursor(cursor: string): string | null {
-  try {
-    const normalized = cursor.replaceAll('-', '+').replaceAll('_', '/')
-    const payload = JSON.parse(
-      globalThis.atob(normalized.padEnd(Math.ceil(normalized.length / 4) * 4, '=')),
-    ) as {
-      m?: unknown
-    }
-    return typeof payload.m === 'string' ? payload.m : null
-  } catch {
-    return null
+export const mockNotices: NoticeItem[] = mockNoticeFixtures.map((notice) => {
+  const firstSeen = notice.publishDate ? `${notice.publishDate}T00:00:00+08:00` : null
+  return {
+    ...notice,
+    sourceId: DEPARTMENTS.find((dept) => dept.name === notice.source)?.id,
+    categories: notice.contentType ? inferMockCategories(notice) : [],
+    analysisStatus: notice.contentType ? 'completed' : 'pending',
+    revision: 1,
+    firstSeen,
+    lastCrawl: firstSeen,
+    metadataUpdatedAt: firstSeen,
+    contentUpdatedAt: firstSeen,
+    analysisUpdatedAt: notice.contentType ? firstSeen : null,
   }
+})
+
+interface MockCursor { id: string; mode: string; snapshot?: string }
+
+function decodeMockCursor(cursor: string | undefined, mode: string): MockCursor | undefined {
+  if (!cursor) return undefined
+  const value = JSON.parse(globalThis.atob(cursor)) as MockCursor
+  if (value.mode !== mode || typeof value.id !== 'string') throw new Error('无效的模拟游标')
+  return value
 }
 
-/** 模拟获取通知列表的 API */
-export function mockFetchNotices(params: {
-  keyword?: string
-  source?: string
-  sources?: string[]
-  categories?: NoticeCategoryKey[]
-  contentType?: NoticeContentType
-  dateFrom?: string
-  dateTo?: string
-  rangeFrom?: string
-  rangeTo?: string
-  hasDeadline?: boolean
-  since?: string
-  light?: boolean
-  excludeIds?: string[]
-  cursor?: string
-  page?: number
-  pageSize?: number
-}): NoticeListResponse {
+function mockPage(
+  filtered: NoticeItem[], page: number, pageSize: number, mode: string, cursor?: MockCursor, snapshot?: string,
+) {
+  let start = (page - 1) * pageSize
+  if (cursor) {
+    const index = filtered.findIndex((notice) => notice.id === cursor.id)
+    if (index < 0) throw new Error('无效的模拟游标')
+    start = index + 1
+  }
+  const items = filtered.slice(start, start + pageSize)
+  const last = items.at(-1)
+  const nextCursor = last && start + items.length < filtered.length
+    ? globalThis.btoa(JSON.stringify({ id: last.id, mode, snapshot }))
+    : null
+  return { items, nextCursor }
+}
+
+function matchesSource({ source, sources, sourceIds }: Pick<FetchNoticesParams, 'source' | 'sources' | 'sourceIds'>) {
+  const names = new Set(sources)
+  if (source) names.add(source)
+  const ids = new Set(sourceIds)
+  return (notice: NoticeItem) => (!names.size && !ids.size) || names.has(notice.source) ||
+    (notice.sourceId !== undefined && ids.has(notice.sourceId))
+}
+
+const synonymGroups = [
+  ['保研', '推免', '推荐免试'], ['考研', '硕士研究生招生'], ['讲座', '学术报告'],
+  ['选课', '课程选择'], ['奖学金', '奖助学金'], ['就业', '招聘'], ['截止', '截至', 'ddl'],
+  ['英语四级', 'cet4', 'cet-4'], ['英语六级', 'cet6', 'cet-6'],
+  ['中国科学技术大学', '中国科大', '中科大', 'ustc'],
+]
+const searchFields: NoticeMatchField[] = ['title', 'source', 'aiSummary', 'cleanContent']
+
+/** 不拼接字段；短词、通配符与标点也按单字段字面子串匹配。 */
+export function mockFetchNotices(params: FetchNoticesParams): NoticeListResponse {
   const {
-    keyword,
-    source,
-    sources,
-    categories,
-    contentType,
-    dateFrom,
-    dateTo,
-    rangeFrom,
-    rangeTo,
-    hasDeadline,
-    since,
-    light = false,
-    excludeIds,
-    cursor,
-    page = 1,
-    pageSize = 15,
+    categories, contentType, dateFrom, dateTo, rangeFrom, rangeTo, hasDeadline,
+    since, light, excludeIds, sort = 'latest', page = 1, pageSize = 15,
   } = params
-
-  let filtered = mockNotices
-
-  if (since) {
-    // 模拟增量查询：仅返回发布日期 >= since 当天的新通知
-    const sinceDate = since.slice(0, 10)
-    filtered = filtered.filter(
-      (notice) => notice.publishDate !== null && notice.publishDate >= sinceDate,
-    )
+  const cursor = decodeMockCursor(params.cursor, sort)
+  const snapshot = params.snapshot ?? cursor?.snapshot
+  let filtered = mockNotices.filter(matchesSource(params))
+  if (since || snapshot) {
+    const lower = since ? Date.parse(since) : -Infinity
+    const upper = snapshot ? Date.parse(snapshot) : Infinity
+    filtered = filtered.filter((notice) => {
+      if (!notice.firstSeen) return false
+      const timestamp = Date.parse(notice.firstSeen)
+      return timestamp >= lower && timestamp <= upper
+    })
   }
-
+  const keyword = params.keyword?.trim().toLowerCase()
+  const ranks = new Map<string, number>()
   if (keyword) {
-    const query = keyword.toLocaleLowerCase()
-    filtered = filtered.filter((notice) =>
-      `${notice.title} ${notice.source} ${notice.aiSummary} ${notice.cleanContent}`.toLocaleLowerCase().includes(query),
-    )
+    const terms = (params.synonyms && synonymGroups.find((group) => group.includes(keyword))) || [keyword]
+    const matches: NoticeItem[] = []
+    for (const notice of filtered) {
+      for (const field of searchFields) {
+        const text = notice[field].toLowerCase()
+        let start = Infinity
+        let length = 0
+        for (const term of terms) {
+          const index = text.indexOf(term)
+          if (index >= 0 && index < start) {
+            start = index
+            length = term.length
+          }
+        }
+        if (start === Infinity) continue
+        ranks.set(notice.id, searchFields.indexOf(field))
+        matches.push(params.includeSnippet ? {
+          ...notice, matchField: field,
+          matchSnippet: notice[field].slice(Math.max(0, start - 40), start + length + 40),
+        } : notice)
+        break
+      }
+    }
+    filtered = matches
   }
-  if (source) filtered = filtered.filter((notice) => notice.source === source)
-  if (sources) filtered = filtered.filter((notice) => sources.includes(notice.source))
   if (contentType !== undefined) {
     filtered = filtered.filter((notice) => notice.contentType === contentType)
   }
   if (categories?.length) {
     filtered = filtered.filter((notice) =>
+      (params.includeUnanalyzed && !notice.categories.length) ||
       notice.categories.some((category) => categories.includes(category)),
     )
   }
@@ -1192,29 +1217,20 @@ export function mockFetchNotices(params: {
     filtered = filtered.filter((notice) => !excluded.has(notice.id))
   }
 
-  filtered = [...filtered].sort(
-    (a, b) =>
-      (b.publishDate ?? '').localeCompare(a.publishDate ?? '') || a.id.localeCompare(b.id),
-  )
-
-  const cursorMode = cursor !== undefined
-  let start = cursorMode ? 0 : (page - 1) * pageSize
-  if (cursorMode && cursor) {
-    const cursorId = decodeMockCursor(cursor)
-    const cursorIndex = cursorId ? filtered.findIndex((notice) => notice.id === cursorId) : -1
-    start = cursorIndex >= 0 ? cursorIndex + 1 : filtered.length
-  }
-  const items = filtered
-    .slice(start, start + pageSize)
-    .map((notice) => (light ? { ...notice, cleanContent: '' } : { ...notice }))
-
+  filtered.sort((a, b) => {
+    if (sort === 'deadline') {
+      return (a.deadline ?? '9999').localeCompare(b.deadline ?? '9999') || a.id.localeCompare(b.id)
+    }
+    const rank = sort === 'relevance' ? (ranks.get(a.id) ?? 0) - (ranks.get(b.id) ?? 0) : 0
+    return rank || (b.publishDate ?? '').localeCompare(a.publishDate ?? '') || a.id.localeCompare(b.id)
+  })
+  const size = rangeFrom || rangeTo ? Math.min(500, pageSize) : pageSize
+  const { items, nextCursor } = mockPage(filtered, page, size, sort, cursor, snapshot)
   return {
-    items,
-    total: filtered.length,
-    nextCursor:
-      cursorMode && items.length === pageSize && items.length > 0
-        ? encodeMockCursor(items[items.length - 1]!)
-        : null,
+    items: items.map((notice) => (light ? { ...notice, cleanContent: '' } : { ...notice })),
+    total: params.includeTotal === false ? null : filtered.length,
+    snapshot: snapshot ?? null,
+    nextCursor,
   }
 }
 
@@ -1259,7 +1275,7 @@ function isoWeekStart(year: number, week: number): Date | null {
 }
 
 /** 模拟获取日历轻量视图（GET /notices/calendar） */
-export function mockFetchCalendarNotices(params: { month?: string; week?: string }): CalendarListResponse {
+export function mockFetchCalendarNotices(params: FetchCalendarParams): CalendarListResponse {
   let start: Date
   let end: Date
 
@@ -1278,6 +1294,10 @@ export function mockFetchCalendarNotices(params: { month?: string; week?: string
     start = weekStart
     end = new Date(start)
     end.setDate(start.getDate() + 6)
+  } else if (params.day) {
+    const [year, month, day] = params.day.split('-').map(Number)
+    start = new Date(year, month - 1, day)
+    end = start
   } else {
     return { items: [], total: 0, truncated: false }
   }
@@ -1285,43 +1305,35 @@ export function mockFetchCalendarNotices(params: { month?: string; week?: string
   const startStr = formatLocalDate(start)
   const endStr = formatLocalDate(end)
 
-  const items = mockNotices
-    .filter((notice) => {
-      const dates = [notice.publishDate, notice.deadline].filter(
-        (date): date is string => date !== null,
-      )
-      return dates.some((date) => date >= startStr && date <= endStr)
-    })
-    .map((notice) => ({
-      id: notice.id,
-      title: notice.title,
-      source: notice.source,
-      publishDate: notice.publishDate,
-      deadline: notice.deadline,
-      contentType: notice.contentType,
-    }))
-    .sort((a, b) => (b.publishDate ?? '').localeCompare(a.publishDate ?? '') || a.id.localeCompare(b.id))
-
-  return { items, total: items.length, truncated: false }
+  const inRange = (date: string | null) => date !== null && date >= startStr && date <= endStr
+  const filtered = mockNotices.filter(matchesSource(params))
+    .filter((notice) => inRange(notice.deadline) || (!params.deadlineOnly && inRange(notice.publishDate)))
+    .sort((a, b) => params.deadlineOnly
+      ? a.deadline!.localeCompare(b.deadline!) || a.id.localeCompare(b.id)
+      : (b.publishDate ?? '').localeCompare(a.publishDate ?? '') || b.id.localeCompare(a.id))
+  const mode = params.deadlineOnly ? 'calendar-deadline' : 'calendar'
+  const { items, nextCursor } = mockPage(filtered, params.page ?? 1, params.pageSize ?? 500, mode, decodeMockCursor(params.cursor, mode))
+  return {
+    items: items.map(({ id, title, source, sourceId, revision, metadataUpdatedAt, publishDate, deadline, contentType }) => ({
+      id, title, source, sourceId, revision, updatedAt: metadataUpdatedAt, publishDate, deadline, contentType,
+    })),
+    total: filtered.length,
+    truncated: nextCursor !== null,
+    nextCursor,
+  }
 }
 
 /** 模拟获取即将截止轻量列表（GET /notices/deadlines）。 */
-export function mockFetchDeadlineNotices(params: {
-  days?: number
-  sources?: string[]
-  page?: number
-  pageSize?: number
-}): DeadlineListResponse {
-  const { days = 7, sources, page = 1, pageSize = 50 } = params
+export function mockFetchDeadlineNotices(params: FetchDeadlinesParams): DeadlineListResponse {
+  const { days = 7, page = 1, pageSize = 50 } = params
   const today = getLocalToday()
   const end = getDate(days)
-  const filtered = mockNotices
+  const filtered = mockNotices.filter(matchesSource(params))
     .filter(
       (notice): notice is NoticeItem & { deadline: string } =>
         notice.deadline !== null &&
         notice.deadline >= today &&
-        notice.deadline <= end &&
-        (!sources || sources.includes(notice.source)),
+        notice.deadline <= end,
     )
     .sort((a, b) => a.deadline.localeCompare(b.deadline) || a.id.localeCompare(b.id))
 
@@ -1329,6 +1341,7 @@ export function mockFetchDeadlineNotices(params: {
   return {
     items: filtered.slice(start, start + pageSize).map((notice) => ({
       id: notice.id,
+      sourceId: notice.sourceId,
       title: notice.title,
       source: notice.source,
       publishDate: notice.publishDate,
@@ -1342,14 +1355,14 @@ export function mockFetchDeadlineNotices(params: {
 }
 
 /** 模拟获取来源列表（GET /sources） */
-export function mockFetchSources(): Array<{ name: string; group: string; noticeCount: number }> {
+export function mockFetchSources(): SourceItem[] {
   const countBySource = new Map<string, number>()
   for (const notice of mockNotices) {
     countBySource.set(notice.source, (countBySource.get(notice.source) ?? 0) + 1)
   }
   const sources = [...countBySource.entries()].map(([name, noticeCount]) => {
     const dept = DEPARTMENTS.find((d) => d.name === name)
-    return { name, group: dept?.group ?? '其他', noticeCount }
+    return { id: dept?.id, name, group: dept?.group ?? '其他', noticeCount }
   })
   return sources.sort((a, b) => a.name.localeCompare(b.name, 'zh'))
 }

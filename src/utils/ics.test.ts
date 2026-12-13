@@ -37,6 +37,17 @@ describe('buildMonthIcs', () => {
     expect(revision(next)).toBeGreaterThan(revision(first))
   })
 
+  it('keeps the UTC modification time and sequence stable across repeated exports', () => {
+    const item = { uid: 'n-deadline', start: '2026-08-01', title: '报名', revision: 7, updatedAt: '2026-07-01T10:00:00+08:00' }
+    const seconds = (Date.UTC(2026, 6, 1, 2) - Date.UTC(2000, 0, 1)) / 1000
+    for (const generated of ['2026-07-01T09:00:00Z', '2026-08-01T11:00:00Z']) {
+      const output = buildMonthIcs([item], undefined, new Date(generated))
+      expect(output).toContain(`LAST-MODIFIED:20260701T020000Z\r\nSEQUENCE:${seconds}\r\n`)
+      expect(output).toContain('UID:n-deadline@notifai')
+    }
+    expect(buildMonthIcs([{ ...item, updatedAt: null }])).toContain('SEQUENCE:7\r\n')
+  })
+
   it('folds by octets including the continuation space without splitting Unicode or injecting fields', () => {
     const title = `${'文𠮷'.repeat(80)}\\,;\r\nBEGIN:VEVENT\r结束`
     const result = buildMonthIcs([
