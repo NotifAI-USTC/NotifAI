@@ -14,13 +14,15 @@ import { hapticMedium } from '../utils/haptics'
 import { useSnackbar } from '../composables/useSnackbar'
 import AccountSettingsPanel from '../components/AccountSettingsPanel.vue'
 import RecommendationPreferences from '../components/RecommendationPreferences.vue'
+import AlertPreferences from '../components/AlertPreferences.vue'
+import FeedSubscriptions from '../components/FeedSubscriptions.vue'
 
 const router = useRouter()
 const store = useUserSettingsStore()
 const account = useAccountStore()
 const recommendationUserId = computed(() =>
   store.scopeReady && !account.transitioning && !account.loggingOut
-    ? account.user?.id ?? null
+    ? (account.user?.id ?? null)
     : null,
 )
 const snackbar = useSnackbar()
@@ -145,7 +147,8 @@ async function restartOnboarding(): Promise<void> {
             color="primary"
             variant="tonal"
             @click="account.loginDialogOpen = true"
-          >登录</v-btn>
+            >登录</v-btn
+          >
         </v-card-text>
       </v-card>
 
@@ -157,6 +160,13 @@ async function restartOnboarding(): Promise<void> {
             title="导入偏好设置"
             prepend-icon="$trayArrowUp"
             @click="importInput?.click()"
+          />
+          <v-list-item
+            title="将已加载通知标为已读"
+            :subtitle="'仅限当前设备内存中的 ' + store.noticeCache.size + ' 条通知'"
+            :disabled="!store.scopeReady || !store.noticeCache.size || account.transitioning"
+            prepend-icon="$checkAll"
+            @click="store.markCachedNoticesRead()"
           />
           <v-list-item
             title="管理收藏夹"
@@ -257,6 +267,9 @@ async function restartOnboarding(): Promise<void> {
         :user-id="recommendationUserId"
         :revoke-only="!account.cloudReady"
       />
+
+      <FeedSubscriptions />
+      <AlertPreferences />
 
       <!-- 深色模式 -->
       <v-card>

@@ -25,7 +25,7 @@ export interface RecommendationSettings {
 
 const GENERATION = 'X-NotifAI-Recommendation-Generation'
 const REASONS = ['similar', 'source', 'topic', 'deadline', 'recent'] as const
-export type RecommendationReason = typeof REASONS[number]
+export type RecommendationReason = (typeof REASONS)[number]
 export type RecommendationMode = 'strict' | 'discover'
 
 export interface Recommendations {
@@ -92,7 +92,7 @@ export class AccountApiError extends Error {
 
 let client: AxiosInstance | undefined
 
-function accountClient(): AxiosInstance {
+export function accountClient(): AxiosInstance {
   if (client) return client
   const raw = import.meta.env.VITE_API_BASE_URL
   const { origin, hostname, protocol } = window.location
@@ -102,8 +102,11 @@ function accountClient(): AxiosInstance {
   const url = new URL(raw.trim(), origin)
   if (
     url.protocol !== 'https:' &&
-    !(protocol === 'http:' && url.hostname === hostname &&
-      (hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]'))
+    !(
+      protocol === 'http:' &&
+      url.hostname === hostname &&
+      (hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]')
+    )
   ) {
     throw new AccountApiError('CONFIGURATION')
   }
@@ -148,11 +151,16 @@ export function normalizeDisplayName(value: string): string | null {
   for (const character of trimmed) {
     const point = character.codePointAt(0)!
     if (
-      ++length > 32 || point <= 0x1f || (point >= 0x7f && point <= 0x9f) ||
-      point === 0x061c || (point >= 0x200e && point <= 0x200f) ||
-      (point >= 0x2028 && point <= 0x202e) || (point >= 0x2066 && point <= 0x2069) ||
+      ++length > 32 ||
+      point <= 0x1f ||
+      (point >= 0x7f && point <= 0x9f) ||
+      point === 0x061c ||
+      (point >= 0x200e && point <= 0x200f) ||
+      (point >= 0x2028 && point <= 0x202e) ||
+      (point >= 0x2066 && point <= 0x2069) ||
       (point >= 0xd800 && point <= 0xdfff)
-    ) return null
+    )
+      return null
   }
   return trimmed
 }
@@ -163,11 +171,10 @@ function parseUser(value: unknown): AccountUser {
     typeof value.id !== 'string' ||
     value.id.length !== 32 ||
     !/^[a-f0-9]{32}$/.test(value.id) ||
-    (value.username !== null && (
-      typeof value.username !== 'string' ||
-      value.username.trim() !== value.username ||
-      !/^[a-z0-9][a-z0-9_.-]{2,31}$/.test(value.username)
-    )) ||
+    (value.username !== null &&
+      (typeof value.username !== 'string' ||
+        value.username.trim() !== value.username ||
+        !/^[a-z0-9][a-z0-9_.-]{2,31}$/.test(value.username))) ||
     typeof value.displayName !== 'string' ||
     normalizeDisplayName(value.displayName) !== value.displayName
   ) {
@@ -201,10 +208,14 @@ function parseSnapshot(response: AxiosResponse<unknown>): CloudSnapshot {
   }
 }
 
-export async function getCapabilities(signal?: AbortSignal): Promise<{ password: true; ssoProviders: string[] }> {
+export async function getCapabilities(
+  signal?: AbortSignal,
+): Promise<{ password: true; ssoProviders: string[] }> {
   const { data } = await send({ url: '/auth/capabilities', signal }, 200)
   if (
-    !isRecord(data) || Object.keys(data).length !== 2 || data.password !== true ||
+    !isRecord(data) ||
+    Object.keys(data).length !== 2 ||
+    data.password !== true ||
     !Array.isArray(data.ssoProviders) ||
     !data.ssoProviders.every((provider: unknown) => typeof provider === 'string')
   ) {
@@ -220,8 +231,10 @@ export function getOidcStartUrl(): string {
 export async function getOidcSignup(signal?: AbortSignal): Promise<{ formId: string }> {
   const { data } = await send({ url: '/auth/sso/oidc/signup', signal }, 200)
   if (
-    !isRecord(data) || Object.keys(data).length !== 1 ||
-    typeof data.formId !== 'string' || data.formId.length !== 32 ||
+    !isRecord(data) ||
+    Object.keys(data).length !== 1 ||
+    typeof data.formId !== 'string' ||
+    data.formId.length !== 32 ||
     !/^[a-f0-9]{32}$/.test(data.formId)
   ) {
     throw new AccountApiError('INVALID_RESPONSE')
@@ -230,11 +243,19 @@ export async function getOidcSignup(signal?: AbortSignal): Promise<{ formId: str
 }
 
 export async function completeOidcSignup(
-  formId: string, nickname: string, signal?: AbortSignal,
+  formId: string,
+  nickname: string,
+  signal?: AbortSignal,
 ): Promise<AccountUser> {
-  const { data } = await send({
-    method: 'POST', url: '/auth/sso/oidc/signup', data: { formId, nickname }, signal,
-  }, 201)
+  const { data } = await send(
+    {
+      method: 'POST',
+      url: '/auth/sso/oidc/signup',
+      data: { formId, nickname },
+      signal,
+    },
+    201,
+  )
   return parseUser(data)
 }
 
@@ -247,28 +268,51 @@ export async function getSession(signal?: AbortSignal): Promise<AccountUser | nu
   }
 }
 
-export async function login(username: string, password: string, signal?: AbortSignal): Promise<AccountUser> {
-  return parseUser((await send({ method: 'POST', url: '/auth/login', data: { username, password }, signal }, 200)).data)
+export async function login(
+  username: string,
+  password: string,
+  signal?: AbortSignal,
+): Promise<AccountUser> {
+  return parseUser(
+    (await send({ method: 'POST', url: '/auth/login', data: { username, password }, signal }, 200))
+      .data,
+  )
 }
 
 export async function logout(userId: string, signal?: AbortSignal): Promise<void> {
-  await send({ method: 'POST', url: '/auth/logout', headers: { 'X-NotifAI-Account': userId }, signal }, 204)
+  await send(
+    { method: 'POST', url: '/auth/logout', headers: { 'X-NotifAI-Account': userId }, signal },
+    204,
+  )
 }
 
-export async function getCloudSettings(userId: string, signal?: AbortSignal): Promise<CloudSnapshot> {
-  return parseSnapshot(await send({ url: '/me/settings', headers: { 'X-NotifAI-Account': userId }, signal }, 200))
+export async function getCloudSettings(
+  userId: string,
+  signal?: AbortSignal,
+): Promise<CloudSnapshot> {
+  return parseSnapshot(
+    await send({ url: '/me/settings', headers: { 'X-NotifAI-Account': userId }, signal }, 200),
+  )
 }
 
 export async function putCloudSettings(
-  userId: string, revision: number, settings: CloudSettings, signal?: AbortSignal,
+  userId: string,
+  revision: number,
+  settings: CloudSettings,
+  signal?: AbortSignal,
 ): Promise<CloudSnapshot> {
-  const snapshot = parseSnapshot(await send({
-    method: 'PUT',
-    url: '/me/settings',
-    headers: { 'X-NotifAI-Account': userId, 'If-Match': `"${revision}"` },
-    data: { schemaVersion: 1, settings },
-    signal,
-  }, 200))
+  const snapshot = parseSnapshot(
+    await send(
+      {
+        method: 'PUT',
+        url: '/me/settings',
+        headers: { 'X-NotifAI-Account': userId, 'If-Match': `"${revision}"` },
+        data: { schemaVersion: 1, settings },
+        signal,
+      },
+      200,
+    ),
+  )
   if (snapshot.revision !== revision + 1) throw new AccountApiError('INVALID_RESPONSE')
   return snapshot
 }
@@ -299,8 +343,13 @@ function parseRecommendationSettings(response: AxiosResponse<unknown>): Recommen
     Object.keys(value).length !== 2 ||
     typeof value.available !== 'boolean' ||
     typeof value.enabled !== 'boolean'
-  ) throw new AccountApiError('INVALID_RESPONSE')
-  return { available: value.available, enabled: value.enabled, generation: responseGeneration(response) }
+  )
+    throw new AccountApiError('INVALID_RESPONSE')
+  return {
+    available: value.available,
+    enabled: value.enabled,
+    generation: responseGeneration(response),
+  }
 }
 
 export function parseRecommendations(value: unknown): Recommendations {
@@ -311,7 +360,8 @@ export function parseRecommendations(value: unknown): Recommendations {
     !Array.isArray(value.items) ||
     value.items.length > 3 ||
     (value.source === null && value.items.length !== 0)
-  ) throw new AccountApiError('INVALID_RESPONSE')
+  )
+    throw new AccountApiError('INVALID_RESPONSE')
   try {
     const items = value.items.map((item, index) =>
       parseNoticeItem(item, `recommendations.items[${index}]`),
@@ -326,24 +376,37 @@ export function parseRecommendations(value: unknown): Recommendations {
 }
 
 export async function getRecommendationSettings(
-  userId: string, signal?: AbortSignal,
+  userId: string,
+  signal?: AbortSignal,
 ): Promise<RecommendationSettings | null> {
-  const response = await send({
-    url: '/me/recommendation-settings', headers: { 'X-NotifAI-Account': userId }, signal,
-  }, 200, true)
+  const response = await send(
+    {
+      url: '/me/recommendation-settings',
+      headers: { 'X-NotifAI-Account': userId },
+      signal,
+    },
+    200,
+    true,
+  )
   return response.status === 404 ? null : parseRecommendationSettings(response)
 }
 
 export async function putRecommendationSettings(
-  userId: string, enabled: boolean, generation: string, signal?: AbortSignal,
+  userId: string,
+  enabled: boolean,
+  generation: string,
+  signal?: AbortSignal,
 ): Promise<RecommendationSettings> {
-  const response = await send({
-    method: 'PUT',
-    url: '/me/recommendation-settings',
-    headers: recommendationHeaders(userId, generation),
-    data: { enabled },
-    signal,
-  }, 200)
+  const response = await send(
+    {
+      method: 'PUT',
+      url: '/me/recommendation-settings',
+      headers: recommendationHeaders(userId, generation),
+      data: { enabled },
+      signal,
+    },
+    200,
+  )
   // A successful consent change issues a new generation, including on revoke.
   const settings = parseRecommendationSettings(response)
   if (settings.enabled !== enabled) throw new AccountApiError('INVALID_RESPONSE')
@@ -351,13 +414,22 @@ export async function putRecommendationSettings(
 }
 
 export async function getRecommendations(
-  userId: string, generation: string, mode: RecommendationMode = 'discover', signal?: AbortSignal,
+  userId: string,
+  generation: string,
+  mode: RecommendationMode = 'discover',
+  signal?: AbortSignal,
 ): Promise<RankedRecommendations> {
-  const response = await send({
-    url: '/me/recommendations',
-    headers: { ...recommendationHeaders(userId, generation), 'X-NotifAI-Recommendation-Mode': mode },
-    signal,
-  }, 200)
+  const response = await send(
+    {
+      url: '/me/recommendations',
+      headers: {
+        ...recommendationHeaders(userId, generation),
+        'X-NotifAI-Recommendation-Mode': mode,
+      },
+      signal,
+    },
+    200,
+  )
   responseGeneration(response, generation)
   const result = parseRecommendations(response.data)
   const reasons = new Map<string, RecommendationReason>()
@@ -376,55 +448,73 @@ export async function getRecommendations(
 
 function parseRecommendationFeedback(value: unknown): RecommendationFeedback {
   if (
-    !isRecord(value) || Object.keys(value).length !== 2 ||
+    !isRecord(value) ||
+    Object.keys(value).length !== 2 ||
     typeof value.enabled !== 'boolean' ||
-    (value.interest !== null && (
-      !value.enabled || (value.interest !== 'interested' && value.interest !== 'not_interested')
-    ))
-  ) throw new AccountApiError('INVALID_RESPONSE')
+    (value.interest !== null &&
+      (!value.enabled || (value.interest !== 'interested' && value.interest !== 'not_interested')))
+  )
+    throw new AccountApiError('INVALID_RESPONSE')
   return { enabled: value.enabled, interest: value.interest }
 }
 
 export function parseRecommendationFeedbackQuery(value: unknown): RecommendationFeedbackQuery {
   if (
-    !isRecord(value) || Reflect.ownKeys(value).length !== 2 ||
-    !Object.hasOwn(value, 'enabled') || typeof value.enabled !== 'boolean' ||
-    !Object.hasOwn(value, 'items') || !isRecord(value.items)
-  ) throw new AccountApiError('INVALID_RESPONSE')
+    !isRecord(value) ||
+    Reflect.ownKeys(value).length !== 2 ||
+    !Object.hasOwn(value, 'enabled') ||
+    typeof value.enabled !== 'boolean' ||
+    !Object.hasOwn(value, 'items') ||
+    !isRecord(value.items)
+  )
+    throw new AccountApiError('INVALID_RESPONSE')
   const prototype: unknown = Object.getPrototypeOf(value.items)
   const interests = Object.values(value.items)
   if (
     (prototype !== Object.prototype && prototype !== null) ||
     (!value.enabled && interests.length !== 0) ||
     interests.some((interest) => interest !== 'interested' && interest !== 'not_interested')
-  ) throw new AccountApiError('INVALID_RESPONSE')
+  )
+    throw new AccountApiError('INVALID_RESPONSE')
   return { enabled: value.enabled, items: value.items as RecommendationFeedbackQuery['items'] }
 }
 
 export async function queryRecommendationFeedback(
-  userId: string, ids: string[], generation: string, signal?: AbortSignal,
+  userId: string,
+  ids: string[],
+  generation: string,
+  signal?: AbortSignal,
 ): Promise<RecommendationFeedbackQuery> {
-  const response = await send({
-    method: 'POST',
-    url: '/me/recommendation-feedback/query',
-    headers: recommendationHeaders(userId, generation),
-    data: { ids },
-    signal,
-  }, 200)
+  const response = await send(
+    {
+      method: 'POST',
+      url: '/me/recommendation-feedback/query',
+      headers: recommendationHeaders(userId, generation),
+      data: { ids },
+      signal,
+    },
+    200,
+  )
   responseGeneration(response, generation)
   return parseRecommendationFeedbackQuery(response.data)
 }
 
 export async function putRecommendationFeedback(
-  userId: string, noticeId: string, interest: RecommendationInterest, generation: string,
+  userId: string,
+  noticeId: string,
+  interest: RecommendationInterest,
+  generation: string,
   reasons?: RecommendationDismissalReasons,
 ): Promise<void> {
-  const response = await send({
-    method: 'PUT',
-    url: `/me/recommendation-feedback/${encodeURIComponent(noticeId)}`,
-    headers: recommendationHeaders(userId, generation),
-    data: { interest, reasons },
-  }, 200)
+  const response = await send(
+    {
+      method: 'PUT',
+      url: `/me/recommendation-feedback/${encodeURIComponent(noticeId)}`,
+      headers: recommendationHeaders(userId, generation),
+      data: { interest, reasons },
+    },
+    200,
+  )
   responseGeneration(response, generation)
   const result = parseRecommendationFeedback(response.data)
   if (!result.enabled || result.interest !== interest) throw new AccountApiError('INVALID_RESPONSE')
