@@ -1,0 +1,10 @@
+<resources>
+    <string name="search_label">NotifAI</string>
+    <string name="search">搜索通知</string>
+    <string name="calendar">通知日历</string>
+    <string name="favorites">我的收藏</string>
+    <string name="widget_label">NotifAI · 近期截止</string>
+    <string name="widget_heading">全校近期截止</string>
+    <string name="widget_open">打开日历更新</string>
+    <string name="widget_empty">30 天内暂无截止</string>
+</resources>

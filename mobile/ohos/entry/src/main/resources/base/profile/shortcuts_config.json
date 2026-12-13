@@ -1,0 +1,49 @@
+{
+  "shortcuts": [
+    {
+      "shortcutId": "search",
+      "label": "$string:search",
+      "icon": "$media:icon",
+      "wants": [
+        {
+          "bundleName": "cc.enthusjast.notifai",
+          "moduleName": "entry",
+          "abilityName": "EntryAbility",
+          "parameters": {
+            "desktop": "search"
+          }
+        }
+      ]
+    },
+    {
+      "shortcutId": "calendar",
+      "label": "$string:calendar",
+      "icon": "$media:icon",
+      "wants": [
+        {
+          "bundleName": "cc.enthusjast.notifai",
+          "moduleName": "entry",
+          "abilityName": "EntryAbility",
+          "parameters": {
+            "desktop": "calendar"
+          }
+        }
+      ]
+    },
+    {
+      "shortcutId": "favorites",
+      "label": "$string:favorites",
+      "icon": "$media:icon",
+      "wants": [
+        {
+          "bundleName": "cc.enthusjast.notifai",
+          "moduleName": "entry",
+          "abilityName": "EntryAbility",
+          "parameters": {
+            "desktop": "favorites"
+          }
+        }
+      ]
+    }
+  ]
+}

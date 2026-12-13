@@ -23,6 +23,8 @@
         "startWindowBackground": "$color:start_window_background",
         "exported": true,
         "launchType": "singleton",
+        "orientation": "auto_rotation",
+        "metadata": [{ "name": "ohos.ability.shortcuts", "resource": "$profile:shortcuts_config" }],
         "skills": [
           {
             "entities": [
@@ -37,12 +39,30 @@
             "actions": ["ohos.want.action.viewData"],
             "uris": [
               { "scheme": "notifai", "host": "detail" },
+              { "scheme": "notifai", "host": "search" },
+              { "scheme": "notifai", "host": "calendar" },
+              { "scheme": "notifai", "host": "favorites" },
+              { "scheme": "https", "host": "notifai.top" },
               { "scheme": "notifai", "host": "auth", "path": "complete" }
+            ]
+          },
+          {
+            "actions": ["ohos.want.action.sendData"],
+            "uris": [
+              { "scheme": "file", "utd": "general.plain-text", "maxFileSupported": 1 },
+              { "scheme": "file", "utd": "general.hyperlink", "maxFileSupported": 1 }
             ]
           }
         ]
       }
     ],
+    "extensionAbilities": [{
+      "name": "DeadlineFormAbility",
+      "srcEntry": "./ets/forms/DeadlineFormAbility.ets",
+      "type": "form",
+      "exported": true,
+      "metadata": [{ "name": "ohos.extension.form", "resource": "$profile:deadline_form" }]
+    }],
     "requestPermissions": [
       { "name": "ohos.permission.INTERNET" },
       { "name": "ohos.permission.PUBLISH_AGENT_REMINDER" }

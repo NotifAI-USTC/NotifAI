@@ -22,7 +22,7 @@ class PlatformActionException implements Exception {
   String toString() => message;
 }
 
-enum _ShareAction { system, link, content, text, qr }
+enum _ShareAction { system, link, content, text, qr, calendar }
 
 class PlatformActions {
   PlatformActions({required String webBaseUrl})
@@ -93,7 +93,11 @@ class PlatformActions {
       final anchor = _shareOrigin(origin);
       if (_harmonyOS) {
         final ratio = WidgetsBinding
-            .instance.platformDispatcher.views.first.devicePixelRatio;
+            .instance
+            .platformDispatcher
+            .views
+            .first
+            .devicePixelRatio;
         await _harmonyChannel.invokeMethod<void>('shareText', {
           'text': text,
           'title': notice.title,
@@ -147,6 +151,12 @@ class PlatformActions {
                 (_ShareAction.content, Icons.content_copy, '复制通知内容'),
                 (_ShareAction.text, Icons.text_snippet_outlined, '复制分享文本'),
                 (_ShareAction.qr, Icons.qr_code_2, '显示二维码'),
+                if (notice.deadline != null || notice.publishDate != null)
+                  (
+                    _ShareAction.calendar,
+                    Icons.event_available_outlined,
+                    '添加到系统日历',
+                  ),
               ])
                 ListTile(
                   leading: Icon(option.$2),
@@ -161,6 +171,18 @@ class PlatformActions {
     );
     if (action == null || !context.mounted) return;
     switch (action) {
+      case _ShareAction.calendar:
+        await addCalendarEvent(
+          CalendarEntry(
+            id: notice.id,
+            title: notice.title,
+            source: notice.source,
+            publishDate: notice.publishDate,
+            deadline: notice.deadline,
+          ),
+          date: notice.deadline ?? notice.publishDate!,
+        );
+        return;
       case _ShareAction.system:
         await shareNotice(notice, origin: origin);
       case _ShareAction.link:
@@ -259,7 +281,10 @@ class PlatformActions {
   Future<void> _openExternal(Uri uri, String failure) async {
     if (_harmonyOS) {
       try {
-        await _harmonyChannel.invokeMethod<void>('openExternal', uri.toString());
+        await _harmonyChannel.invokeMethod<void>(
+          'openExternal',
+          uri.toString(),
+        );
         return;
       } on PlatformException {
         // Do not surface the external URL (which may contain SSO state).
@@ -342,6 +367,39 @@ class PlatformActions {
     return bytes.takeBytes();
   }
 
+  /// Opens an editable all-day draft. Never reports a save on dismissal.
+  Future<void> addCalendarEvent(
+    CalendarEntry entry, {
+    required String date,
+  }) async {
+    if (!isValidNoticeId(entry.id) ||
+        entry.title.trim().isEmpty ||
+        (date != entry.deadline && date != entry.publishDate)) {
+      throw const PlatformActionException('日历事项无效');
+    }
+    final day = parseDateOnly(date);
+    final deadline = date == entry.deadline;
+    final title = '${deadline ? '截止' : '发布'} · ${entry.title.trim()}';
+    try {
+      await const MethodChannel('notifai/desktop').invokeMethod<void>(
+        'calendar',
+        {
+          'title': title,
+          'date': date,
+          'nextDate': dateOnly(DateTime(day.year, day.month, day.day + 1)),
+          'link': _webBase.replace(fragment: '/detail/${entry.id}').toString(),
+        },
+      );
+    } on MissingPluginException {
+      await exportCalendar([entry], rangeStart: date, rangeEnd: date);
+    } on PlatformException catch (error) {
+      if (error.code != 'unavailable') {
+        throw const PlatformActionException('无法打开系统日历，请检查设备日历设置');
+      }
+      await exportCalendar([entry], rangeStart: date, rangeEnd: date);
+    }
+  }
+
   Future<void> exportCalendar(
     List<CalendarEntry> entries, {
     required String rangeStart,
@@ -373,9 +431,7 @@ class PlatformActions {
           'bytes': bytes,
         });
       } on PlatformException catch (error) {
-        throw PlatformActionException(
-          '无法保存文件：${error.message ?? error.code}',
-        );
+        throw PlatformActionException('无法保存文件：${error.message ?? error.code}');
       }
       return;
     }

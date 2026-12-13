@@ -48,6 +48,7 @@ class ReminderService extends ChangeNotifier {
       channelDescription: '你为已知截止日期设置的本设备提醒，不是后台新通知推送',
       importance: Importance.high,
       priority: Priority.high,
+      visibility: NotificationVisibility.private,
       icon: 'ic_stat_notifai',
     ),
     iOS: DarwinNotificationDetails(presentAlert: true, presentSound: true),
@@ -303,12 +304,15 @@ class ReminderService extends ChangeNotifier {
   }
 
   Future<void> _scheduleSystem(ReminderPlan plan) async {
-    final body = '截止日期：${plan.deadline}。点击查看通知详情。';
+    // OS previews may also appear on paired devices. Only the private
+    // navigation payload identifies the notice; display text never does.
+    const title = 'NotifAI 截止提醒';
+    const body = '打开应用查看通知详情。';
     if (_harmony) {
       await _harmonyChannel.invokeMethod<void>('schedule', <Object>[
         plan.notificationId,
         plan.id,
-        plan.title,
+        title,
         body,
         plan.when.millisecondsSinceEpoch.toString(),
       ]);
@@ -319,7 +323,7 @@ class ReminderService extends ChangeNotifier {
     }
     await _plugin.zonedSchedule(
       id: plan.notificationId,
-      title: plan.title,
+      title: title,
       body: body,
       scheduledDate: tz.TZDateTime.from(plan.when, tz.local),
       notificationDetails: _details,

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show DisplayFeatureType;
 
 import 'package:app_links/app_links.dart';
 import 'package:dynamic_color/dynamic_color.dart';
@@ -8,10 +9,12 @@ import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'data/local_store.dart';
+import 'data/models.dart';
 import 'data/notice_repository.dart';
 import 'features/detail.dart';
 import 'features/feed.dart';
 import 'features/organizer.dart';
+import 'services/desktop_bridge.dart';
 import 'services/notice_link.dart';
 import 'services/platform_actions.dart';
 import 'services/reminder_service.dart';
@@ -20,6 +23,8 @@ import 'state/account.dart';
 import 'state/recommendations.dart';
 import 'state/user_settings.dart';
 import 'ui/harmony_design.dart';
+
+part 'app_navigation.dart';
 
 const defaultApiBase = String.fromEnvironment(
   'VITE_API_BASE_URL',
@@ -105,14 +110,18 @@ class _NotifaiAppState extends State<NotifaiApp> with WidgetsBindingObserver {
   late int _profileVersion;
   int _tab = 0;
   StreamSubscription<Uri>? _links;
-  String? _pendingNotice;
-  ({String id, Route<void> route})? _externalDetail;
+  final _pendingNotices = <String>[];
+  var _top = _TopRouteObserver();
+  final _externalDetails = <_NoticeRoute>[];
+  DesktopBridge? _desktop;
   bool _deferHome = true;
   bool _navigationQueued = false;
   ({ThemeData light, ThemeData dark})? _wallpaperThemes;
 
   Future<void> _loadWallpaperThemes() async {
-    if (kIsWeb || isHarmonyOS || defaultTargetPlatform != TargetPlatform.android) {
+    if (kIsWeb ||
+        isHarmonyOS ||
+        defaultTargetPlatform != TargetPlatform.android) {
       return;
     }
     try {
@@ -145,28 +154,31 @@ class _NotifaiAppState extends State<NotifaiApp> with WidgetsBindingObserver {
     _notificationOpened();
     unawaited(_loadWallpaperThemes());
     if (widget.handleAppLinks) {
+      _desktop = DesktopBridge(widget.services.repository, _desktopEntry);
       unawaited(_listenLinks());
     } else {
-      _deferHome = _pendingNotice != null;
+      _deferHome = _pendingNotices.isNotEmpty;
     }
   }
 
   Future<void> _listenLinks() async {
     final appLinks = AppLinks();
+    final startup = _desktop!.start();
     Uri? initial;
     try {
       initial = await appLinks.getInitialLink();
+      await startup;
       if (!mounted) return;
       if (initial != null &&
-          _pendingNotice == null &&
-          _externalDetail == null) {
+          _pendingNotices.isEmpty &&
+          _externalDetails.isEmpty) {
         _linkOpened(initial);
       }
-    } catch (e) {
-      if (mounted) _showError('通知链接无法读取：$e');
+    } on Exception {
+      if (mounted) _showError('通知链接无法读取');
     }
     if (!mounted) return;
-    if (_pendingNotice == null && _externalDetail == null) {
+    if (_pendingNotices.isEmpty && _externalDetails.isEmpty) {
       setState(() => _deferHome = false);
     }
     _links = appLinks.uriLinkStream.listen((uri) {
@@ -174,7 +186,71 @@ class _NotifaiAppState extends State<NotifaiApp> with WidgetsBindingObserver {
       final alreadyHandled = uri == initial;
       initial = null;
       if (!alreadyHandled) _linkOpened(uri);
-    }, onError: (Object error) => _showError('通知链接无法读取：$error'));
+    }, onError: (Object error) => _showError('通知链接无法读取'));
+  }
+
+  void _desktopEntry(String entry) {
+    if (!mounted) return;
+    if (entry.startsWith('share:')) {
+      final id = noticeIdFromShare(
+        entry.substring(6),
+        webBaseUrl: defaultWebBase,
+      );
+      if (id == null) {
+        _showError('请分享单条可信的 NotifAI HTTPS 通知链接');
+        return;
+      }
+      _queueNotice(id);
+      return;
+    }
+    if (entry == 'search' || entry.startsWith('search:')) {
+      final query = entry.length > 7 ? entry.substring(7) : '';
+      if (query.length > 100 || RegExp(r'[\x00-\x1f\x7f]').hasMatch(query)) {
+        return;
+      }
+      _pushEntry(
+        (_) => _QuickSearch(services: widget.services, initial: query),
+      );
+    } else if (entry == 'calendar' || entry == 'favorites') {
+      _openTab(entry == 'calendar' ? 1 : 2);
+    } else {
+      _showError('无法导入分享内容');
+    }
+  }
+
+  void _pushEntry(WidgetBuilder builder) {
+    final profile = _profileVersion;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || profile != _profileVersion) return;
+      unawaited(
+        _navigator.currentState?.push<void>(
+          MaterialPageRoute<void>(builder: builder),
+        ),
+      );
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  void _openTab(int index) {
+    if (_navigator.currentState?.canPop() == true) {
+      // A tab link over a detail, dialog or edit form must not pop that route.
+      _pushEntry(
+        (_) => StatefulBuilder(
+          builder: (context, refresh) => _MainShell(
+            services: widget.services,
+            dynamicColorAvailable: _wallpaperThemes != null,
+            index: index,
+            onDestinationSelected: (selected) =>
+                refresh(() => index = selected),
+          ),
+        ),
+      );
+      return;
+    }
+    setState(() {
+      _deferHome = false;
+      _tab = index;
+    });
   }
 
   void _linkOpened(Uri uri) {
@@ -182,30 +258,39 @@ class _NotifaiAppState extends State<NotifaiApp> with WidgetsBindingObserver {
       widget.services.account?.notifyOidcBrowserReturn();
       return;
     }
+    if (uri.toString() == 'notifai://calendar' ||
+        uri.toString() == 'notifai://search' ||
+        uri.toString() == 'notifai://favorites') {
+      _desktopEntry(uri.host);
+      return;
+    }
     final id = noticeIdFromUri(uri, webBaseUrl: defaultWebBase);
     if (id == null) {
       if (isWebsiteRootLink(uri, webBaseUrl: defaultWebBase)) {
-        _pendingNotice = null;
-        setState(() {
-          _deferHome = false;
-          _tab = websiteTabIndex(uri);
-        });
-        _navigator.currentState?.popUntil((route) => route.isFirst);
+        if (uri.fragment == '/search') {
+          _desktopEntry('search');
+        } else {
+          _openTab(websiteTabIndex(uri));
+        }
         return;
       }
       _showError('无法识别或不可信的通知链接');
       return;
     }
-    _pendingNotice = id;
+    _queueNotice(id);
+  }
+
+  void _queueNotice(String id) {
+    if (!isValidNoticeId(id)) return;
+    if (_pendingNotices.lastOrNull != id) _pendingNotices.add(id);
     _flushNavigation();
   }
 
   void _notificationOpened() {
     final id = widget.services.reminders.openedNotice.value;
     if (id != null) {
-      _pendingNotice = id;
       widget.services.reminders.openedNotice.value = null;
-      _flushNavigation();
+      _queueNotice(id);
     }
   }
 
@@ -213,10 +298,14 @@ class _NotifaiAppState extends State<NotifaiApp> with WidgetsBindingObserver {
     final version = widget.services.settings.profileVersion;
     if (version != _profileVersion) {
       // Detail, subscription and dialog routes may hold old account state.
-      if (_externalDetail case (:final id, :final route) when route.isActive) {
-        _pendingNotice ??= id;
+      final active = _externalDetails
+          .where((route) => route.isActive)
+          .lastOrNull;
+      if (active != null && _pendingNotices.isEmpty) {
+        _pendingNotices.add(active.id);
       }
-      _externalDetail = null;
+      _top = _TopRouteObserver();
+      _externalDetails.clear();
       _profileVersion = version;
       _navigator = GlobalKey<NavigatorState>();
       _messenger = GlobalKey<ScaffoldMessengerState>();
@@ -236,27 +325,33 @@ class _NotifaiAppState extends State<NotifaiApp> with WidgetsBindingObserver {
   }
 
   void _flushNavigation() {
-    if (_pendingNotice == null || _navigationQueued) return;
+    if (_pendingNotices.isEmpty || _navigationQueued) return;
     _navigationQueued = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _navigationQueued = false;
       final navigator = _navigator.currentState;
-      final id = _pendingNotice;
-      if (!mounted || navigator == null || id == null) return;
-      _pendingNotice = null;
-      if (_externalDetail case (id: final currentId, :final route)
-          when id == currentId && route.isCurrent) {
+      if (!mounted || navigator == null || _pendingNotices.isEmpty) return;
+      final id = _pendingNotices.removeAt(0);
+      _flushNavigation();
+      if (_top.current case _NoticeRoute(id: final currentId)
+          when currentId == id) {
         return;
       }
-      final route = MaterialPageRoute<void>(
-        builder: (_) => DetailScreen(services: widget.services, id: id),
+      final route = _NoticeRoute(
+        widget.services,
+        id,
+        split:
+            !_deferHome &&
+            !navigator.canPop() &&
+            _panes(navigator.context) != null,
       );
-      _externalDetail = (id: id, route: route);
+      _externalDetails.add(route);
       unawaited(
         navigator.push(route).then((_) {
-          if (!mounted || _externalDetail?.route != route) return;
-          _externalDetail = null;
-          if (_deferHome) setState(() => _deferHome = false);
+          if (!mounted || !_externalDetails.remove(route)) return;
+          if (_deferHome && _externalDetails.isEmpty) {
+            setState(() => _deferHome = false);
+          }
         }),
       );
     });
@@ -270,6 +365,8 @@ class _NotifaiAppState extends State<NotifaiApp> with WidgetsBindingObserver {
       final account = widget.services.account;
       if (account != null) unawaited(account.checkSession());
       unawaited(widget.services.reminders.reconcile());
+      unawaited(_desktop?.drain());
+      unawaited(_desktop?.refreshWidget());
     }
   }
 
@@ -277,6 +374,7 @@ class _NotifaiAppState extends State<NotifaiApp> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _links?.cancel();
+    _desktop?.dispose();
     widget.services.reminders.openedNotice.removeListener(_notificationOpened);
     widget.services.settings.removeListener(_settingsChanged);
     super.dispose();
@@ -292,6 +390,7 @@ class _NotifaiAppState extends State<NotifaiApp> with WidgetsBindingObserver {
         title: 'NotifAI · 科大通知',
         debugShowCheckedModeBanner: false,
         navigatorKey: _navigator,
+        navigatorObservers: [_top],
         scaffoldMessengerKey: _messenger,
         theme: wallpaper?.light ?? appTheme(Brightness.light),
         darkTheme: wallpaper?.dark ?? appTheme(Brightness.dark),
@@ -331,7 +430,9 @@ class _NotifaiAppState extends State<NotifaiApp> with WidgetsBindingObserver {
                           child: Text(
                             settings.error!,
                             style: TextStyle(
-                              color: Theme.of(context).colorScheme.onErrorContainer,
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .onErrorContainer,
                             ),
                           ),
                         ),
@@ -347,9 +448,22 @@ class _NotifaiAppState extends State<NotifaiApp> with WidgetsBindingObserver {
                 ),
               ),
             Expanded(
-              child: isHarmonyOS && child != null
-                  ? HarmonyDesignScope(child: child)
-                  : child ?? const SizedBox.shrink(),
+              child: CallbackShortcuts(
+                bindings: {
+                  for (final modifier in [true, false])
+                    SingleActivator(
+                      LogicalKeyboardKey.keyK,
+                      control: modifier,
+                      meta: !modifier,
+                    ): () =>
+                        _desktopEntry('search'),
+                },
+                child: _FoldSafeArea(
+                  child: isHarmonyOS && child != null
+                      ? HarmonyDesignScope(child: child)
+                      : child ?? const SizedBox.shrink(),
+                ),
+              ),
             ),
           ],
         ),
@@ -416,9 +530,10 @@ class _MainShellState extends State<_MainShell> {
               child: ExcludeFocus(
                 excluding: tab != index,
                 child: switch (tab) {
-                  0 => services.settings.onboarded || services.settings.readOnly
-                      ? FeedScreen(services: services)
-                      : OnboardingScreen(services: services),
+                  0 =>
+                    services.settings.onboarded || services.settings.readOnly
+                        ? FeedScreen(services: services)
+                        : OnboardingScreen(services: services),
                   1 => CalendarScreen(services: services),
                   2 => FavoritesScreen(services: services),
                   _ => UserScreen(
@@ -433,44 +548,96 @@ class _MainShellState extends State<_MainShell> {
             const SizedBox.shrink(),
       ],
     );
-    final wide = MediaQuery.sizeOf(context).width >= 720;
+    final panes = _panes(context);
+    final wide = (panes?.left ?? MediaQuery.sizeOf(context).width) >= 720;
     return Scaffold(
-      body: SafeArea(
-        left: wide,
-        right: wide,
-        top: wide,
-        bottom: wide,
-        child: Row(
-          children: [
-            if (wide) ...[
-              NavigationRail(
-                scrollable: true,
-                selectedIndex: index,
-                onDestinationSelected: onDestinationSelected,
-                labelType: NavigationRailLabelType.all,
-                destinations: [
-                  for (final destination in _destinations)
-                    NavigationRailDestination(
-                      icon: destination.icon,
-                      selectedIcon: destination.selectedIcon,
-                      label: Text(destination.label),
+      body: Row(
+        children: [
+          Expanded(
+            child: SafeArea(
+              left: wide,
+              right: wide,
+              top: wide,
+              bottom: wide,
+              child: Row(
+                children: [
+                  if (wide) ...[
+                    NavigationRail(
+                      scrollable: true,
+                      selectedIndex: index,
+                      onDestinationSelected: onDestinationSelected,
+                      labelType: NavigationRailLabelType.all,
+                      destinations: [
+                        for (final destination in _destinations)
+                          NavigationRailDestination(
+                            icon: destination.icon,
+                            selectedIcon: destination.selectedIcon,
+                            label: Text(destination.label),
+                          ),
+                      ],
                     ),
+                    const VerticalDivider(width: 1),
+                  ],
+                  Expanded(key: const ValueKey('tab-content'), child: page),
                 ],
               ),
-              const VerticalDivider(width: 1),
-            ],
-            Expanded(key: const ValueKey('tab-content'), child: page),
+            ),
+          ),
+          if (panes != null) ...[
+            SizedBox(width: panes.gap),
+            SizedBox(
+              width: panes.right,
+              child: Center(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.article_outlined,
+                        size: 44,
+                        color: Theme.of(context).colorScheme.primary,
+                      ),
+                      const SizedBox(height: 16),
+                      Text(
+                        '选择通知查看详情',
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                      const SizedBox(height: 16),
+                      FilledButton.tonalIcon(
+                        onPressed: () => Navigator.of(context).push<void>(
+                          MaterialPageRoute(
+                            builder: (_) => _QuickSearch(services: services),
+                          ),
+                        ),
+                        icon: const Icon(Icons.search),
+                        label: const Text('快速搜索通知'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
           ],
-        ),
+        ],
       ),
       bottomNavigationBar: wide
           ? null
-          : _bottomNavigation(index, onDestinationSelected),
+          : Align(
+              heightFactor: 1,
+              alignment: Alignment.centerLeft,
+              child: SizedBox(
+                width: panes?.left ?? double.infinity,
+                child: _bottomNavigation(index, onDestinationSelected),
+              ),
+            ),
     );
   }
 
-  Widget _bottomNavigation(int index, ValueChanged<int> onDestinationSelected) =>
-      isHarmonyOS
+  Widget _bottomNavigation(
+    int index,
+    ValueChanged<int> onDestinationSelected,
+  ) => isHarmonyOS
       ? HarmonyTabBar(
           selectedIndex: index,
           onDestinationSelected: onDestinationSelected,

@@ -85,7 +85,11 @@ void main() {
         case 'pending':
           return pending.toList();
         case 'schedule':
-          final id = (call.arguments as List).first as int;
+          final args = call.arguments as List;
+          final id = args.first as int;
+          final preview = args.sublist(2, 4).join();
+          expect(preview, isNot(contains(notice(args[1] as String).title)));
+          expect(preview, isNot(contains(deadline)));
           if (refused.contains(id)) throw PlatformException(code: 'agent limit');
           if (!ignored.contains(id)) pending.add(id);
           return null;

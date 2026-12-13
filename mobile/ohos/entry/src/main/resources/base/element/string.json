@@ -1,5 +1,9 @@
 {
   "string": [
+    { "name": "search", "value": "搜索通知" },
+    { "name": "calendar", "value": "通知日历" },
+    { "name": "favorites", "value": "我的收藏" },
+    { "name": "deadline_label", "value": "全校近期截止" },
     {
       "name": "module_desc",
       "value": "USTC campus notices"

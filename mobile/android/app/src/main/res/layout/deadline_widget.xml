@@ -1,0 +1,8 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_calendar" android:layout_width="match_parent" android:layout_height="match_parent"
+    android:background="@drawable/widget_background" android:orientation="vertical" android:gravity="center_vertical" android:padding="14dp">
+    <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:textColor="#96F2D7" android:textSize="14sp" android:text="@string/widget_heading" />
+    <TextView android:id="@+id/widget_deadline" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:textColor="#FFFFFF" android:textSize="18sp" android:textStyle="bold" android:text="@string/widget_open" />
+</LinearLayout>

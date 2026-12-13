@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
+import 'dart:ui' show DisplayFeature, DisplayFeatureType, DisplayFeatureState;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -46,6 +47,16 @@ final _welcome = find.text('欢迎使用 NotifAI', skipOffstage: false);
 
 void main() {
   late AppServices services;
+  const desktop = MethodChannel('notifai/desktop');
+  setUp(() {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(
+      desktop,
+      (call) async => call.method == 'drain' ? <String>[] : false,
+    );
+    addTearDown(() => messenger.setMockMethodCallHandler(desktop, null));
+  });
 
   Future<void> createFixture({
     List<Map<String, Object>> sources = const [],
@@ -148,17 +159,26 @@ void main() {
           originUrl: '',
         ).toJson(),
     ];
-    await createFixture(respond: (request) {
-      if (request.url.path != '/api/notices') return null;
-      feedRequests++;
-      return http.Response(
-        jsonEncode({'items': items, 'total': items.length, 'nextCursor': null}),
-        200,
-        headers: {'content-type': 'application/json'},
-      );
-    });
+    await createFixture(
+      respond: (request) {
+        if (request.url.path != '/api/notices') return null;
+        feedRequests++;
+        return http.Response(
+          jsonEncode({
+            'items': items,
+            'total': items.length,
+            'nextCursor': null,
+          }),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      },
+    );
     await services.settings.completeOnboarding(
-      identity: 'custom', sources: [], categories: [], keywords: [],
+      identity: 'custom',
+      sources: [],
+      categories: [],
+      keywords: [],
     );
     await tester.binding.setSurfaceSize(const Size(390, 800));
     addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -195,9 +215,19 @@ void main() {
     const platform = MethodChannel('io.material.plugins/dynamic_color');
     final messenger = tester.binding.defaultBinaryMessenger;
     const tones = [
-      0xff000000, 0xff191919, 0xff333333, 0xff4c4c4c, 0xff666666,
-      0xff808080, 0xff999999, 0xffb3b3b3, 0xffcccccc, 0xffe6e6e6,
-      0xfff2f2f2, 0xfffcfcfc, 0xffffffff,
+      0xff000000,
+      0xff191919,
+      0xff333333,
+      0xff4c4c4c,
+      0xff666666,
+      0xff808080,
+      0xff999999,
+      0xffb3b3b3,
+      0xffcccccc,
+      0xffe6e6e6,
+      0xfff2f2f2,
+      0xfffcfcfc,
+      0xffffffff,
     ];
     var available = false;
     messenger.setMockMethodCallHandler(platform, (call) async {
@@ -226,9 +256,12 @@ void main() {
     await tester.tap(find.text('我的'));
     await tester.pumpAndSettle();
     final toggle = find.widgetWithText(SwitchListTile, '使用系统动态配色');
-    final scroll = find.descendant(
-      of: find.byType(UserScreen), matching: find.byType(Scrollable),
-    ).first;
+    final scroll = find
+        .descendant(
+          of: find.byType(UserScreen),
+          matching: find.byType(Scrollable),
+        )
+        .first;
     final tappable = toggle.hitTestable();
     await tester.scrollUntilVisible(tappable, 180, scrollable: scroll);
     await tester.pumpAndSettle();
@@ -296,36 +329,52 @@ void main() {
         const generation = '0123456789abcdef0123456789abcdef';
         const header = 'x-notifai-recommendation-generation';
         if (path.startsWith('/api/me/recommendation')) {
-          expect(request.headers[header],
-            path.endsWith('-settings') && request.method == 'GET' ? isNull : generation);
+          expect(
+            request.headers[header],
+            path.endsWith('-settings') && request.method == 'GET'
+                ? isNull
+                : generation,
+          );
         }
         if (path == '/api/me/recommendation-settings') {
           if (request.method == 'PUT') {
             enabled = (jsonDecode(request.body) as Map)['enabled'] as bool;
             if (!enabled) interests.clear();
           }
-          return jsonResponse({'available': true, 'enabled': enabled}, headers: {header: generation});
+          return jsonResponse(
+            {'available': true, 'enabled': enabled},
+            headers: {header: generation},
+          );
         }
         if (path == '/api/me/recommendations') {
           requestedRecommendations++;
           expect(enabled, isTrue);
-          return jsonResponse({
-            'source': 'fallback',
-            'items': [
-              if (interests['featured'] != 'not_interested') featured.toJson(),
-            ],
-          }, headers: {
-            header: generation,
-            if (interests['featured'] != 'not_interested')
-              'x-notifai-recommendation-reasons': 'topic',
-          });
+          return jsonResponse(
+            {
+              'source': 'fallback',
+              'items': [
+                if (interests['featured'] != 'not_interested')
+                  featured.toJson(),
+              ],
+            },
+            headers: {
+              header: generation,
+              if (interests['featured'] != 'not_interested')
+                'x-notifai-recommendation-reasons': 'topic',
+            },
+          );
         }
         if (path == '/api/me/recommendation-feedback/query') {
           final ids = (jsonDecode(request.body) as Map)['ids'] as List;
-          return jsonResponse({
-            'enabled': enabled,
-            'items': {for (final id in ids.cast<String>()) id: ?interests[id]},
-          }, headers: {header: generation});
+          return jsonResponse(
+            {
+              'enabled': enabled,
+              'items': {
+                for (final id in ids.cast<String>()) id: ?interests[id],
+              },
+            },
+            headers: {header: generation},
+          );
         }
         if (path == '/api/me/recommendation-feedback/featured') {
           final body = jsonDecode(request.body) as Map<String, dynamic>;
@@ -336,7 +385,10 @@ void main() {
             interests['featured'] = interest;
             if (interest == 'not_interested') dismissal = body;
           }
-          return jsonResponse({'enabled': enabled, 'interest': interest}, headers: {header: generation});
+          return jsonResponse(
+            {'enabled': enabled, 'interest': interest},
+            headers: {header: generation},
+          );
         }
         if (path == '/api/notices') {
           return jsonResponse({
@@ -747,6 +799,123 @@ void main() {
     expect(settings.value.blacklistKeywords, isEmpty);
   });
 
+  Future<void> desktopInbox(WidgetTester tester, List<String> inbox) async {
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(_linkMethods, (_) async => null);
+    messenger.setMockMethodCallHandler(_linkEvents, (_) async => null);
+    messenger.setMockMethodCallHandler(desktop, (call) async {
+      if (call.method == 'drain') {
+        final batch = inbox.toList();
+        inbox.clear();
+        return batch;
+      }
+      return false;
+    });
+    addTearDown(() {
+      for (final channel in [_linkMethods, _linkEvents, desktop]) {
+        messenger.setMockMethodCallHandler(channel, null);
+      }
+    });
+    await start(tester, handleAppLinks: true);
+  }
+
+  testApp('桌面搜索不自动提交系统查询，分享导入后返回原搜索', (tester) async {
+    final inbox = ['search:量子'];
+    await desktopInbox(tester, inbox);
+    final search = find.widgetWithText(TextField, '搜索全部公开通知');
+    expect(tester.widget<TextField>(search).controller!.text, '量子');
+    expect(find.text('没有找到通知'), findsNothing);
+    inbox.add('share:【链接】$_launchLink');
+    await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+      desktop.name,
+      const StandardMethodCodec().encodeMethodCall(
+        const MethodCall('available'),
+      ),
+      (_) {},
+    );
+    await tester.pumpAndSettle();
+    expect(find.text(_detailTitle), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(search).controller!.text, '量子');
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testApp('冷启动分享不会显示首页，后续日历链接不会清空详情', (tester) async {
+    await desktopInbox(tester, ['share:$_launchLink']);
+    expect(find.text(_detailTitle), findsOneWidget);
+    expect(_welcome, findsNothing);
+    await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+      _linkEvents.name,
+      const StandardMethodCodec().encodeSuccessEnvelope(
+        '$defaultWebBase/#/calendar',
+      ),
+      (_) {},
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('月视图'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text(_detailTitle), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testApp('折叠屏按铰链位置避让而非固定等分，重复导入保留一次返回', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(930, 900);
+    tester.view.displayFeatures = const [
+      DisplayFeature(
+        bounds: Rect.fromLTWH(492, 0, 18, 900),
+        type: DisplayFeatureType.hinge,
+        state: DisplayFeatureState.postureFlat,
+      ),
+    ];
+    addTearDown(tester.view.resetDisplayFeatures);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    await start(tester);
+    await tester.tap(find.text('日历'));
+    await tester.pumpAndSettle();
+    unawaited(
+      openNoticeDetail(
+        tester.element(find.byType(CalendarScreen)),
+        services,
+        'launch-notice',
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      tester.getTopLeft(find.text(_detailTitle)).dx,
+      greaterThanOrEqualTo(510),
+    );
+    services.reminders.openedNotice.value = 'launch-notice';
+    await tester.pumpAndSettle();
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('月视图'), findsOneWidget);
+    expect(find.text(_detailTitle), findsNothing);
+  });
+  testApp('横屏保留日历和详情，折回手机后返回原标签', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1200, 800);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    await start(tester);
+    await tester.tap(find.text('日历'));
+    await tester.pumpAndSettle();
+    services.reminders.openedNotice.value = 'launch-notice';
+    await tester.pumpAndSettle();
+    // Flutter finders skip non-current routes even when a second pane is transparent.
+    final month = find.text('月视图', skipOffstage: false).hitTestable();
+    expect(tester.getCenter(month).dx, lessThan(540));
+    expect(tester.getCenter(find.text(_detailTitle)).dx, greaterThan(540));
+    tester.view.physicalSize = const Size(390, 800);
+    await tester.pumpAndSettle();
+    expect(find.text(_detailTitle), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('月视图'), findsOneWidget);
+  });
   testApp('冷启动链接直接进详情且重复事件不会再推一层', (tester) async {
     final messenger = tester.binding.defaultBinaryMessenger;
     final initial = Completer<String?>();

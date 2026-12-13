@@ -1,0 +1,22 @@
+{
+  "insightIntents": [{
+    "intentName": "JumpFunctionPage",
+    "domain": "ToolsDomain",
+    "intentVersion": "1.0.1",
+    "srcEntry": "./ets/entryability/SearchIntentExecutor.ets",
+    "uiAbility": { "ability": "EntryAbility", "executeMode": ["foreground"] },
+    "inputParams": [{
+      "properties": {
+        "pageId": {
+          "type": "string",
+          "enum": [{
+            "value": "search",
+            "displayName": "搜索科大通知",
+            "keywords": ["通知搜索", "校园通知"],
+            "displayDescription": "打开 NotifAI 公开通知搜索"
+          }]
+        }
+      }
+    }]
+  }]
+}

@@ -7,6 +7,11 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+        AAAAAAAAAAAAAAAAAAAAA001 = {isa = PBXBuildFile; fileRef = AAAAAAAAAAAAAAAAAAAAA002; };
+        DDDDDDDDDDDDDDDDDDDDD001 = {isa = PBXBuildFile; fileRef = DDDDDDDDDDDDDDDDDDDDD002; };
+        DDDDDDDDDDDDDDDDDDDDD003 = {isa = PBXBuildFile; fileRef = DDDDDDDDDDDDDDDDDDDDD004; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+        EEEEEEEEEEEEEEEEEEEEE001 = {isa = PBXBuildFile; fileRef = EEEEEEEEEEEEEEEEEEEEE002; };
+        EEEEEEEEEEEEEEEEEEEEE003 = {isa = PBXBuildFile; fileRef = EEEEEEEEEEEEEEEEEEEEE004; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		1498D2341E8E89220040F4C2 /* GeneratedPluginRegistrant.m in Sources */ = {isa = PBXBuildFile; fileRef = 1498D2331E8E89220040F4C2 /* GeneratedPluginRegistrant.m */; };
 		331C808B294A63AB00263BE5 /* RunnerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 331C807B294A618700263BE5 /* RunnerTests.swift */; };
 		3B3967161E833CAA004F5970 /* AppFrameworkInfo.plist in Resources */ = {isa = PBXBuildFile; fileRef = 3B3967151E833CAA004F5970 /* AppFrameworkInfo.plist */; };
@@ -19,6 +24,8 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
+        DDDDDDDDDDDDDDDDDDDDD005 = {isa = PBXContainerItemProxy; containerPortal = 97C146E61CF9000F007C117D; proxyType = 1; remoteGlobalIDString = DDDDDDDDDDDDDDDDDDDDD006; remoteInfo = DeadlineWidget; };
+        EEEEEEEEEEEEEEEEEEEEE005 = {isa = PBXContainerItemProxy; containerPortal = 97C146E61CF9000F007C117D; proxyType = 1; remoteGlobalIDString = EEEEEEEEEEEEEEEEEEEEE006; remoteInfo = NoticeShare; };
 		331C8085294A63A400263BE5 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = 97C146E61CF9000F007C117D /* Project object */;
@@ -29,6 +36,18 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
+        AAAAAAAAAAAAAAAAAAAAA003 = {
+            isa = PBXCopyFilesBuildPhase;
+            buildActionMask = 2147483647;
+            dstPath = "";
+            dstSubfolderSpec = 13;
+            files = (
+                DDDDDDDDDDDDDDDDDDDDD003,
+                EEEEEEEEEEEEEEEEEEEEE003,
+            );
+            name = "Embed App Extensions";
+            runOnlyForDeploymentPostprocessing = 0;
+        };
 		9705A1C41CF9048500538489 /* Embed Frameworks */ = {
 			isa = PBXCopyFilesBuildPhase;
 			buildActionMask = 2147483647;
@@ -42,6 +61,11 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+        AAAAAAAAAAAAAAAAAAAAA002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Runner/DesktopBridge.swift; sourceTree = "<group>"; };
+        DDDDDDDDDDDDDDDDDDDDD002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeadlineWidget/DeadlineWidget.swift; sourceTree = "<group>"; };
+        DDDDDDDDDDDDDDDDDDDDD004 = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; path = DeadlineWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+        EEEEEEEEEEEEEEEEEEEEE002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoticeShare/ShareController.swift; sourceTree = "<group>"; };
+        EEEEEEEEEEEEEEEEEEEEE004 = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; path = NoticeShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		1498D2321E8E86230040F4C2 /* GeneratedPluginRegistrant.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = GeneratedPluginRegistrant.h; sourceTree = "<group>"; };
 		1498D2331E8E89220040F4C2 /* GeneratedPluginRegistrant.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = GeneratedPluginRegistrant.m; sourceTree = "<group>"; };
 		331C807B294A618700263BE5 /* RunnerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunnerTests.swift; sourceTree = "<group>"; };
@@ -96,6 +120,9 @@
 		97C146E51CF9000F007C117D = {
 			isa = PBXGroup;
 			children = (
+                AAAAAAAAAAAAAAAAAAAAA002,
+                DDDDDDDDDDDDDDDDDDDDD002,
+                EEEEEEEEEEEEEEEEEEEEE002,
 				9740EEB11CF90186004384FC /* Flutter */,
 				97C146F01CF9000F007C117D /* Runner */,
 				97C146EF1CF9000F007C117D /* Products */,
@@ -107,6 +134,8 @@
 			isa = PBXGroup;
 			children = (
 				97C146EE1CF9000F007C117D /* Runner.app */,
+                DDDDDDDDDDDDDDDDDDDDD004,
+                EEEEEEEEEEEEEEEEEEEEE004,
 				331C8081294A63A400263BE5 /* RunnerTests.xctest */,
 			);
 			name = Products;
@@ -131,6 +160,28 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
+        DDDDDDDDDDDDDDDDDDDDD006 /* DeadlineWidget */ = {
+            isa = PBXNativeTarget;
+            buildConfigurationList = DDDDDDDDDDDDDDDDDDDDD007;
+            buildPhases = (DDDDDDDDDDDDDDDDDDDDD008, );
+            buildRules = ();
+            dependencies = ();
+            name = DeadlineWidget;
+            productName = DeadlineWidget;
+            productReference = DDDDDDDDDDDDDDDDDDDDD004;
+            productType = "com.apple.product-type.app-extension";
+        };
+        EEEEEEEEEEEEEEEEEEEEE006 /* NoticeShare */ = {
+            isa = PBXNativeTarget;
+            buildConfigurationList = EEEEEEEEEEEEEEEEEEEEE007;
+            buildPhases = (EEEEEEEEEEEEEEEEEEEEE008, );
+            buildRules = ();
+            dependencies = ();
+            name = NoticeShare;
+            productName = NoticeShare;
+            productReference = EEEEEEEEEEEEEEEEEEEEE004;
+            productType = "com.apple.product-type.app-extension";
+        };
 		331C8080294A63A400263BE5 /* RunnerTests */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = 331C8087294A63A400263BE5 /* Build configuration list for PBXNativeTarget "RunnerTests" */;
@@ -157,11 +208,14 @@
 				97C146EB1CF9000F007C117D /* Frameworks */,
 				97C146EC1CF9000F007C117D /* Resources */,
 				9705A1C41CF9048500538489 /* Embed Frameworks */,
+                AAAAAAAAAAAAAAAAAAAAA003 /* Embed App Extensions */,
 				3B06AD1E1E4923F5004D2608 /* Thin Binary */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+                DDDDDDDDDDDDDDDDDDDDD009,
+                EEEEEEEEEEEEEEEEEEEEE009,
 			);
 			name = Runner;
 			packageProductDependencies = (
@@ -207,6 +261,8 @@
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
+                DDDDDDDDDDDDDDDDDDDDD006,
+                EEEEEEEEEEEEEEEEEEEEE006,
 				97C146ED1CF9000F007C117D /* Runner */,
 				331C8080294A63A400263BE5 /* RunnerTests */,
 			);
@@ -269,6 +325,8 @@
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
+        DDDDDDDDDDDDDDDDDDDDD008 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (DDDDDDDDDDDDDDDDDDDDD001, ); runOnlyForDeploymentPostprocessing = 0; };
+        EEEEEEEEEEEEEEEEEEEEE008 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (EEEEEEEEEEEEEEEEEEEEE001, ); runOnlyForDeploymentPostprocessing = 0; };
 		331C807D294A63A400263BE5 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -281,6 +339,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+                AAAAAAAAAAAAAAAAAAAAA001,
 				74858FAF1ED2DC5600515810 /* AppDelegate.swift in Sources */,
 				1498D2341E8E89220040F4C2 /* GeneratedPluginRegistrant.m in Sources */,
 				7884E8682EC3CC0700C636F2 /* SceneDelegate.swift in Sources */,
@@ -290,6 +349,8 @@
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
+        DDDDDDDDDDDDDDDDDDDDD009 = {isa = PBXTargetDependency; target = DDDDDDDDDDDDDDDDDDDDD006; targetProxy = DDDDDDDDDDDDDDDDDDDDD005; };
+        EEEEEEEEEEEEEEEEEEEEE009 = {isa = PBXTargetDependency; target = EEEEEEEEEEEEEEEEEEEEE006; targetProxy = EEEEEEEEEEEEEEEEEEEEE005; };
 		331C8086294A63A400263BE5 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = 97C146ED1CF9000F007C117D /* Runner */;
@@ -317,6 +378,96 @@
 /* End PBXVariantGroup section */
 
 /* Begin XCBuildConfiguration section */
+        DDDDDDDDDDDDDDDDDDDDD010 = {
+            isa = XCBuildConfiguration;
+            baseConfigurationReference = 9740EEB31CF90195004384FC /* Generated.xcconfig */;
+            buildSettings = {
+                APPLICATION_EXTENSION_API_ONLY = YES;
+                CODE_SIGN_ENTITLEMENTS = Extensions.entitlements;
+                INFOPLIST_FILE = DeadlineWidget/Info.plist;
+                LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks", );
+                PRODUCT_BUNDLE_IDENTIFIER = cc.enthusjast.notifai.DeadlineWidget;
+                PRODUCT_NAME = "$(TARGET_NAME)";
+                SKIP_INSTALL = YES;
+                SWIFT_VERSION = 5.0;
+            };
+            name = Debug;
+        };
+        DDDDDDDDDDDDDDDDDDDDD011 = {
+            isa = XCBuildConfiguration;
+            baseConfigurationReference = 9740EEB31CF90195004384FC /* Generated.xcconfig */;
+            buildSettings = {
+                APPLICATION_EXTENSION_API_ONLY = YES;
+                CODE_SIGN_ENTITLEMENTS = Extensions.entitlements;
+                INFOPLIST_FILE = DeadlineWidget/Info.plist;
+                LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks", );
+                PRODUCT_BUNDLE_IDENTIFIER = cc.enthusjast.notifai.DeadlineWidget;
+                PRODUCT_NAME = "$(TARGET_NAME)";
+                SKIP_INSTALL = YES;
+                SWIFT_VERSION = 5.0;
+            };
+            name = Release;
+        };
+        DDDDDDDDDDDDDDDDDDDDD012 = {
+            isa = XCBuildConfiguration;
+            baseConfigurationReference = 9740EEB31CF90195004384FC /* Generated.xcconfig */;
+            buildSettings = {
+                APPLICATION_EXTENSION_API_ONLY = YES;
+                CODE_SIGN_ENTITLEMENTS = Extensions.entitlements;
+                INFOPLIST_FILE = DeadlineWidget/Info.plist;
+                LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks", );
+                PRODUCT_BUNDLE_IDENTIFIER = cc.enthusjast.notifai.DeadlineWidget;
+                PRODUCT_NAME = "$(TARGET_NAME)";
+                SKIP_INSTALL = YES;
+                SWIFT_VERSION = 5.0;
+            };
+            name = Profile;
+        };
+        EEEEEEEEEEEEEEEEEEEEE010 = {
+            isa = XCBuildConfiguration;
+            baseConfigurationReference = 9740EEB31CF90195004384FC /* Generated.xcconfig */;
+            buildSettings = {
+                APPLICATION_EXTENSION_API_ONLY = YES;
+                CODE_SIGN_ENTITLEMENTS = Extensions.entitlements;
+                INFOPLIST_FILE = NoticeShare/Info.plist;
+                LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks", );
+                PRODUCT_BUNDLE_IDENTIFIER = cc.enthusjast.notifai.NoticeShare;
+                PRODUCT_NAME = "$(TARGET_NAME)";
+                SKIP_INSTALL = YES;
+                SWIFT_VERSION = 5.0;
+            };
+            name = Debug;
+        };
+        EEEEEEEEEEEEEEEEEEEEE011 = {
+            isa = XCBuildConfiguration;
+            baseConfigurationReference = 9740EEB31CF90195004384FC /* Generated.xcconfig */;
+            buildSettings = {
+                APPLICATION_EXTENSION_API_ONLY = YES;
+                CODE_SIGN_ENTITLEMENTS = Extensions.entitlements;
+                INFOPLIST_FILE = NoticeShare/Info.plist;
+                LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks", );
+                PRODUCT_BUNDLE_IDENTIFIER = cc.enthusjast.notifai.NoticeShare;
+                PRODUCT_NAME = "$(TARGET_NAME)";
+                SKIP_INSTALL = YES;
+                SWIFT_VERSION = 5.0;
+            };
+            name = Release;
+        };
+        EEEEEEEEEEEEEEEEEEEEE012 = {
+            isa = XCBuildConfiguration;
+            baseConfigurationReference = 9740EEB31CF90195004384FC /* Generated.xcconfig */;
+            buildSettings = {
+                APPLICATION_EXTENSION_API_ONLY = YES;
+                CODE_SIGN_ENTITLEMENTS = Extensions.entitlements;
+                INFOPLIST_FILE = NoticeShare/Info.plist;
+                LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks", );
+                PRODUCT_BUNDLE_IDENTIFIER = cc.enthusjast.notifai.NoticeShare;
+                PRODUCT_NAME = "$(TARGET_NAME)";
+                SKIP_INSTALL = YES;
+                SWIFT_VERSION = 5.0;
+            };
+            name = Profile;
+        };
 		249021D3217E4FDB00AE95B9 /* Profile */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -600,6 +751,8 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+        DDDDDDDDDDDDDDDDDDDDD007 = {isa = XCConfigurationList; buildConfigurations = (DDDDDDDDDDDDDDDDDDDDD010, DDDDDDDDDDDDDDDDDDDDD011, DDDDDDDDDDDDDDDDDDDDD012, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+        EEEEEEEEEEEEEEEEEEEEE007 = {isa = XCConfigurationList; buildConfigurations = (EEEEEEEEEEEEEEEEEEEEE010, EEEEEEEEEEEEEEEEEEEEE011, EEEEEEEEEEEEEEEEEEEEE012, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
 		331C8087294A63A400263BE5 /* Build configuration list for PBXNativeTarget "RunnerTests" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (

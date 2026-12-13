@@ -11,7 +11,6 @@ import '../ui/common.dart';
 import '../ui/deadline_notice_bar.dart';
 import '../ui/harmony_design.dart';
 import '../ui/home_notice_card.dart';
-import 'detail.dart';
 
 class FeedScreen extends StatefulWidget {
   const FeedScreen({super.key, required this.services});
@@ -383,15 +382,7 @@ class _FeedScreenState extends State<FeedScreen> {
                           if (feed.isBrowsingDefault) SliverToBoxAdapter(
                             child: DeadlineNoticeBar(
                               notices: deadlines,
-                              onOpen: (id) => Navigator.push(
-                                context,
-                                MaterialPageRoute<void>(
-                                  builder: (_) => DetailScreen(
-                                    services: widget.services,
-                                    id: id,
-                                  ),
-                                ),
-                              ),
+                              onOpen: (id) => openNoticeDetail(context, widget.services, id),
                             ),
                           ),
                           if (feed.isBrowsingDefault && _ddlFailed && feed.error == null)

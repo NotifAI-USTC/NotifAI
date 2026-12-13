@@ -1,0 +1,20 @@
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="search" android:shortcutShortLabel="@string/search"
+        android:icon="@mipmap/ic_launcher">
+        <intent android:action="cc.enthusjast.notifai.search"
+            android:targetPackage="cc.enthusjast.notifai"
+            android:targetClass="cc.enthusjast.notifai_mobile.ShortcutActivity" />
+    </shortcut>
+    <shortcut android:shortcutId="calendar" android:shortcutShortLabel="@string/calendar"
+        android:icon="@mipmap/ic_launcher">
+        <intent android:action="cc.enthusjast.notifai.calendar"
+            android:targetPackage="cc.enthusjast.notifai"
+            android:targetClass="cc.enthusjast.notifai_mobile.ShortcutActivity" />
+    </shortcut>
+    <shortcut android:shortcutId="favorites" android:shortcutShortLabel="@string/favorites"
+        android:icon="@mipmap/ic_launcher">
+        <intent android:action="cc.enthusjast.notifai.favorites"
+            android:targetPackage="cc.enthusjast.notifai"
+            android:targetClass="cc.enthusjast.notifai_mobile.ShortcutActivity" />
+    </shortcut>
+</shortcuts>
