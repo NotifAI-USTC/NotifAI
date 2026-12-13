@@ -594,7 +594,9 @@ class UserSettings extends ChangeNotifier {
     }
     if (legacyImportantIds != null) ids.addAll(legacyImportantIds);
     if (ids.isEmpty && legacyImportantIds == null) return device;
-    final migrated = device.copyWith(importantIds: ids.take(_maxItems).toList());
+    final migrated = device.copyWith(
+      importantIds: ids.take(_maxItems).toList(),
+    );
     await _writeDevice(migrated, strict: _strictRecommendations);
     return migrated;
   }

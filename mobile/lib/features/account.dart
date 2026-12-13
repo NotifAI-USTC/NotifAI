@@ -61,7 +61,9 @@ class _AccountPanelState extends State<AccountPanel> {
       '仅退出本机？',
       '此操作不会注销服务器会话。账号草稿将保留在本机，退出后恢复游客偏好。',
       '确认仅退出本机',
-    )) return;
+    )) {
+      return;
+    }
     if (!mounted || account != _account || user != account.user) return;
     await _run(account.signOutLocally, '未能保存草稿或清除本机会话，请检查设备存储后重试。');
   }
@@ -165,7 +167,9 @@ class _AccountPanelState extends State<AccountPanel> {
                       : () => _run(_account.restore, '检查登录状态失败，请重试'),
                   child: const Text('重新连接账号服务'),
                 ),
-              if (user == null && widget.allowLogin && status != AccountStatus.checking)
+              if (user == null &&
+                  widget.allowLogin &&
+                  status != AccountStatus.checking)
                 FilledButton(
                   onPressed: _blocked ? null : _openLogin,
                   child: const Text('登录 NotifAI'),
@@ -203,7 +207,9 @@ class _AccountPanelState extends State<AccountPanel> {
                 if (status == AccountStatus.synced &&
                     _account.hasImportCandidate &&
                     !_account.hasUnsynced) ...[
-                  const Text('云端还没有设置。可导入游客的订阅、收藏、置顶和标签等偏好。重要标记与提醒不会导入，游客数据不会删除。'),
+                  const Text(
+                    '云端还没有设置。可导入游客的订阅、收藏、置顶和标签等偏好。重要标记与提醒不会导入，游客数据不会删除。',
+                  ),
                   const SizedBox(height: 8),
                   FilledButton.tonal(
                     onPressed: _blocked

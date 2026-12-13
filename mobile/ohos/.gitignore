@@ -5,6 +5,7 @@
 **/build
 /.hvigor
 /.deveco-cli
+/.cache/
 /har
 .cxx
 /.clangd

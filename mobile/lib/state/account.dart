@@ -119,7 +119,9 @@ class AccountController extends ChangeNotifier {
     for (final key in const ['starredFolderMap', 'customTags']) {
       final map = settings[key] as Map<String, Object?>;
       if (map.length > 1) {
-        settings[key] = {for (final id in map.keys.toList()..sort()) id: map[id]};
+        settings[key] = {
+          for (final id in map.keys.toList()..sort()) id: map[id],
+        };
       }
     }
     return jsonEncode(settings);
@@ -176,27 +178,33 @@ class AccountController extends ChangeNotifier {
     final write = _draftWrites = _draftWrites.then((_) async {
       try {
         if (draft != null && !_bounded(draft.key)) return false;
-        await store.write('$prefix${session.userId}', draft == null ? null : {
-          'revision': draft.revision,
-          'settings': draft.key,
-        });
+        await store.write(
+          '$prefix${session.userId}',
+          draft == null
+              ? null
+              : {'revision': draft.revision, 'settings': draft.key},
+        );
         return true;
       } catch (_) {
         return false;
       }
     });
     _draftWrite = write;
-    unawaited(write.then((saved) {
-      if (_disposed || _session != session || _draftWrite != write) return;
-      if (saved) {
-        _draftWrite = null;
-        if (_notice != _draftWriteNotice && _notice != _draftCleanupNotice) return;
-        _notice = null;
-      } else {
-        _notice = draft == null ? _draftCleanupNotice : _draftWriteNotice;
-      }
-      _emit();
-    }));
+    unawaited(
+      write.then((saved) {
+        if (_disposed || _session != session || _draftWrite != write) return;
+        if (saved) {
+          _draftWrite = null;
+          if (_notice != _draftWriteNotice && _notice != _draftCleanupNotice) {
+            return;
+          }
+          _notice = null;
+        } else {
+          _notice = draft == null ? _draftCleanupNotice : _draftWriteNotice;
+        }
+        _emit();
+      }),
+    );
     return write;
   }
 
@@ -663,7 +671,9 @@ class AccountController extends ChangeNotifier {
   Future<void> useCloudVersion() => _run(() async {
     final session = _session;
     final pending = _draft;
-    if (_status != AccountStatus.conflict || session == null || pending == null) {
+    if (_status != AccountStatus.conflict ||
+        session == null ||
+        pending == null) {
       return;
     }
     final expected = _settings.value;
@@ -684,7 +694,9 @@ class AccountController extends ChangeNotifier {
     // Do not discard the in-memory version if its durable backup cannot be
     // removed; otherwise it could be unexpectedly restored on the next launch.
     final removal = _persistDraft(session, null);
-    if (removal != null && !await removal) throw StateError(_draftCleanupNotice);
+    if (removal != null && !await removal) {
+      throw StateError(_draftCleanupNotice);
+    }
     if (_disposed || _session != session) return;
     if (!identical(_draft, pending)) throw StateError(changed);
     _applyingCloud = true;

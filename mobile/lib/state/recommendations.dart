@@ -111,7 +111,8 @@ class RecommendationController extends ChangeNotifier {
   }
 
   void _setPreferences(_AccountScope account, RecommendationPreferences value) {
-    if (!value.available || !value.enabled ||
+    if (!value.available ||
+        !value.enabled ||
         value.generation != account.preferences?.generation) {
       account.consent = _ConsentScope();
     }
@@ -163,19 +164,26 @@ class RecommendationController extends ChangeNotifier {
     // Retire the scope itself: even a failed opt-out cannot bring data back.
     account.consent = _ConsentScope();
     final change = account.settingsChange = _writeSettings(
-      account, enabled, preferences.generation,
+      account,
+      enabled,
+      preferences.generation,
     );
     notifyListeners();
     return change;
   }
 
   Future<void> _writeSettings(
-    _AccountScope account, bool enabled, String generation,
+    _AccountScope account,
+    bool enabled,
+    String generation,
   ) async {
     final (:token, :userId) = account.session;
     try {
       final value = await _api.putRecommendationSettings(
-        token, userId, enabled, generation: generation,
+        token,
+        userId,
+        enabled,
+        generation: generation,
       );
       if (_account == account) _setPreferences(account, value);
     } on AccountApiException catch (error) {
@@ -218,7 +226,12 @@ class RecommendationController extends ChangeNotifier {
 
   Future<void> setStrict(bool value) async {
     final account = _account;
-    if (account == null || !account.enabled || account.savingMode || value == strict) return;
+    if (account == null ||
+        !account.enabled ||
+        account.savingMode ||
+        value == strict) {
+      return;
+    }
     account.savingMode = true;
     notifyListeners();
     final consent = account.consent;
@@ -266,11 +279,13 @@ class RecommendationController extends ChangeNotifier {
 
   Future<void> _readList(_AccountScope account, _ConsentScope consent) async {
     final version = consent.listVersion;
-    bool current() => _current(account, consent) && consent.listVersion == version;
+    bool current() =>
+        _current(account, consent) && consent.listVersion == version;
     final (:token, :userId) = account.session;
     try {
       final result = await _api.getRecommendations(
-        token, userId,
+        token,
+        userId,
         generation: account.preferences!.generation,
         mode: strict ? RecommendationMode.strict : RecommendationMode.discover,
       );
@@ -338,7 +353,10 @@ class RecommendationController extends ChangeNotifier {
     var changed = false;
     try {
       final result = await _api.queryRecommendationFeedback(
-        token, userId, ids, generation: account.preferences!.generation,
+        token,
+        userId,
+        ids,
+        generation: account.preferences!.generation,
       );
       if (!_current(account, consent)) return;
       if (!result.enabled) {

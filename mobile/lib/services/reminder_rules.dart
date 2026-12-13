@@ -29,16 +29,17 @@ class ReminderPlan {
   final ReminderRegistration registration;
   final String? failure;
   final bool deadlineUnchecked;
-  bool get needsRetry => registration != ReminderRegistration.registered || deadlineUnchecked;
+  bool get needsRetry =>
+      registration != ReminderRegistration.registered || deadlineUnchecked;
   String get statusLabel => switch (registration) {
     ReminderRegistration.pending => '系统提醒待核对',
     ReminderRegistration.failed => '系统提醒注册失败：$failure',
-    ReminderRegistration.registered => deadlineUnchecked
-        ? '系统提醒已注册 · 截止日期待核对'
-        : '系统提醒已注册',
+    ReminderRegistration.registered =>
+      deadlineUnchecked ? '系统提醒已注册 · 截止日期待核对' : '系统提醒已注册',
   };
 
-  ReminderPlan withRegistration(ReminderRegistration status, {
+  ReminderPlan withRegistration(
+    ReminderRegistration status, {
     Object? error,
     bool deadlineUnchecked = false,
   }) => ReminderPlan(
@@ -90,7 +91,7 @@ class ReminderPlan {
     'when': when.toUtc().toIso8601String(),
     'deadline': deadline,
     'notificationId': notificationId,
-    if (lastCrawl != null) 'lastCrawl': lastCrawl!,
+    'lastCrawl': ?lastCrawl,
   };
 }
 

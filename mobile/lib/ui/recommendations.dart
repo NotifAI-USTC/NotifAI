@@ -110,7 +110,10 @@ class _RecommendationSettingsSectionState
       }
     }
     await controller.setEnabled(enabled);
-    if (mounted && enabled && session == _session && controller.settingsError == null) {
+    if (mounted &&
+        enabled &&
+        session == _session &&
+        controller.settingsError == null) {
       unawaited(controller.loadRecommendations());
     }
   }
@@ -177,9 +180,12 @@ class _RecommendationSettingsSectionState
                   if (preferences?.enabled == true)
                     SwitchListTile(
                       title: const Text('严格订阅'),
-                      subtitle: const Text('开启后，仅推荐同时符合所选来源和分类的通知。关闭时也可发现订阅范围外的通知。仅对本机当前账号生效。'),
+                      subtitle: const Text(
+                        '开启后，仅推荐同时符合所选来源和分类的通知。关闭时也可发现订阅范围外的通知。仅对本机当前账号生效。',
+                      ),
                       value: controller.strict,
-                      onChanged: busy || controller.savingMode || !controller.enabled
+                      onChanged:
+                          busy || controller.savingMode || !controller.enabled
                           ? null
                           : _changeMode,
                     ),
@@ -194,7 +200,9 @@ class _RecommendationSettingsSectionState
                       padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
                       child: ErrorNotice(
                         message: controller.settingsError!,
-                        onRetry: busy ? null : () => controller.loadSettings(force: true),
+                        onRetry: busy
+                            ? null
+                            : () => controller.loadSettings(force: true),
                       ),
                     ),
                 ],
@@ -302,7 +310,8 @@ class _RecommendationFeedbackActionsState
   void _changed() {
     final next = _readStatus();
     final scopeChanged =
-        next.signedIn != _status.signedIn || next.enabled != _status.enabled ||
+        next.signedIn != _status.signedIn ||
+        next.enabled != _status.enabled ||
         next.generation != _status.generation;
     if (next != _status) {
       setState(() {
@@ -504,7 +513,8 @@ class _DismissalDialogState extends State<_DismissalDialog> {
 
   void _consentChanged() {
     if (_invalidated ||
-        (widget.controller.signedIn && widget.controller.enabled &&
+        (widget.controller.signedIn &&
+            widget.controller.enabled &&
             _generation == widget.controller.preferences?.generation)) {
       return;
     }

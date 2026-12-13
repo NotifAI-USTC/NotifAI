@@ -25,11 +25,11 @@ class ReminderException implements Exception {
 
 class ReminderService extends ChangeNotifier {
   ReminderService(this._store, this._repository, this._settings)
-      : _harmony = isHarmonyOS;
+    : _harmony = isHarmonyOS;
 
   @visibleForTesting
   ReminderService.harmony(this._store, this._repository, this._settings)
-      : _harmony = true;
+    : _harmony = true;
 
   final bool _harmony;
 
@@ -90,7 +90,8 @@ class ReminderService extends ChangeNotifier {
           defaultTargetPlatform == TargetPlatform.iOS);
   bool get permissionGranted => _permissionGranted;
   String? get error => _error;
-  List<ReminderPlan> get plans => _loadedKey != null && _loadedKey == _requestedKey
+  List<ReminderPlan> get plans =>
+      _loadedKey != null && _loadedKey == _requestedKey
       ? List.unmodifiable(_plans)
       : const [];
 
@@ -201,20 +202,22 @@ class ReminderService extends ChangeNotifier {
     final raw = await _store.read(key);
     if (key != _requestedKey) return;
     if (raw != null) {
-        if (raw is! Map || raw['version'] != 1 || raw['plans'] is! List ||
-            (raw['plans'] as List).length > maxReminderPlans) {
-          throw const ReminderException('本地提醒记录格式不兼容，已保留原始记录');
+      if (raw is! Map ||
+          raw['version'] != 1 ||
+          raw['plans'] is! List ||
+          (raw['plans'] as List).length > maxReminderPlans) {
+        throw const ReminderException('本地提醒记录格式不兼容，已保留原始记录');
+      }
+      final ids = <String>{};
+      final systemIds = <int>{};
+      final restored = <ReminderPlan>[];
+      for (final item in raw['plans'] as List) {
+        final plan = ReminderPlan.fromJson(item);
+        if (!ids.add(plan.id) || !systemIds.add(plan.notificationId)) {
+          throw const ReminderException('本地提醒记录包含重复编号，已保留原始记录');
         }
-        final ids = <String>{};
-        final systemIds = <int>{};
-        final restored = <ReminderPlan>[];
-        for (final item in raw['plans'] as List) {
-          final plan = ReminderPlan.fromJson(item);
-          if (!ids.add(plan.id) || !systemIds.add(plan.notificationId)) {
-            throw const ReminderException('本地提醒记录包含重复编号，已保留原始记录');
-          }
-          restored.add(plan);
-        }
+        restored.add(plan);
+      }
       _plans.addAll(restored);
     }
     _loadedKey = key;
@@ -252,14 +255,20 @@ class ReminderService extends ChangeNotifier {
     final previous = _permissionGranted;
     final bool? granted;
     if (_harmony) {
-      granted = await _harmonyChannel.invokeMethod<bool>('isNotificationEnabled');
+      granted = await _harmonyChannel.invokeMethod<bool>(
+        'isNotificationEnabled',
+      );
     } else if (defaultTargetPlatform == TargetPlatform.android) {
       granted = await _plugin
-          .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()!
+          .resolvePlatformSpecificImplementation<
+            AndroidFlutterLocalNotificationsPlugin
+          >()!
           .areNotificationsEnabled();
     } else {
       final status = await _plugin
-          .resolvePlatformSpecificImplementation<IOSFlutterLocalNotificationsPlugin>()!
+          .resolvePlatformSpecificImplementation<
+            IOSFlutterLocalNotificationsPlugin
+          >()!
           .checkPermissions();
       granted = status?.isEnabled;
     }
@@ -350,14 +359,19 @@ class ReminderService extends ChangeNotifier {
       ? _harmonyChannel.invokeMethod<void>('cancel', id)
       : _plugin.cancel(id: id);
 
-  void _recordRegistration(ReminderPlan plan, ReminderRegistration status, {
+  void _recordRegistration(
+    ReminderPlan plan,
+    ReminderRegistration status, {
     Object? error,
     bool deadlineUnchecked = false,
   }) {
     final index = _plans.indexWhere((entry) => entry.id == plan.id);
     if (index < 0) return;
-    _plans[index] = plan.withRegistration(status, error: error,
-        deadlineUnchecked: deadlineUnchecked);
+    _plans[index] = plan.withRegistration(
+      status,
+      error: error,
+      deadlineUnchecked: deadlineUnchecked,
+    );
     _emit();
   }
 
@@ -408,7 +422,8 @@ class ReminderService extends ChangeNotifier {
       notificationId: previous?.notificationId ?? _allocateId(),
       lastCrawl: notice.lastCrawl,
     );
-    if (_loadedKey != _requestedKey || !_settings.value.notificationEnabled ||
+    if (_loadedKey != _requestedKey ||
+        !_settings.value.notificationEnabled ||
         !_settings.value.importantIds.contains(plan.id)) {
       throw const ReminderException('账号或提醒偏好已变更，请重试');
     }
@@ -426,12 +441,19 @@ class ReminderService extends ChangeNotifier {
           await _cancelSystemPlan(plan.notificationId);
         } else {
           await _scheduleSystem(previous);
-          _recordRegistration(previous, ReminderRegistration.registered,
-              deadlineUnchecked: previous.deadlineUnchecked);
+          _recordRegistration(
+            previous,
+            ReminderRegistration.registered,
+            deadlineUnchecked: previous.deadlineUnchecked,
+          );
         }
       } catch (rollback) {
         if (previous != null) {
-          _recordRegistration(previous, ReminderRegistration.failed, error: rollback);
+          _recordRegistration(
+            previous,
+            ReminderRegistration.failed,
+            error: rollback,
+          );
         }
         throw ReminderException(
           '提醒未保存：$failure；恢复系统计划失败：$rollback。请重新打开应用以核对计划',
@@ -454,8 +476,11 @@ class ReminderService extends ChangeNotifier {
       try {
         if (restoreOnFailure && plan.when.isAfter(DateTime.now())) {
           await _scheduleSystem(plan);
-          _recordRegistration(plan, ReminderRegistration.registered,
-              deadlineUnchecked: plan.deadlineUnchecked);
+          _recordRegistration(
+            plan,
+            ReminderRegistration.registered,
+            deadlineUnchecked: plan.deadlineUnchecked,
+          );
         }
       } catch (rollback) {
         _recordRegistration(plan, ReminderRegistration.failed, error: rollback);
@@ -491,7 +516,11 @@ class ReminderService extends ChangeNotifier {
     try {
       final pending = await _pendingSystemPlanIds();
       for (final id in pending) {
-        if (_disposed || version != _settings.profileVersion || !_settings.profileReady) return;
+        if (_disposed ||
+            version != _settings.profileVersion ||
+            !_settings.profileReady) {
+          return;
+        }
         if (id < 100 || expected.contains(id)) continue;
         try {
           await _cancelSystemPlan(id);
@@ -507,8 +536,11 @@ class ReminderService extends ChangeNotifier {
   Future<String> _cancelRevokedPermissionPlans() async {
     const denied = '系统通知权限未获准，请在设备设置中允许 NotifAI 发送通知';
     final version = _settings.profileVersion;
-    bool active() => !_disposed && version == _settings.profileVersion &&
-        _loadedKey != null && _loadedKey == _requestedKey;
+    bool active() =>
+        !_disposed &&
+        version == _settings.profileVersion &&
+        _loadedKey != null &&
+        _loadedKey == _requestedKey;
     final failures = <String>[];
     for (final plan in List<ReminderPlan>.of(_plans)) {
       if (!active()) return denied;
@@ -529,8 +561,11 @@ class ReminderService extends ChangeNotifier {
     if (_requestedKey == null) return;
     await _activateProfile();
     final key = _loadedKey;
-    bool active() => !_disposed && version == _settings.profileVersion &&
-        key != null && key == _requestedKey;
+    bool active() =>
+        !_disposed &&
+        version == _settings.profileVersion &&
+        key != null &&
+        key == _requestedKey;
     if (!active()) return;
     for (var i = 0; i < _plans.length; i++) {
       _plans[i] = _plans[i].withRegistration(ReminderRegistration.pending);
@@ -546,13 +581,14 @@ class ReminderService extends ChangeNotifier {
         importantIds = important.toSet();
       }
       return shouldKeepLocalReminder(
-      plan,
-      notificationEnabled: _settings.value.notificationEnabled,
-      permissionGranted: true,
+        plan,
+        notificationEnabled: _settings.value.notificationEnabled,
+        permissionGranted: true,
         importantIds: importantIds,
         now: DateTime.now(),
       );
     }
+
     Future<void> discard(ReminderPlan plan) async {
       if (!active()) return;
       blocked.add(plan.id);
@@ -586,7 +622,9 @@ class ReminderService extends ChangeNotifier {
 
     // Disk entries are snapshots, possibly older than the plan itself.
     // Only a complete online result can invalidate a locally eligible plan.
-    final candidates = _plans.where((plan) => !blocked.contains(plan.id)).toList();
+    final candidates = _plans
+        .where((plan) => !blocked.contains(plan.id))
+        .toList();
     final unchecked = <String>{};
     if (candidates.isNotEmpty) {
       try {
@@ -601,8 +639,10 @@ class ReminderService extends ChangeNotifier {
           if (latest.missing.contains(plan.id)) {
             await discard(plan);
           } else if (notice == null ||
-              (plan.lastCrawl != null && notice.lastCrawl != null &&
-               DateTime.parse(notice.lastCrawl!).isBefore(DateTime.parse(plan.lastCrawl!)))) {
+              (plan.lastCrawl != null &&
+                  notice.lastCrawl != null &&
+                  DateTime.parse(notice.lastCrawl!)
+                      .isBefore(DateTime.parse(plan.lastCrawl!)))) {
             unchecked.add(plan.id);
           } else if (notice.deadline != plan.deadline) {
             await discard(plan);
@@ -665,11 +705,18 @@ class ReminderService extends ChangeNotifier {
           try {
             await _scheduleSystem(plan);
             if (!active()) return;
-            _recordRegistration(plan, ReminderRegistration.registered,
-                deadlineUnchecked: unchecked.contains(plan.id));
+            _recordRegistration(
+              plan,
+              ReminderRegistration.registered,
+              deadlineUnchecked: unchecked.contains(plan.id),
+            );
           } catch (failure) {
             if (!active()) return;
-            _recordRegistration(plan, ReminderRegistration.failed, error: failure);
+            _recordRegistration(
+              plan,
+              ReminderRegistration.failed,
+              error: failure,
+            );
             failures.add('安排“${plan.title}”失败：$failure');
           }
         }

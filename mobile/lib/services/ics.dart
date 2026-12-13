@@ -56,11 +56,15 @@ String buildCalendarIcs(
   final emitted = <String>{};
   for (final entry in entries) {
     final publishDate = entry.publishDate;
-    final modified = entry.updatedAt == null ? null : DateTime.parse(entry.updatedAt!).toUtc();
+    final modified = entry.updatedAt == null
+        ? null
+        : DateTime.parse(entry.updatedAt!).toUtc();
     // Match the calendar feed's epoch; legacy servers expose only the snapshot.
-    final sequence = (modified?.difference(DateTime.utc(2000)).inSeconds ?? entry.revision ??
-        snapshot.difference(DateTime.utc(2000)).inSeconds)
-        .clamp(0, 2147483647);
+    final sequence =
+        (modified?.difference(DateTime.utc(2000)).inSeconds ??
+                entry.revision ??
+                snapshot.difference(DateTime.utc(2000)).inSeconds)
+            .clamp(0, 2147483647);
     final dates = <(String, String)>[
       if (publishDate != null && publishDate != entry.deadline)
         ('publish', publishDate),
