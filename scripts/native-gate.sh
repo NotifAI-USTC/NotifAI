@@ -15,7 +15,32 @@ case "$1" in
     xcodebuild -version
     flutter pub get
     flutter build ios --debug --simulator --no-codesign "${flags[@]}"
-    test -x build/ios/iphonesimulator/Runner.app/Runner
+    app=build/ios/iphonesimulator/Runner.app
+    test -x "$app/Runner"
+    for extension in DeadlineWidget NoticeShare; do
+      test -x "$app/PlugIns/$extension.appex/$extension"
+    done
+    bundle=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")
+    # Never boot, erase or take screenshots of an existing personal simulator.
+    device=$(xcrun simctl create "NotifAI smoke $$" 'iPhone 16')
+    trap 'xcrun simctl shutdown "$device" || true; xcrun simctl delete "$device"' EXIT
+    xcrun simctl bootstatus "$device" -b
+    xcrun simctl install "$device" "$app"
+    mkdir -p build/simulator-evidence
+    for launch in cold restart; do
+      if [[ $launch == restart ]]; then
+        xcrun simctl ui "$device" content_size accessibility-medium
+      fi
+      xcrun simctl launch "$device" "$bundle"
+      if [[ $launch == restart ]]; then
+        xcrun simctl openurl "$device" 'notifai://detail/ios-smoke'
+      fi
+      # simctl launch returns before Flutter paints; termination below also
+      # fails the job if the process exited during the settle window.
+      sleep 5
+      xcrun simctl io "$device" screenshot "build/simulator-evidence/$launch.png"
+      xcrun simctl terminate "$device" "$bundle"
+    done
     ;;
   ohos)
     command -v devecocli

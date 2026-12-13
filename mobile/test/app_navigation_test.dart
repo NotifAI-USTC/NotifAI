@@ -841,6 +841,59 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  // Run the same public journey with the real app shell and both Material
+  // platform behaviors. Native binaries are checked separately by the OS jobs.
+  testWidgets(
+    '平台矩阵：大字、离线分享直达、日历提醒返回与收藏导航',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(375, 812);
+      tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      var online = true;
+      await createFixture(
+        respond: (request) {
+          if (!online && request.url.path == '/api/notices/launch-notice') {
+            throw http.ClientException('offline');
+          }
+          return null;
+        },
+      );
+      await services.repository.detail('launch-notice');
+      online = false;
+      await desktopInbox(tester, ['share:$_launchLink']);
+      expect(find.text(_detailTitle), findsOneWidget);
+      expect(find.textContaining('本地详情缓存'), findsOneWidget);
+      expect(find.textContaining('加载通知详情失败'), findsOneWidget);
+      expect(_welcome, findsNothing);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('日历'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('周议程'));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('下一周'), findsOneWidget);
+      online = true;
+      services.reminders.openedNotice.value = 'launch-notice';
+      await tester.pumpAndSettle();
+      expect(find.text(_detailTitle), findsOneWidget);
+      expect(find.textContaining('加载通知详情失败'), findsNothing);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('下一周'), findsOneWidget);
+      await tester.tap(find.text('收藏'));
+      await tester.pumpAndSettle();
+      expect(find.text('还没有收藏'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+    variant: TargetPlatformVariant(<TargetPlatform>{
+      TargetPlatform.android,
+      TargetPlatform.iOS,
+    }),
+  );
+
   testApp('冷启动分享不会显示首页，后续日历链接不会清空详情', (tester) async {
     await desktopInbox(tester, ['share:$_launchLink']);
     expect(find.text(_detailTitle), findsOneWidget);

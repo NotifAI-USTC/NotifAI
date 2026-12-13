@@ -109,24 +109,14 @@ jobs:
             echo "The app did not stay alive and in the foreground after launch." >&2; exit 1; fi;
             '
 
-  native:
-    name: ${{ matrix.platform }} build (no distribution signing)
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: android-release
-            runner: ubuntu-latest
-          - platform: ios-simulator
-            runner: macos-latest
-    runs-on: ${{ matrix.runner }}
+  android-release:
+    runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: actions/setup-java@v4
-        if: matrix.platform == 'android-release'
         with:
           distribution: temurin
           java-version: '17'
@@ -135,7 +125,28 @@ jobs:
           flutter-version: '3.47.9'
           channel: stable
           cache: true
-      - run: bash scripts/native-gate.sh ${{ matrix.platform }}
+      - run: bash scripts/native-gate.sh android-release
+
+  ios-simulator:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.9'
+          channel: stable
+          cache: true
+      - run: bash scripts/native-gate.sh ios-simulator
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-simulator-evidence
+          path: mobile/build/simulator-evidence/*.png
+          if-no-files-found: warn
+          retention-days: 7
 
   # Trusted manual runs only. Supply a runner label with the compatible
   # Flutter-OHOS fork and DevEco CLI/SDK (API 17); never run PR code on it.
@@ -151,7 +162,7 @@ jobs:
 
   platform-matrix:
     if: always()
-    needs: [test, native, ohos]
+    needs: [test, android-release, ios-simulator, ohos]
     runs-on: ubuntu-latest
     steps:
       - name: Report coverage and remaining device gates
@@ -159,13 +170,12 @@ jobs:
           cat >> "$GITHUB_STEP_SUMMARY" <<'MATRIX'
           | Capability | Web (separate CI) | Android | iOS | OHOS |
           |---|---|---|---|---|
-          | Build | Vite preview | unsigned APK | simulator | HAP: ${{ needs.ohos.result }} |
-          | Feed, favorites, calendar | browser smoke | Flutter | Flutter | Flutter |
-          | Cold start and restart | browser reload | offline emulator | device needed | device needed |
-          | Offline detail | retry | Flutter cache | Flutter cache | Flutter cache |
-          | OS share, SSO return, HTTPS links | browser tests, not deployment | device needed | device needed | device needed |
-          | Reminders, permissions, text scaling | capability fallback | device needed | device needed | device needed |
+          | Build | see Web CI | APK: ${{ needs.android-release.result }} | simulator: ${{ needs.ios-simulator.result }} | HAP: ${{ needs.ohos.result }} |
+          | Launch and restart | see Web CI | emulator: ${{ needs.test.result }} | simulator: ${{ needs.ios-simulator.result }} | device needed |
+          | Offline share, large text, calendar return | see Web CI | Flutter Android variant | Flutter iOS variant | Harmony widgets and channels |
+          | OS share, SSO return, HTTPS links | not deployment | device needed | device needed | device needed |
+          | Reminder delivery and permissions | capability fallback | device needed | device needed | device needed |
 
-          Shared Flutter tests and Android emulator: ${{ needs.test.result }}. Android/iOS build matrix: ${{ needs.native.result }}.
-          A skipped gate is unverified. Flutter tests are not native OS, signing, domain association or delivery verification.
+          Shared Flutter tests and Android emulator: ${{ needs.test.result }}.
+          A skipped gate is unverified. Widget tests do not certify native signing, links or notification delivery.
           MATRIX

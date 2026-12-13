@@ -317,9 +317,10 @@ class _CalendarScreenState extends State<CalendarScreen>
             GridView.builder(
               shrinkWrap: true,
               physics: const NeverScrollableScrollPhysics(),
-              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                 crossAxisCount: 7,
-                mainAxisExtent: 62,
+                // Leave room for both scaled lines even when the day is busy.
+                mainAxisExtent: 20 + MediaQuery.textScalerOf(context).scale(42),
               ),
               itemCount: cells,
               itemBuilder: (context, index) {
@@ -342,12 +343,16 @@ class _CalendarScreenState extends State<CalendarScreen>
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        Text(
-                          '$day',
-                          style: TextStyle(
-                            fontWeight: today
-                                ? FontWeight.bold
-                                : FontWeight.normal,
+                        FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            '$day',
+                            maxLines: 1,
+                            style: TextStyle(
+                              fontWeight: today
+                                  ? FontWeight.bold
+                                  : FontWeight.normal,
+                            ),
                           ),
                         ),
                         if (number > 0)
