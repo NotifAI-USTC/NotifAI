@@ -7,7 +7,7 @@ import {
   type RecommendationDismissalReasons,
   type RecommendationInterest,
 } from '../utils/accountApi'
-import { useAccountStore } from './account'
+import { useRecommendationConsentStore } from './recommendationFeedbackConsent'
 
 export const RECOMMENDATION_FEEDBACK_BATCH_SIZE = 500
 
@@ -27,7 +27,7 @@ function emptyInterests(): Record<string, Interest> {
 }
 
 export const useRecommendationFeedbackStore = defineStore('recommendationFeedback', () => {
-  const account = useAccountStore()
+  const consent = useRecommendationConsentStore()
   const confirmedEnabled = ref<boolean | null>(null)
   const enabled = computed(() => confirmedEnabled.value === true)
   const interests = ref(emptyInterests())
@@ -46,7 +46,11 @@ export const useRecommendationFeedbackStore = defineStore('recommendationFeedbac
   }
 
   async function load(userId: string | null, ids: readonly string[], signal?: AbortSignal): Promise<void> {
-    if (!userId || signal?.aborted) return
+    if (!userId || consent.userId !== userId || signal?.aborted || !ids.length) return
+    // Direct detail visits have no Home composable to bootstrap the grant.
+    if (consent.busy || (consent.settings === undefined && !consent.issue)) await consent.check(userId)
+    const generation = consent.generation
+    if (consent.userId !== userId || signal?.aborted || !generation) return
     if (scope?.userId !== userId) {
       reset()
       scope = { userId, loaded: new Set(), loading: new Map(), writing: new Set() }
@@ -64,18 +68,20 @@ export const useRecommendationFeedbackStore = defineStore('recommendationFeedbac
     if (!batch.length) return
 
     try {
-      const result = await queryRecommendationFeedback(userId, batch, signal)
+      const result = await queryRecommendationFeedback(userId, batch, generation, signal)
       if (scope !== current || signal?.aborted || current.loading.get(batch[0]!) !== request) return
-      confirmedEnabled.value = result.enabled
-      if (!result.enabled) interests.value = emptyInterests()
+      if (!result.enabled) {
+        await consent.reject(userId, generation, new AccountApiError('RECOMMENDATIONS_DISABLED'))
+        return
+      }
+      confirmedEnabled.value = true
       for (const id of batch) {
         // A confirmed write may have set a newer value while the query was in flight.
         if (!current.loaded.has(id) && Object.hasOwn(result.items, id)) interests.value[id] = result.items[id]!
         current.loaded.add(id)
       }
     } catch (error) {
-      if (scope === current && !signal?.aborted && error instanceof AccountApiError &&
-        (error.code === 'AUTH_REQUIRED' || error.code === 'ACCOUNT_CHANGED')) reset()
+      if (scope === current && !signal?.aborted) await consent.reject(userId, generation, error)
     } finally {
       for (const id of batch) {
         if (current.loading.get(id) === request) current.loading.delete(id)
@@ -91,34 +97,26 @@ export const useRecommendationFeedbackStore = defineStore('recommendationFeedbac
     userId: string, noticeId: string, interest: RecommendationInterest, reasons?: RecommendationDismissalReasons,
   ): Promise<boolean> {
     const current = scope
-    if (current?.userId !== userId || !enabled.value || current.writing.has(noticeId)) return false
+    const generation = consent.generation
+    if (!generation || current?.userId !== userId || !enabled.value || current.writing.has(noticeId)) return false
     current.writing.add(noticeId)
     try {
-      await putRecommendationFeedback(userId, noticeId, interest, reasons)
-      if (scope === current) {
-        if (interest === null) delete interests.value[noticeId]
-        else interests.value[noticeId] = interest
-        current.loaded.add(noticeId)
-        // Deliberately no recommendation refetch here: a confirmed rating must
-        // not make the card the user just acted on disappear from the page.
-      }
+      await putRecommendationFeedback(userId, noticeId, interest, generation, reasons)
+      if (scope !== current) return false
+      if (interest === null) delete interests.value[noticeId]
+      else interests.value[noticeId] = interest
+      current.loaded.add(noticeId)
+      // A confirmed rating must not make the current card disappear.
       return true
     } catch (error) {
-      if (scope === current && error instanceof AccountApiError && error.code === 'RECOMMENDATIONS_DISABLED') {
-        confirmedEnabled.value = false
-        current.loading.clear()
-      }
+      if (scope === current) await consent.reject(userId, generation, error)
       return false
     } finally {
       current.writing.delete(noticeId)
     }
   }
 
-  watch(
-    () => account.transitioning || account.loggingOut ? null : account.user?.id,
-    reset,
-    { flush: 'sync' },
-  )
+  watch([() => consent.userId, () => consent.generation], reset, { flush: 'sync' })
   onScopeDispose(reset)
 
   return { enabled, interests, load, toggle, save, reset, invalidateConsent }

@@ -19,7 +19,7 @@ const router = useRouter()
 const store = useUserSettingsStore()
 const account = useAccountStore()
 const recommendationUserId = computed(() =>
-  store.scopeReady && account.cloudReady && !account.transitioning && !account.loggingOut
+  store.scopeReady && !account.transitioning && !account.loggingOut
     ? account.user?.id ?? null
     : null,
 )
@@ -255,6 +255,7 @@ async function restartOnboarding(): Promise<void> {
         v-if="recommendationUserId"
         :key="recommendationUserId"
         :user-id="recommendationUserId"
+        :revoke-only="!account.cloudReady"
       />
 
       <!-- 深色模式 -->

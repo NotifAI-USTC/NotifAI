@@ -20,11 +20,21 @@ export interface CloudSnapshot {
 export interface RecommendationSettings {
   available: boolean
   enabled: boolean
+  generation: string
 }
+
+const GENERATION = 'X-NotifAI-Recommendation-Generation'
+const REASONS = ['similar', 'source', 'topic', 'deadline', 'recent'] as const
+export type RecommendationReason = typeof REASONS[number]
+export type RecommendationMode = 'strict' | 'discover'
 
 export interface Recommendations {
   source: 'gorse' | 'fallback' | null
   items: NoticeItem[]
+}
+
+export interface RankedRecommendations extends Recommendations {
+  reasons: ReadonlyMap<string, RecommendationReason>
 }
 
 export type RecommendationInterest = 'interested' | 'not_interested' | null
@@ -63,6 +73,9 @@ const ERRORS = {
   ACCOUNT_STORAGE_UNAVAILABLE: 503,
   RECOMMENDATIONS_UNAVAILABLE: 503,
   RECOMMENDATIONS_DISABLED: 403,
+  RECOMMENDATION_GENERATION_REQUIRED: 428,
+  INVALID_RECOMMENDATION_GENERATION: 400,
+  RECOMMENDATION_GENERATION_CONFLICT: 412,
 } as const
 
 type AccountApiCode = keyof typeof ERRORS | 'INVALID_RESPONSE' | 'NETWORK' | 'CONFIGURATION'
@@ -117,6 +130,9 @@ async function send(
     throw new AccountApiError('NETWORK')
   }
   if (response.status === status || (allowNotFound && response.status === 404)) return response
+  if (response.status === 412 && config.headers?.[GENERATION]) {
+    throw new AccountApiError('RECOMMENDATION_GENERATION_CONFLICT')
+  }
   const code = isRecord(response.data) ? response.data.detail : undefined
   if (typeof code === 'string' && Object.hasOwn(ERRORS, code)) {
     const known = code as keyof typeof ERRORS
@@ -257,14 +273,34 @@ export async function putCloudSettings(
   return snapshot
 }
 
-function parseRecommendationSettings(value: unknown): RecommendationSettings {
+function validGeneration(value: unknown): string {
+  if (typeof value !== 'string' || !/^[a-f0-9]{32}$/.test(value)) {
+    throw new AccountApiError('INVALID_RECOMMENDATION_GENERATION')
+  }
+  return value
+}
+
+function recommendationHeaders(userId: string, generation: string) {
+  return { 'X-NotifAI-Account': userId, [GENERATION]: validGeneration(generation) }
+}
+
+function responseGeneration(response: AxiosResponse<unknown>, expected?: string): string {
+  const generation = validGeneration(response.headers[GENERATION.toLowerCase()])
+  if (expected !== undefined && generation !== expected) {
+    throw new AccountApiError('RECOMMENDATION_GENERATION_CONFLICT')
+  }
+  return generation
+}
+
+function parseRecommendationSettings(response: AxiosResponse<unknown>): RecommendationSettings {
+  const value = response.data
   if (
     !isRecord(value) ||
     Object.keys(value).length !== 2 ||
     typeof value.available !== 'boolean' ||
     typeof value.enabled !== 'boolean'
   ) throw new AccountApiError('INVALID_RESPONSE')
-  return { available: value.available, enabled: value.enabled }
+  return { available: value.available, enabled: value.enabled, generation: responseGeneration(response) }
 }
 
 export function parseRecommendations(value: unknown): Recommendations {
@@ -295,27 +331,47 @@ export async function getRecommendationSettings(
   const response = await send({
     url: '/me/recommendation-settings', headers: { 'X-NotifAI-Account': userId }, signal,
   }, 200, true)
-  return response.status === 404 ? null : parseRecommendationSettings(response.data)
+  return response.status === 404 ? null : parseRecommendationSettings(response)
 }
 
 export async function putRecommendationSettings(
-  userId: string, enabled: boolean, signal?: AbortSignal,
+  userId: string, enabled: boolean, generation: string, signal?: AbortSignal,
 ): Promise<RecommendationSettings> {
-  const { data } = await send({
+  const response = await send({
     method: 'PUT',
     url: '/me/recommendation-settings',
-    headers: { 'X-NotifAI-Account': userId },
+    headers: recommendationHeaders(userId, generation),
     data: { enabled },
     signal,
   }, 200)
-  return parseRecommendationSettings(data)
+  // A successful consent change issues a new generation, including on revoke.
+  const settings = parseRecommendationSettings(response)
+  if (settings.enabled !== enabled) throw new AccountApiError('INVALID_RESPONSE')
+  return settings
 }
 
-export async function getRecommendations(userId: string, signal?: AbortSignal): Promise<Recommendations> {
-  const { data } = await send({
-    url: '/me/recommendations', headers: { 'X-NotifAI-Account': userId }, signal,
+export async function getRecommendations(
+  userId: string, generation: string, mode: RecommendationMode = 'discover', signal?: AbortSignal,
+): Promise<RankedRecommendations> {
+  const response = await send({
+    url: '/me/recommendations',
+    headers: { ...recommendationHeaders(userId, generation), 'X-NotifAI-Recommendation-Mode': mode },
+    signal,
   }, 200)
-  return parseRecommendations(data)
+  responseGeneration(response, generation)
+  const result = parseRecommendations(response.data)
+  const reasons = new Map<string, RecommendationReason>()
+  const raw: unknown = response.headers['x-notifai-recommendation-reasons']
+  const codes = typeof raw === 'string' ? raw.split(',') : []
+  // Misaligned metadata must never attach a reason to the wrong notice.
+  if (codes.length === result.items.length) {
+    result.items.forEach(({ id }, index) => {
+      const code = codes[index]!.trim()
+      const reason = REASONS.find((candidate) => candidate === code)
+      if (reason) reasons.set(id, reason)
+    })
+  }
+  return { ...result, reasons }
 }
 
 function parseRecommendationFeedback(value: unknown): RecommendationFeedback {
@@ -346,27 +402,30 @@ export function parseRecommendationFeedbackQuery(value: unknown): Recommendation
 }
 
 export async function queryRecommendationFeedback(
-  userId: string, ids: string[], signal?: AbortSignal,
+  userId: string, ids: string[], generation: string, signal?: AbortSignal,
 ): Promise<RecommendationFeedbackQuery> {
-  const { data } = await send({
+  const response = await send({
     method: 'POST',
     url: '/me/recommendation-feedback/query',
-    headers: { 'X-NotifAI-Account': userId },
+    headers: recommendationHeaders(userId, generation),
     data: { ids },
     signal,
   }, 200)
-  return parseRecommendationFeedbackQuery(data)
+  responseGeneration(response, generation)
+  return parseRecommendationFeedbackQuery(response.data)
 }
 
 export async function putRecommendationFeedback(
-  userId: string, noticeId: string, interest: RecommendationInterest, reasons?: RecommendationDismissalReasons,
+  userId: string, noticeId: string, interest: RecommendationInterest, generation: string,
+  reasons?: RecommendationDismissalReasons,
 ): Promise<void> {
-  const { data } = await send({
+  const response = await send({
     method: 'PUT',
     url: `/me/recommendation-feedback/${encodeURIComponent(noticeId)}`,
-    headers: { 'X-NotifAI-Account': userId },
+    headers: recommendationHeaders(userId, generation),
     data: { interest, reasons },
   }, 200)
-  const result = parseRecommendationFeedback(data)
+  responseGeneration(response, generation)
+  const result = parseRecommendationFeedback(response.data)
   if (!result.enabled || result.interest !== interest) throw new AccountApiError('INVALID_RESPONSE')
 }

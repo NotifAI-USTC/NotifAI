@@ -3,6 +3,7 @@ import { ref, computed } from 'vue'
 import { useUserSettingsStore } from '../stores/userSettings'
 import { getNoticeCategoryName, getNoticeContentTypeName } from '../types/notice'
 import type { NoticeItem } from '../types/notice'
+import type { RecommendationReason } from '../utils/accountApi'
 import { isUrgent, formatRemaining } from '../utils/date'
 import { useToday } from '../composables/useToday'
 import { hapticStar, hapticRead, hapticMedium } from '../utils/haptics'
@@ -16,6 +17,7 @@ const props = defineProps<{
   /** 首页不提供手动标记已读：打开详情即自动标记。 */
   showReadAction?: boolean
   feedbackEnabled?: boolean
+  recommendationReason?: RecommendationReason
   interest?: 'interested' | 'not_interested' | null
 }>()
 
@@ -25,6 +27,14 @@ const emit = defineEmits<{
   star: [id: string]
   interest: [id: string, value: 'interested' | 'not_interested']
 }>()
+
+const reasonLabels: Record<RecommendationReason, string> = {
+  similar: '与你感兴趣的通知相似',
+  source: '来自你订阅的来源',
+  topic: '符合你订阅的分类',
+  deadline: '即将截止',
+  recent: '近期发布',
+}
 
 const store = useUserSettingsStore()
 
@@ -103,6 +113,9 @@ function removeTag(tag: string) {
     </div>
 
     <v-card-text class="pt-0">
+      <p v-if="recommendationReason" class="text-body-small text-primary mb-2">
+        推荐理由：{{ reasonLabels[recommendationReason] }}
+      </p>
       <!-- 标签 -->
       <!-- Display labels do not need the selectable group's resize/scroll machinery. -->
       <div class="d-flex flex-wrap ga-2">

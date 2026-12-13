@@ -1,69 +1,81 @@
-import { onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, shallowRef, watch } from 'vue'
 import type { Ref } from 'vue'
-import {
-  AccountApiError,
-  getRecommendations,
-  getRecommendationSettings,
-  type Recommendations,
-} from '../utils/accountApi'
+import { useRecommendationConsentStore } from '../stores/recommendationFeedbackConsent'
+import { AccountApiError, getRecommendations, type RankedRecommendations } from '../utils/accountApi'
 
-export function useRecommendations(userId: Readonly<Ref<string | null>>, revision: () => string) {
-  const consent = ref<boolean | null>(null)
+export interface RecommendationState {
+  consent: Readonly<Ref<boolean | null>>
+  eligible: Ref<boolean>
+  result: Ref<RankedRecommendations | null>
+  loading: Ref<boolean>
+  failed: Ref<boolean>
+  refresh: (recheckOnly?: boolean) => Promise<void>
+}
+
+export function useRecommendations(userId: Readonly<Ref<string | null>>, revision: () => string): RecommendationState {
+  const grants = useRecommendationConsentStore()
+  const consent = computed(() => userId.value && grants.settings ? grants.generation !== null : null)
   const eligible = ref(false)
   const loading = ref(false)
   const failed = ref(false)
-  const result = shallowRef<Recommendations | null>(null)
+  const result = shallowRef<RankedRecommendations | null>(null)
   let active = false
   let completedRevision: string | null = null
   let controller: AbortController | undefined
-  let sequence = 0
 
   function cancel() {
-    sequence++
     controller?.abort()
     controller = undefined
     loading.value = false
   }
 
+  function clear() {
+    completedRevision = null
+    result.value = null
+    eligible.value = false
+    failed.value = false
+  }
+
   async function refresh(recheckOnly = false) {
     const id = userId.value
-    if (!active || !id) return
+    if (!active || !id || id !== grants.userId) return
     const version = revision()
+    const previous = grants.generation
     const reuse = recheckOnly && completedRevision === version ? result.value : null
-    const wasEligible = eligible.value
     cancel()
     completedRevision = null
-    const current = sequence
     const request = new AbortController()
     controller = request
     failed.value = false
-    // Keep the confirmed result on screen while rechecking: the home list must
-    // not lose and regain its leading notices on every foreground check.
+    // Keep the list anchored during a foreground check of the same grant.
     if (!recheckOnly) result.value = null
     loading.value = true
     try {
-      const preferences = await getRecommendationSettings(id, request.signal)
-      if (sequence !== current) return
-      consent.value = Boolean(preferences?.available && preferences.enabled)
-      if (!preferences?.available || !preferences.enabled) {
-        eligible.value = false
-        result.value = null
-      } else {
-        eligible.value = true
-        const recommendations = reuse ?? await getRecommendations(id, request.signal)
-        if (sequence !== current) return
-        eligible.value = recommendations.source !== null
-        result.value = eligible.value ? recommendations : null
+      await grants.check(id)
+      if (request.signal.aborted) return
+      const generation = grants.generation
+      if (!generation) {
+        clear()
+        return
       }
-      completedRevision = version
-    } catch (error) {
-      if (sequence !== current) return
-      const identityChanged = error instanceof AccountApiError &&
-        (error.code === 'AUTH_REQUIRED' || error.code === 'ACCOUNT_CHANGED')
-      eligible.value = !identityChanged && (eligible.value || wasEligible)
-      failed.value = eligible.value
+      eligible.value = true
+      try {
+        const recommendations = reuse && previous === generation ? reuse
+          : await getRecommendations(id, generation, grants.mode, request.signal)
+        if (request.signal.aborted || generation !== grants.generation) return
+        if (recommendations.source === null) {
+          await grants.reject(id, generation, new AccountApiError('RECOMMENDATIONS_DISABLED'))
+          return
+        }
+        result.value = recommendations
+        completedRevision = version
+      } catch (error) {
+        if (request.signal.aborted) return
+        failed.value = true
+        await grants.reject(id, generation, error)
+      }
     } finally {
-      if (sequence === current) {
+      if (controller === request) {
         controller = undefined
         loading.value = false
       }
@@ -85,14 +97,18 @@ export function useRecommendations(userId: Readonly<Ref<string | null>>, revisio
     if (document.visibilityState === 'visible') void refresh(true)
   }
 
-  watch([userId, revision], ([id], [previousId]) => {
-    if (id !== previousId) {
+  watch(() => grants.generation, (generation, previous) => {
+    if (!previous) return
+    clear()
+    // A still-enabled rotation discovered by our own check can proceed with
+    // fresh results. A revoked or rejected grant must stop the entire visit.
+    if (!generation) cancel()
+  }, { flush: 'sync' })
+
+  watch([userId, revision, () => grants.mode], ([id, , mode], [previousId, , previousMode]) => {
+    if (id !== previousId || mode !== previousMode) {
       cancel()
-      consent.value = null
-      eligible.value = false
-      failed.value = false
-      result.value = null
-      completedRevision = null
+      clear()
     }
     if (id) void refresh()
   }, { flush: 'sync' })

@@ -1,6 +1,6 @@
 /// <reference lib="es2024.promise" />
 
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page, type Route } from '@playwright/test'
 import { mockFetchNotices, mockNotices } from '../../src/mock/notices'
 
 const alice = { id: 'a'.repeat(32), username: 'alice', displayName: 'Alice' }
@@ -8,6 +8,18 @@ const bob = { id: 'b'.repeat(32), username: 'bob', displayName: 'Bob' }
 const preferencesUrl = '**/api/me/recommendation-settings'
 const recommendationsUrl = '**/api/me/recommendations'
 const feedbackQueryUrl = '**/api/me/recommendation-feedback/query'
+const generationHeader = 'x-notifai-recommendation-generation'
+const modeHeader = 'x-notifai-recommendation-mode'
+const reasonsHeader = 'x-notifai-recommendation-reasons'
+const firstGeneration = 'a1'.repeat(16)
+const nextGeneration = 'b2'.repeat(16)
+
+function echo(route: Route, json: object, reasons = '') {
+  const generation = route.request().headers()[generationHeader]!
+  expect(generation).toMatch(/^[a-f0-9]{32}$/)
+  return route.fulfill({ headers: { [generationHeader]: generation, [reasonsHeader]: reasons }, json })
+}
+
 // Recommended notices are distinct from the ordinary feed so presence is unambiguous.
 const recommended = [
   { ...mockNotices[0]!, id: 'rec-1', title: '推荐通知一' },
@@ -32,7 +44,7 @@ function tab(page: Page, name: '首页' | '我的') {
 }
 
 async function installAccount(page: Page, initialUser: typeof alice | null = alice, enabled = false) {
-  const state = { user: initialUser, enabled, available: true, listCalls: [] as string[] }
+  const state = { user: initialUser, enabled, available: true, generation: firstGeneration, listCalls: [] as string[] }
   await page.addInitScript(() => localStorage.setItem('notifai_has_onboarded', 'true'))
   await page.route('**/api/auth/session', (route) => state.user
     ? route.fulfill({ json: state.user })
@@ -40,18 +52,29 @@ async function installAccount(page: Page, initialUser: typeof alice | null = ali
   await page.route('**/api/me/settings', (route) => route.fulfill({
     headers: { etag: '"0"' }, json: { schemaVersion: 1, revision: 0, settings: null },
   }))
-  await page.route(preferencesUrl, (route) => route.fulfill({
-    json: { available: state.available, enabled: state.enabled },
-  }))
-  await page.route(feedbackQueryUrl, (route) => route.fulfill({
-    json: { enabled: state.available && state.enabled, items: {} },
+  await page.route(preferencesUrl, (route) => {
+    if (route.request().method() === 'PUT') {
+      expect(route.request().headers()[generationHeader]).toBe(state.generation)
+      state.enabled = route.request().postDataJSON().enabled
+      state.generation = nextGeneration
+    }
+    return route.fulfill({
+      headers: { [generationHeader]: state.generation },
+      json: { available: state.available, enabled: state.enabled },
+    })
+  })
+  await page.route(feedbackQueryUrl, (route) => echo(route, {
+    enabled: state.available && state.enabled, items: {},
   }))
   page.on('request', (request) => {
     if (new URL(request.url()).pathname === '/api/me/recommendations') {
       state.listCalls.push(request.headers()['x-notifai-account'] ?? '')
     }
   })
-  await page.route(recommendationsUrl, (route) => route.fulfill({ json: { source: 'gorse', items: recommended } }))
+  await page.route(recommendationsUrl, (route) => {
+    expect(route.request().headers()[generationHeader]).toBe(state.generation)
+    return echo(route, { source: 'gorse', items: recommended }, 'similar,source')
+  })
   return state
 }
 
@@ -88,8 +111,7 @@ test('merges recommendations into the single home list after keyboard opt-in', a
     expect(route.request().headers()['x-notifai-account']).toBe(alice.id)
     expect(route.request().postDataJSON()).toEqual({ enabled: true })
     await write.pending
-    state.enabled = true
-    await route.fulfill({ json: { available: true, enabled: true } })
+    return route.fallback()
   })
   await page.goto('/#/user')
   const control = switchControl(page)
@@ -124,12 +146,86 @@ test('merges recommendations into the single home list after keyboard opt-in', a
   expect(state.listCalls).toEqual([alice.id])
 })
 
+test('keeps strict subscriptions local to each account and pairs reasons with ranked notices', async ({ page }) => {
+  const state = await installAccount(page, alice, true)
+  const modes: string[] = []
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname === '/api/me/recommendations') modes.push(request.headers()[modeHeader]!)
+  })
+  await page.goto('/#/user')
+  const strict = page.getByRole('switch', { name: '严格按订阅推荐' })
+  await expect(strict).not.toBeChecked()
+  await strict.press('Space')
+  await page.reload()
+  await expect(strict).toBeChecked()
+  await tab(page, '首页').click()
+  await expect(cards(page).filter({ hasText: '推荐通知一' }).getByText('推荐理由：与你感兴趣的通知相似')).toBeVisible()
+  await expect(cards(page).filter({ hasText: '推荐通知二' }).getByText('推荐理由：来自你订阅的来源')).toBeVisible()
+  expect(modes).toEqual(['strict'])
+  state.user = bob
+  await page.reload()
+  await expect(page.getByRole('link', { name: recommendedLinks[0], exact: true })).toBeVisible()
+  expect(modes).toEqual(['strict', 'discover'])
+})
+
+test('can revoke without cloud settings and retry verification after a lost response', async ({ page }) => {
+  const state = await installAccount(page, alice, true)
+  await page.route('**/api/me/settings', (route) => route.fulfill({ status: 503 }))
+  let writes = 0
+  let failVerification = true
+  await page.route(preferencesUrl, (route) => {
+    if (route.request().method() === 'PUT') {
+      expect(route.request().postDataJSON()).toEqual({ enabled: false })
+      expect(route.request().headers()[generationHeader]).toBe(firstGeneration)
+      writes++
+      state.enabled = false
+      state.generation = nextGeneration
+      return route.abort('timedout')
+    }
+    if (writes && failVerification) return route.fulfill({ status: 503 })
+    return route.fallback()
+  })
+  await page.goto('/#/user')
+  await expect(switchControl(page)).toBeChecked()
+  await switchControl(page).press('Space')
+  await expect(page.getByText(/无法确认推荐是否已关闭/)).toBeVisible()
+  await expect(switchControl(page)).toHaveCount(0)
+  failVerification = false
+  await page.getByRole('alert').filter({ hasText: '无法确认推荐' }).getByRole('button', { name: '重试' }).click()
+  await expect(switchControl(page)).not.toBeChecked()
+  await expect(switchControl(page)).toBeDisabled()
+  expect(writes).toBe(1)
+})
+
+test('drops a stale feedback action and visible recommendations without replaying either', async ({ page }) => {
+  const state = await installAccount(page, alice, true)
+  let writes = 0
+  await page.route('**/api/me/recommendation-feedback/rec-1', (route) => {
+    expect(route.request().headers()[generationHeader]).toBe(firstGeneration)
+    state.generation = nextGeneration
+    writes++
+    return route.fulfill({ status: 412, json: { detail: 'RECOMMENDATION_GENERATION_CONFLICT' } })
+  })
+  await page.goto('/#/')
+  const recommendedCard = cards(page).filter({ hasText: '推荐通知一' })
+  const action = recommendedCard.getByRole('button', { name: '感兴趣', exact: true })
+  await expect(action).toBeVisible()
+  const recheck = page.waitForResponse(preferencesUrl)
+  await action.press('Space')
+  await recheck
+  await expect(recommendedCard).toHaveCount(0)
+  await expect(feedbackButtons(page)).toHaveCount(0)
+  await expect(cards(page).first()).toBeVisible()
+  expect(writes).toBe(1)
+  expect(state.listCalls).toEqual([alice.id])
+})
+
 test('shows a notice once when it is both recommended and in the ordinary feed', async ({ page }) => {
   const shared = mockNotices[2]!
   await installAccount(page, alice, true)
-  await page.route(recommendationsUrl, (route) => route.fulfill({
-    json: { source: 'gorse', items: [{ ...shared }, recommended[0]!] },
-  }))
+  await page.route(recommendationsUrl, (route) => echo(route, {
+    source: 'gorse', items: [{ ...shared }, recommended[0]!],
+  }, 'topic,recent'))
   await page.goto('/#/')
   const label = `打开通知：${shared.title}`
   await expect(page.getByRole('link', { name: label, exact: true })).toHaveCount(1)
@@ -141,19 +237,19 @@ test('refresh hides read and dismissed notices but search and filters can find t
   await installAccount(page, alice, true)
   const open = (title: string) => page.getByRole('link', { name: `打开通知：${title}`, exact: true })
   let interest: 'not_interested' | null = null
-  await page.route(recommendationsUrl, (route) => route.fulfill({
-    json: { source: 'gorse', items: [read, dismissed, unread] },
-  }))
+  await page.route(recommendationsUrl, (route) => echo(route, {
+    source: 'gorse', items: [read, dismissed, unread],
+  }, 'recent,source,topic'))
   await page.route(feedbackQueryUrl, (route) => {
     const { ids } = route.request().postDataJSON() as { ids: string[] }
-    return route.fulfill({ json: {
+    return echo(route, {
       enabled: true,
       items: interest && ids.includes(dismissed!.id) ? { [dismissed!.id]: interest } : {},
-    } })
+    })
   })
   await page.route(`**/api/me/recommendation-feedback/${dismissed!.id}`, (route) => {
     interest = route.request().postDataJSON().interest
-    return route.fulfill({ json: { enabled: true, interest } })
+    return echo(route, { enabled: true, interest })
   })
 
   await page.goto('/#/')
@@ -215,7 +311,7 @@ test('drops a pending recommendation after the account revokes consent', async (
   const pending = pausedResponse()
   await page.route(recommendationsUrl, async (route) => {
     await pending.pending
-    await route.fulfill({ json: { source: 'gorse', items: recommended } }).catch(() => undefined)
+    await echo(route, { source: 'gorse', items: recommended }, 'similar,source').catch(() => undefined)
   })
   await page.goto('/#/')
   await expect(cards(page).first()).toBeVisible()
@@ -241,9 +337,9 @@ test('never shows a late recommendation response for the previous account', asyn
   await page.route(recommendationsUrl, async (route) => {
     if (route.request().headers()['x-notifai-account'] === alice.id) {
       await late.pending
-      await route.fulfill({ json: { source: 'gorse', items: recommended } }).catch(() => undefined)
+      await echo(route, { source: 'gorse', items: recommended }, 'similar,source').catch(() => undefined)
     } else {
-      await route.fulfill({ json: { source: 'gorse', items: [{ ...mockNotices[2]!, id: 'rec-bob', title: 'Bob 的推荐' }] } })
+      await echo(route, { source: 'gorse', items: [{ ...mockNotices[2]!, id: 'rec-bob', title: 'Bob 的推荐' }] }, 'topic')
     }
   })
   await page.goto('/#/')
@@ -277,7 +373,7 @@ test('keeps the scroll position when recommendations arrive above the virtual fe
   const asyncCards = pausedResponse()
   await page.route(recommendationsUrl, async (route) => {
     await asyncCards.pending
-    await route.fulfill({ json: { source: 'gorse', items: recommended } })
+    await echo(route, { source: 'gorse', items: recommended }, 'similar,source')
   })
   await page.goto('/#/')
   const grid = page.locator('.notice-grid')
@@ -326,10 +422,10 @@ test('saves, changes and undoes feedback from an ordinary home card', async ({ p
     expect(route.request().headers()['x-notifai-account']).toBe(alice.id)
     const { ids } = route.request().postDataJSON() as { ids: string[] }
     expect(ids.length).toBeGreaterThan(1)
-    return route.fulfill({ json: {
+    return echo(route, {
       enabled: true,
       items: interest !== null && ids.includes(target.id) ? { [target.id]: interest } : {},
-    } })
+    })
   })
   const writeUrl = `**/api/me/recommendation-feedback/${target.id}`
   await page.route(writeUrl, async (route) => {
@@ -339,7 +435,7 @@ test('saves, changes and undoes feedback from an ordinary home card', async ({ p
     writes.push(body)
     if (rejectWrite) return route.fulfill({ status: 503 })
     interest = body.interest
-    await route.fulfill({ json: { enabled: true, interest } })
+    await echo(route, { enabled: true, interest })
   })
 
   await page.goto('/#/')
@@ -439,7 +535,7 @@ test('replaces the page navigation with notice actions on the detail page', asyn
     expect(route.request().method()).toBe('PUT')
     expect(route.request().headers()['x-notifai-account']).toBe(alice.id)
     const { interest } = route.request().postDataJSON()
-    await route.fulfill({ json: { enabled: true, interest } })
+    await echo(route, { enabled: true, interest })
   })
   await page.goto(`/#/detail/${notice.id}`)
   await expect(page.locator('.detail-title')).toHaveText(notice.title)
@@ -519,7 +615,7 @@ test('keeps a recommended card visible after either feedback button', async ({ p
     if (route.request().method() !== 'PUT') return route.fallback()
     const { interest } = route.request().postDataJSON() as { interest: string | null }
     writes.push(interest)
-    await route.fulfill({ json: { enabled: true, interest } })
+    await echo(route, { enabled: true, interest })
   })
   await page.goto('/#/')
   const card = cards(page).filter({ has: page.getByRole('link', { name: recommendedLinks[0], exact: true }) })
@@ -561,9 +657,10 @@ test('does not offer home feedback to guests or accounts that have not opted in'
   expect(queries).toBe(0)
 
   state.user = alice
-  const query = page.waitForResponse(feedbackQueryUrl)
+  const settings = page.waitForResponse(preferencesUrl)
   await page.reload()
-  expect(await (await query).json()).toEqual({ enabled: false, items: {} })
+  expect(await (await settings).json()).toEqual({ available: true, enabled: false })
   await expect(cards(page).first()).toBeVisible()
   await expect(feedbackButtons(page)).toHaveCount(0)
+  expect(queries).toBe(0)
 })
