@@ -1,8 +1,9 @@
 import { defineStore } from 'pinia'
-import { computed, hasInjectionContext, inject, onScopeDispose, reactive, ref, watch } from 'vue'
+import { computed, hasInjectionContext, inject, onScopeDispose, ref, watch } from 'vue'
 import type { InjectionKey, Ref } from 'vue'
 import type { NoticeCategoryKey, NoticeItem } from '../types/notice'
-import { isNoticeCategoryKey, SOURCE_CATALOG_FALLBACK } from '../types/notice'
+import { isNoticeCategoryKey } from '../types/notice'
+import { useSourceSubscriptions } from './sourceSubscriptions'
 import { isValidNoticeId } from '../utils/validation'
 import { writeFavoriteCards } from '../utils/noticeFeedCache'
 import type { Folder } from '../types/folder'
@@ -83,6 +84,12 @@ export interface OnboardingConfig {
 }
 
 export const ACCOUNT_STARTUP_READY: InjectionKey<Ref<boolean>> = Symbol('accountStartupReady')
+
+export const STAGE_THEMES = [
+  { id: 'freshman', name: '新生', categories: ['enrollment', 'logistics', 'course_selection', 'exam', 'scholarship', 'campus_event'] },
+  { id: 'graduation', name: '毕业季', categories: ['graduation', 'internship_job', 'admin', 'logistics'] },
+  { id: 'research', name: '科研', categories: ['research', 'academic_lecture', 'competition', 'abroad'] },
+] as const satisfies readonly { id: string; name: string; categories: readonly NoticeCategoryKey[] }[]
 
 export const ONBOARDING_FLAG_STORAGE_KEY = 'notifai_has_onboarded'
 export const ONBOARDING_IDENTITY_STORAGE_KEY = 'notifai_user_identity'
@@ -210,26 +217,29 @@ export const useUserSettingsStore = defineStore('userSettings', () => {
   // Onboarding uses the same canonical preference arrays as the rest of the
   // app. These aliases keep the onboarding contract descriptive without
   // creating a second source of truth.
-  const subscribedChannels = subscribedDepts
   const blackKeywords = blacklistKeywords
+  const catalog = useSourceSubscriptions(subscribedDepts)
+  const subscribedChannels = computed({
+    get: () => [...new Set(catalog.rows.value.map(({ name }) => name))],
+    set: (value: string[]) => { subscribedDepts.value = value },
+  })
+  const unavailableSubscriptions = computed(() => catalog.rows.value
+    .filter(({ active }) => !active).map(({ name }) => name))
+  const effectiveSources = computed(() => subscriptionMode.value === 'custom'
+    ? catalog.rows.value.filter(({ active }) => active) : [])
+  const effectiveSubscribedDepts = computed(() => [...new Set(effectiveSources.value.map(({ name }) => name))])
+  const effectiveSubscribedSourceIds = computed(() => [...new Set(effectiveSources.value.map(({ id }) => id).filter(Boolean))])
+  const subscribedSourceIds = computed(() => [...new Set(catalog.records.value.map(({ id }) => id))])
 
-  // The checked-in /sources snapshot is the fallback. Keep runtime sources
-  // discovered from GET /sources so switching one of them can build a complete
-  // custom list before the next settings checkpoint.
-  const availableSourceNames = reactive(
-    new Set(SOURCE_CATALOG_FALLBACK.map((source) => source.name)),
-  )
-  let hasLiveSourceCatalog = false
-
-  /** 已订阅但当前来源目录中不存在的来源；保留以便用户显式移除。 */
-  const unavailableSubscriptions = computed(() =>
-    subscribedDepts.value.filter((source) => !availableSourceNames.has(source)),
-  )
-
-  /** 实际参与接口查询的订阅来源，排除已失效来源。 */
-  const effectiveSubscribedDepts = computed(() =>
-    subscribedDepts.value.filter((source) => availableSourceNames.has(source)),
-  )
+  // Temporary overlays never enter the guest journal, export or cloud draft.
+  const stageTheme = ref<typeof STAGE_THEMES[number] | null>(null)
+  const visibleCategoryMode = computed(() => stageTheme.value ? 'custom' : categoryMode.value)
+  const visibleCategories = computed(() => stageTheme.value
+    ? [...stageTheme.value.categories] as NoticeCategoryKey[] : subscribedCategories.value)
+  function setStageTheme(id: typeof STAGE_THEMES[number]['id'] | null) {
+    if (!scopeReady.value || awaitingCloud || account.transitioning) return
+    stageTheme.value = STAGE_THEMES.find((theme) => theme.id === id) ?? null
+  }
 
   /** 已拉取通知的内存缓存 */
   const noticeCache = ref<Map<string, NoticeItem>>(new Map())
@@ -239,12 +249,12 @@ export const useUserSettingsStore = defineStore('userSettings', () => {
     const normalizedDept = normalizeDepartmentName(dept)
     return (
       subscriptionMode.value === 'all' ||
-      (normalizedDept !== null && subscribedDepts.value.includes(normalizedDept))
+      (normalizedDept !== null && effectiveSubscribedDepts.value.includes(normalizedDept))
     )
   })
   const isCategorySubscribed = computed(
     () => (category: NoticeCategoryKey) =>
-      categoryMode.value === 'all' || subscribedCategories.value.includes(category),
+      visibleCategoryMode.value === 'all' || visibleCategories.value.includes(category),
   )
   // 保留数组的持久化顺序；原地修改和跨标签页整体替换都会使索引失效。
   const starredSet = computed(() => new Set(starredIds.value))
@@ -309,8 +319,8 @@ export const useUserSettingsStore = defineStore('userSettings', () => {
   }
 
   function persistAccountSettings(deviceOnly = false): boolean {
-    if (!deviceKey) return false
-    if (!deviceOnly) account.scheduleSave(projectCloudSettings(currentSettings()))
+    if (!deviceKey || account.transitioning || account.user?.id !== accountId.value) return false
+    if (!deviceOnly) account.scheduleSave(projectCloudSettings({ ...currentSettings(), subscribedDepts: subscribedChannels.value }))
     const raw = serializeDeviceSettings()
     if (raw === deviceBaseline) return true
     try {
@@ -927,7 +937,8 @@ export const useUserSettingsStore = defineStore('userSettings', () => {
 
   /** 立即持久化（页面卸载前调用） */
   function persistImmediate(): boolean {
-    if (!scopeReady.value || awaitingCloud) return false
+    if (!scopeReady.value || awaitingCloud || account.transitioning) return false
+    if (!storageReadOnly) catalog.persist()
     if (deviceKey) return persistAccountSettings()
     if (persistTimer) {
       clearTimeout(persistTimer)
@@ -982,8 +993,8 @@ export const useUserSettingsStore = defineStore('userSettings', () => {
   }
 
   function applyCloudSettings(settings: CloudSettings): void {
-    if (!deviceKey || awaitingCloud) return
-    registerSources(settings.subscribedDepts)
+    if (!deviceKey || awaitingCloud || account.transitioning || account.user?.id !== accountId.value) return
+    if (!catalog.live.value) registerSources(settings.subscribedDepts)
     applyPreferenceFields(settings)
   }
 
@@ -1163,7 +1174,7 @@ export const useUserSettingsStore = defineStore('userSettings', () => {
           .map(normalizeDepartmentName)
           .filter((channel): channel is string => channel !== null),
       ),
-    ).slice(0, 100)
+    ).slice(0, MAX_STORED_ITEMS)
     const keywords = Array.from(
       new Set(
         (Array.isArray(config.keywords) ? config.keywords : [])
@@ -1180,7 +1191,7 @@ export const useUserSettingsStore = defineStore('userSettings', () => {
       ),
     )
 
-    registerSources(channels)
+    if (!catalog.live.value) registerSources(channels)
     markSettingsDirtyForImmediatePersistence()
     subscriptionMode.value = channels.length === 0 ? 'all' : 'custom'
     subscribedDepts.value = channels
@@ -1231,39 +1242,13 @@ export const useUserSettingsStore = defineStore('userSettings', () => {
     }
   }
 
-  function registerSources(sourceNames: readonly string[]): void {
-    for (const sourceName of sourceNames) {
-      const normalized = normalizeDepartmentName(sourceName)
-      if (normalized) availableSourceNames.add(normalized)
-    }
+  type SourceEntries = Parameters<typeof catalog.update>[0]
+  function registerSources(entries: SourceEntries): void {
+    catalog.update(entries, false)
   }
 
-  /** 用后端来源目录替换本地白名单，并移除已经失效的自定义订阅。 */
-  function replaceAvailableSources(sourceNames: readonly string[]): void {
-    const nextSources = new Set<string>()
-    for (const sourceName of sourceNames) {
-      const normalized = normalizeDepartmentName(sourceName)
-      if (normalized) nextSources.add(normalized)
-    }
-
-    // An empty snapshot means the catalog request failed or the backend has not
-    // published a catalog yet. Keep the last known names instead of turning
-    // every source into a new subscription and rewriting user preferences.
-    if (nextSources.size === 0) return
-    hasLiveSourceCatalog = true
-
-    availableSourceNames.clear()
-    nextSources.forEach((sourceName) => availableSourceNames.add(sourceName))
-
-    if (subscriptionMode.value !== 'custom') return
-
-    // Keep subscriptions that disappeared from the catalog. They are excluded
-    // from requests by effectiveSubscribedDepts and surfaced as unavailable so
-    // the user can remove them explicitly instead of losing the preference.
-    if (subscribedDepts.value.length === 0) {
-      subscriptionMode.value = 'all'
-      persist()
-    }
+  function replaceAvailableSources(entries: SourceEntries): void {
+    catalog.update(entries, true)
   }
 
   function toggleDepartment(dept: string): void {
@@ -1274,18 +1259,19 @@ export const useUserSettingsStore = defineStore('userSettings', () => {
     // subscription page must still let the user remove them.
     if (
       subscriptionMode.value === 'custom' &&
-      subscribedDepts.value.includes(normalizedDept)
+      subscribedChannels.value.includes(normalizedDept)
     ) {
-      subscribedDepts.value = subscribedDepts.value.filter((source) => source !== normalizedDept)
+      subscribedDepts.value = subscribedDepts.value.filter((source) => catalog.resolve(source).name !== normalizedDept)
       if (subscribedDepts.value.length === 0) subscriptionMode.value = 'all'
       persist()
       return
     }
 
-    if (!availableSourceNames.has(normalizedDept)) return
+    if (!catalog.available.value.has(normalizedDept)) return
     if (subscriptionMode.value === 'all') {
       subscriptionMode.value = 'custom'
-      subscribedDepts.value = [...availableSourceNames].filter((name) => name !== normalizedDept)
+      subscribedDepts.value = [...catalog.available.value.keys()].filter((name) => name !== normalizedDept)
+      if (!subscribedDepts.value.length) subscriptionMode.value = 'all'
       persist()
       return
     }
@@ -1295,7 +1281,7 @@ export const useUserSettingsStore = defineStore('userSettings', () => {
   }
 
   function toggleCategory(category: NoticeCategoryKey): void {
-    if (!isNoticeCategoryKey(category)) return
+    if (stageTheme.value || !isNoticeCategoryKey(category)) return
     if (categoryMode.value === 'all') {
       categoryMode.value = 'custom'
       subscribedCategories.value = VALID_CATEGORY_ORDER.filter((item) => item !== category)
@@ -1317,7 +1303,7 @@ export const useUserSettingsStore = defineStore('userSettings', () => {
   }
 
   function subscribeAllCategories(): void {
-    if (categoryMode.value === 'all') return
+    if (stageTheme.value || categoryMode.value === 'all') return
     categoryMode.value = 'all'
     subscribedCategories.value = []
     persist()
@@ -1523,7 +1509,8 @@ export const useUserSettingsStore = defineStore('userSettings', () => {
       schemaVersion: USER_SETTINGS_SCHEMA_VERSION,
       exportedAt: new Date().toISOString(),
       subscriptionMode: subscriptionMode.value,
-      subscribedDepts: [...subscribedDepts.value],
+      subscribedDepts: [...subscribedChannels.value],
+      sourceSelections: catalog.records.value,
       categoryMode: categoryMode.value,
       subscribedCategories: [...subscribedCategories.value],
       blacklistKeywords: [...blacklistKeywords.value],
@@ -1604,7 +1591,9 @@ export const useUserSettingsStore = defineStore('userSettings', () => {
         persistTimer = null
       }
       applySettings(settings)
-      settings.subscribedDepts.forEach((source) => availableSourceNames.add(source))
+      catalog.restore(parsed.sourceSelections)
+      if (!catalog.live.value) registerSources(settings.subscribedDepts)
+      stageTheme.value = null
       // 重置本地同步状态，使导入内容成为新的基线。
       localSequence = nextSequence
       lastSyncedSettings = cloneStoredSettings(settings)
@@ -1704,7 +1693,8 @@ export const useUserSettingsStore = defineStore('userSettings', () => {
     needsMigration = loaded.needsMigration
     persistenceError.value = loaded.error
     applySettings(settings)
-    if (!hasLiveSourceCatalog) registerSources(settings.subscribedDepts)
+    catalog.initialize(accountId.value)
+    if (!catalog.live.value) registerSources(settings.subscribedDepts)
     hasOnboarded.value = deviceKey !== null || readOnboardingFlag()
     userIdentity.value = deviceKey ? 'custom' : readOnboardingIdentity()
     if (deviceKey) deviceBaseline = serializeDeviceSettings()
@@ -1712,10 +1702,15 @@ export const useUserSettingsStore = defineStore('userSettings', () => {
 
     scopeReady.value = true
     if (!awaitingCloud) {
+      if (!storageReadOnly) catalog.persist()
       for (const id of pendingReadIds) markRead(id)
     }
     pendingReadIds.clear()
   }
+
+  watch(catalog.records, () => {
+    if (scopeReady.value && !awaitingCloud && !storageReadOnly && !account.transitioning) catalog.persist()
+  })
 
   if (startup && !startup.value) watch(startup, initializeScope, { once: true })
   else initializeScope()
@@ -1725,11 +1720,16 @@ export const useUserSettingsStore = defineStore('userSettings', () => {
     accountId,
     scopeReady,
     subscriptionMode,
-    subscribedDepts,
+    subscribedDepts: subscribedChannels,
+    subscribedSourceIds,
+    effectiveSubscribedSourceIds,
+    resolveSourceName: (name: string) => catalog.resolve(name).name,
     effectiveSubscribedDepts,
     unavailableSubscriptions,
-    categoryMode,
-    subscribedCategories,
+    stageTheme,
+    setStageTheme,
+    categoryMode: visibleCategoryMode,
+    subscribedCategories: visibleCategories,
     blacklistKeywords,
     starredIds,
     starredFolderMap,

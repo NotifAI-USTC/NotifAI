@@ -46,6 +46,13 @@ export function projectCloudSettings(settings: StoredSettings): CloudSettings {
   return pickCloudSettings(normalizeStoredSettings(pickCloudSettings(settings)))
 }
 
+/** Canonicalize renamed sources equally in the three snapshots. The wire
+ * format deliberately remains the existing display-name-only v1 payload. */
+export function resolveCloudSources(settings: CloudSettings, resolve: (name: string) => string): CloudSettings {
+  if (!settings.subscribedDepts.length) return settings
+  return { ...settings, subscribedDepts: [...new Set(settings.subscribedDepts.map(resolve))] }
+}
+
 export function defaultCloudSettings(): CloudSettings {
   return pickCloudSettings(createDefaultSettings())
 }

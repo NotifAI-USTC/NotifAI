@@ -1455,6 +1455,68 @@ describe('user settings store', () => {
     expect(store.isCategorySubscribed('exam')).toBe(true)
   })
 
+  it('binds legacy names to IDs, preserves 142 sources and follows a rename after restart', async () => {
+    const entries = Array.from({ length: 142 }, (_, n) => ({ id: `source-${n}`, name: `来源${n}` }))
+    store = useUserSettingsStore()
+    store.replaceAvailableSources(entries)
+    store.completeOnboarding({ identity: 'custom', channels: entries.map(({ name }) => name), categories: [], keywords: [] })
+    await nextTick()
+    expect(store.effectiveSubscribedSourceIds.slice().sort()).toEqual(entries.map(({ id }) => id).sort())
+    store.$dispose()
+    setActivePinia(createPinia())
+    store = useUserSettingsStore()
+    store.replaceAvailableSources([{ id: 'source-100', name: '新名' }])
+    expect(store.effectiveSubscribedSourceIds).toEqual(['source-100'])
+    expect(store.effectiveSubscribedDepts).toEqual(['新名'])
+    expect(store.unavailableSubscriptions).toHaveLength(141)
+    store.toggleDepartment('新名')
+    expect(store.subscribedSourceIds).not.toContain('source-100')
+    expect(store.subscriptionMode).toBe('custom')
+  })
+
+  it('keeps renamed IDs on-device, sends only display names and isolates a second account', async () => {
+    const account = useAccountStore()
+    account.user = { id: 'a'.repeat(32), displayName: 'Alice', username: null }
+    account.initialSettings = { ...defaultCloudSettings(), subscriptionMode: 'custom', subscribedDepts: ['旧名'] }
+    account.cloudReady = true
+    const save = vi.spyOn(account, 'scheduleSave').mockImplementation(() => undefined)
+    store = useUserSettingsStore()
+    store.replaceAvailableSources([{ id: 'dynamic', name: '旧名' }])
+    store.replaceAvailableSources([{ id: 'dynamic', name: '新名' }])
+    await nextTick()
+    expect(store.effectiveSubscribedSourceIds).toEqual(['dynamic'])
+    store.addKeyword('屏蔽')
+    expect(save).toHaveBeenCalledWith({ ...account.initialSettings, subscribedDepts: ['新名'], blacklistKeywords: ['屏蔽'] })
+    store.$dispose()
+    setActivePinia(createPinia())
+    const other = useAccountStore()
+    other.user = { id: 'b'.repeat(32), displayName: 'Bob', username: null }
+    other.initialSettings = account.initialSettings
+    other.cloudReady = true
+    store = useUserSettingsStore()
+    store.replaceAvailableSources([{ id: 'dynamic', name: '新名' }])
+    expect(store.unavailableSubscriptions).toEqual(['旧名'])
+    expect(store.effectiveSubscribedSourceIds).toEqual([])
+  })
+
+  it('switches temporary stage themes without syncing or replacing the original subscription', () => {
+    store = useUserSettingsStore()
+    store.completeOnboarding({ identity: 'custom', channels: ['教务处'], categories: ['exam'], keywords: [] })
+    store.setStageTheme('freshman')
+    expect(store.isCategorySubscribed('enrollment')).toBe(true)
+    store.setStageTheme('graduation')
+    expect(store.isCategorySubscribed('graduation')).toBe(true)
+    store.setStageTheme('research')
+    expect(store.isCategorySubscribed('research')).toBe(true)
+    store.addKeyword('新屏蔽词')
+    store.persistImmediate()
+    expect(JSON.parse(store.exportSettings()).subscribedCategories).toEqual(['exam'])
+    expect(store.effectiveSubscribedSourceIds).toEqual(['teach'])
+    store.setStageTheme(null)
+    expect(store.subscribedCategories).toEqual(['exam'])
+    expect(store.blacklistKeywords).toEqual(['新屏蔽词'])
+  })
+
   it('accepts and persists sources discovered from the backend', () => {
     store = useUserSettingsStore()
     store.registerSources(['新成立研究院'])

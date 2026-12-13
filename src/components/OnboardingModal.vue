@@ -4,7 +4,7 @@ import { useAccountStore } from '../stores/account'
 import { useUserSettingsStore } from '../stores/userSettings'
 import type { OnboardingIdentity } from '../stores/userSettings'
 import { useWindowSize } from '../composables/useWindowSize'
-import { getNoticeCategoryName } from '../types/notice'
+import { getNoticeCategoryName, SOURCE_CATALOG_FALLBACK } from '../types/notice'
 import type { NoticeCategoryKey, SourceItem } from '../types/notice'
 import { useSourceCatalog } from '../composables/useSourceCatalog'
 import AppBanner from './AppBanner.vue'
@@ -162,7 +162,11 @@ function selectedIdentity(value: OnboardingIdentity): boolean {
 
 function resolvePresetChannels(channels: readonly string[]): string[] {
   const available = new Set(allChannelNames.value)
-  return channels.filter((channel) => available.has(channel))
+  const byId = new Map(sources.value.map((item) => [item.id, item.name]))
+  return channels.map((name) => {
+    const id = SOURCE_CATALOG_FALLBACK.find((item) => item.name === name)?.id
+    return (id && byId.get(id)) || name
+  }).filter((name) => available.has(name))
 }
 
 function selectIdentity(preset: IdentityPreset): void {
@@ -192,11 +196,15 @@ function toggleChannel(channel: string): void {
 }
 
 async function loadSources(force = false): Promise<void> {
+  const previous = new Map(sources.value.map((source) => [source.name, source.id]))
   await sourceCatalog.loadSources(force)
-  if (draftIdentity.value !== 'custom' && !draftSelectAll.value) {
-    // 无论来源来自 API、持久缓存还是内置快照，都只保存当前目录中
-    // 存在的名称，避免旧版本预设残留（如“本科生院”）继续漂移。
-    draftChannels.value = resolvePresetChannels(draftChannels.value)
+  if (!draftSelectAll.value) {
+    const current = new Map(sources.value.map((source) => [source.id, source.name]))
+    const selected = draftChannels.value.map((name) => {
+      const id = previous.get(name)
+      return (id && current.get(id)) || name
+    })
+    draftChannels.value = draftIdentity.value === 'custom' ? selected : resolvePresetChannels(selected)
   }
 }
 

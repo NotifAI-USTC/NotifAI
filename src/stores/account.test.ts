@@ -1,6 +1,7 @@
 import { createPinia, disposePinia, setActivePinia, type Pinia } from 'pinia'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import * as api from '../utils/accountApi'
+import * as privacy from '../utils/accountPrivacy'
 import { defaultCloudSettings, type CloudSettings } from '../utils/cloudSettings'
 import { useAccountStore } from './account'
 
@@ -12,6 +13,11 @@ vi.mock('../utils/accountApi', async (importOriginal) => ({
   getCloudSettings: vi.fn(),
   putCloudSettings: vi.fn(),
   logout: vi.fn(),
+}))
+
+vi.mock('../utils/accountPrivacy', async (original) => ({
+  ...await original<typeof privacy>(),
+  getDeleteChallenge: vi.fn(), deleteAccount: vi.fn(), getSessions: vi.fn(),
 }))
 
 const USER = { id: 'a'.repeat(32), username: 'alice', displayName: 'alice' }
@@ -80,6 +86,48 @@ it('serializes saves against the acknowledged revision without losing a later dr
   expect(account.unsynced).toBe(false)
 })
 
+it('requires a fresh explicit deletion proof, isolates local cleanup and retires once', async () => {
+  const account = useAccountStore()
+  await account.bootstrap()
+  const storage = window.localStorage
+  const key = `notifai-account-device:${USER.id}`
+  const other = `notifai-account-device:${SSO_USER.id}`
+  storage.setItem(key, '{}')
+  storage.setItem(other, '{}')
+  const reload = vi.fn()
+  vi.stubGlobal('window', { localStorage: storage, sessionStorage: window.sessionStorage,
+    removeEventListener: window.removeEventListener.bind(window), location: { reload } })
+  const challenge = 'x'.repeat(43)
+  vi.mocked(privacy.getDeleteChallenge).mockResolvedValue({
+    challenge, expiresAt: new Date(Date.now() + 60000).toISOString(),
+  })
+  await account.beginDelete()
+  await expect(account.deleteSelf('delete')).rejects.toThrow('DELETE_CONFIRMATION_REQUIRED')
+  expect(privacy.deleteAccount).not.toHaveBeenCalled()
+  account.cancelDelete()
+  await expect(account.deleteSelf('DELETE')).rejects.toThrow('DELETE_CONFIRMATION_REQUIRED')
+  await account.beginDelete()
+  await account.deleteSelf('DELETE')
+  expect(privacy.deleteAccount).toHaveBeenCalledWith(USER.id, expect.any(AbortSignal), challenge)
+  expect(storage.getItem(key)).toBeNull()
+  expect(storage.getItem(other)).toBe('{}')
+  expect(account.transitioning).toBe(true)
+  expect(reload).toHaveBeenCalledOnce()
+})
+
+it('retires on a verified privacy identity error but not on a network error', async () => {
+  const account = useAccountStore()
+  await account.bootstrap()
+  const { reload } = stubAccountWindow()
+  vi.mocked(privacy.getSessions).mockRejectedValueOnce(new api.AccountApiError('NETWORK'))
+    .mockRejectedValueOnce(new api.AccountApiError('ACCOUNT_CHANGED'))
+  await expect(account.listSessions()).rejects.toThrow('NETWORK')
+  expect(account.transitioning).toBe(false)
+  await expect(account.listSessions()).rejects.toThrow('ACCOUNT_CHANGED')
+  expect(reload).toHaveBeenCalledOnce()
+  expect(account.transitioning).toBe(true)
+})
+
 it('keeps a conflict draft and never overwrites with an unconfirmed revision', async () => {
   const account = useAccountStore()
   await account.bootstrap()
@@ -100,6 +148,37 @@ it('keeps a conflict draft and never overwrites with an unconfirmed revision', a
   await account.overwriteCloud()
   expect(api.putCloudSettings).toHaveBeenLastCalledWith(USER.id, 1, RIGHT, expect.any(AbortSignal))
   expect(account.syncStatus).toBe('synced')
+})
+
+it('recomputes a conflict after further edits and retries against the displayed revision', async () => {
+  const account = useAccountStore()
+  await account.bootstrap()
+  const resolve = (name: string) => name
+  vi.mocked(api.getCloudSettings).mockResolvedValueOnce(snapshot(3, LEFT))
+  vi.mocked(api.putCloudSettings).mockRejectedValueOnce(new api.AccountApiError('REVISION_CONFLICT'))
+  account.scheduleSave(RIGHT)
+  await vi.advanceTimersByTimeAsync(300)
+  const stale = account.conflict
+  account.scheduleSave({ ...RIGHT, pinnedIds: ['a'] })
+  expect(account.mergeConflict(stale, resolve)).toBeNull()
+  const merged = account.mergeConflict(account.conflict, resolve)
+  expect(merged).toMatchObject({ pinnedIds: ['a'], blacklistKeywords: ['left', 'right'] })
+  vi.mocked(api.putCloudSettings).mockResolvedValueOnce(snapshot(4, merged))
+  await vi.advanceTimersByTimeAsync(300)
+  expect(api.putCloudSettings).toHaveBeenLastCalledWith(USER.id, 3, merged, expect.any(AbortSignal))
+  expect(account.syncStatus).toBe('synced')
+})
+
+it('keeps the draft when the cloud advanced again before confirming discard', async () => {
+  const account = useAccountStore()
+  await account.bootstrap()
+  vi.mocked(api.getCloudSettings).mockResolvedValueOnce(snapshot(1, LEFT)).mockResolvedValueOnce(snapshot(2, RIGHT))
+  vi.mocked(api.putCloudSettings).mockRejectedValueOnce(new api.AccountApiError('REVISION_CONFLICT'))
+  account.scheduleSave(RIGHT)
+  await vi.advanceTimersByTimeAsync(300)
+  await expect(account.useCloudVersion()).rejects.toThrow('REVISION_CONFLICT')
+  expect(account.unsynced).toBe(true)
+  expect(account.conflict?.revision).toBe(2)
 })
 
 it('aborts the old scope and never retries against a changed account', async () => {

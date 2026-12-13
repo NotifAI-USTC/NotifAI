@@ -1,7 +1,9 @@
 import { defineStore } from 'pinia'
 import { computed, onScopeDispose, ref, shallowRef } from 'vue'
 import * as api from '../utils/accountApi'
-import { defaultCloudSettings, parseCloudSettings, type CloudSettings } from '../utils/cloudSettings'
+import * as privacy from '../utils/accountPrivacy'
+import { defaultCloudSettings, parseCloudSettings, resolveCloudSources, type CloudSettings } from '../utils/cloudSettings'
+import { planCloudMerge, type MergeSide } from '../utils/cloudMerge'
 import { isRecord } from './settingsPersistence'
 
 type SyncStatus = 'idle' | 'saving' | 'synced' | 'dirty' | 'conflict'
@@ -37,6 +39,8 @@ export const useAccountStore = defineStore('account', () => {
   const saving = ref(false)
   const loadingCloud = ref(false)
   const loggingOut = ref(false)
+  const managing = ref(false)
+  let deletion: { challenge: string; expiresAt: string; userId: string } | null = null
   const draft = shallowRef<{ settings: CloudSettings; key: string } | null>(null)
   const unsynced = computed(() => draft.value !== null)
   const conflictVersion = shallowRef<api.CloudSnapshot | null>(null)
@@ -44,6 +48,16 @@ export const useAccountStore = defineStore('account', () => {
   const lifetime = new AbortController()
   let timer: number | undefined
   let baseline = ''
+  let acknowledged = defaultCloudSettings()
+  const conflict = computed(() => {
+    if (!conflictVersion.value || !draft.value) return null
+    return {
+      base: acknowledged,
+      local: draft.value.settings,
+      remote: conflictVersion.value.settings ?? defaultCloudSettings(),
+      revision: conflictVersion.value.revision,
+    }
+  })
   let bypassUnload = false
   let sessionCheck: Promise<void> | undefined
   let sessionCheckRequested = false
@@ -113,7 +127,8 @@ export const useAccountStore = defineStore('account', () => {
 
   function accept(snapshot: api.CloudSnapshot): void {
     revision.value = snapshot.revision
-    baseline = JSON.stringify(snapshot.settings ?? defaultCloudSettings())
+    acknowledged = snapshot.settings ?? defaultCloudSettings()
+    baseline = JSON.stringify(acknowledged)
     initialSettings.value = snapshot.settings
     cloudReady.value = true
   }
@@ -262,7 +277,7 @@ export const useAccountStore = defineStore('account', () => {
 
   async function signOut(): Promise<void> {
     const current = user.value
-    if (!current || loggingOut.value || sessionMutation || lifetime.signal.aborted) return
+    if (!current || managing.value || loggingOut.value || sessionMutation || lifetime.signal.aborted) return
     loggingOut.value = true
     await changeSession(async () => {
       try {
@@ -282,6 +297,67 @@ export const useAccountStore = defineStore('account', () => {
       loggingOut.value = false
       if (syncStatus.value === 'saving') void flush()
     })
+  }
+
+  async function manage<T>(action: (id: string, signal: AbortSignal) => Promise<T>): Promise<T> {
+    const id = user.value?.id
+    const { signal } = lifetime
+    if (!id || !cloudReady.value || signal.aborted || loggingOut.value || sessionMutation || managing.value) {
+      throw new api.AccountApiError('ACCOUNT_CHANGED')
+    }
+    managing.value = true
+    try {
+      const result = await action(id, signal)
+      if (signal.aborted || user.value?.id !== id) throw new api.AccountApiError('ACCOUNT_CHANGED')
+      return result
+    } catch (error) {
+      handleIdentityError(error)
+      throw error
+    } finally {
+      managing.value = false
+    }
+  }
+
+  async function beginDelete() {
+    deletion = null
+    const userId = user.value?.id
+    if (!userId || unsynced.value) throw new api.AccountApiError('NETWORK')
+    const proof = await manage(privacy.getDeleteChallenge)
+    deletion = { ...proof, userId }
+    return proof.expiresAt
+  }
+
+  async function deleteSelf(confirmation: string) {
+    const proof = deletion
+    if (!proof || confirmation !== 'DELETE' || proof.userId !== user.value?.id ||
+        Date.parse(proof.expiresAt) <= Date.now() || unsynced.value) {
+      throw new privacy.PrivacyError('DELETE_CONFIRMATION_REQUIRED')
+    }
+    deletion = null
+    await manage(async (id, signal) => {
+      loggingOut.value = true
+      try {
+        await changeSession(() => withSessionWriteLock(async () => {
+          if (signal.aborted) return
+          await privacy.deleteAccount(id, signal, proof.challenge)
+          if (signal.aborted) return
+          dismissImport()
+          try {
+            for (const key of ['notifai-account-device', 'notifai-recommendation-mode', 'notifai-subscriptions:v1']) {
+              window.localStorage.removeItem(`${key}:${id}`)
+            }
+          } catch {
+            // Server-side deletion has committed, even if local storage is blocked.
+          }
+        }))
+      } finally {
+        loggingOut.value = false
+      }
+    }).catch((error: unknown) => {
+      if (syncStatus.value === 'saving') void flush()
+      throw error
+    })
+    retire({ broadcast: true })
   }
 
   function scheduleSave(settings: CloudSettings): void {
@@ -358,6 +434,7 @@ export const useAccountStore = defineStore('account', () => {
       }
       revision.value = result.revision
       baseline = pending.key
+      acknowledged = result.settings
       if (importCandidate.value) dismissImport()
       if (draft.value?.key === pending.key) {
         draft.value = null
@@ -390,6 +467,10 @@ export const useAccountStore = defineStore('account', () => {
     const currentDraft = draft.value
     const snapshot = await readCloud()
     if (currentDraft !== draft.value) throw new api.AccountApiError('NETWORK')
+    if (conflictVersion.value && conflictVersion.value.revision !== snapshot.revision) {
+      conflictVersion.value = snapshot
+      throw new api.AccountApiError('REVISION_CONFLICT')
+    }
     accept(snapshot)
     if (importCandidate.value) dismissImport()
     conflictVersion.value = null
@@ -400,10 +481,36 @@ export const useAccountStore = defineStore('account', () => {
 
   async function overwriteCloud(): Promise<void> {
     if (syncStatus.value !== 'conflict' || !conflictVersion.value || loadingCloud.value || saving.value || loggingOut.value) return
-    revision.value = conflictVersion.value.revision
+    accept(conflictVersion.value)
     conflictVersion.value = null
     syncStatus.value = 'saving'
     await flush()
+  }
+
+  function previewMerge(resolve: (name: string) => string, side?: MergeSide) {
+    const versions = conflict.value
+    if (!versions) return null
+    return planCloudMerge(
+      resolveCloudSources(versions.base, resolve),
+      resolveCloudSources(versions.local, resolve),
+      resolveCloudSources(versions.remote, resolve), side,
+    )
+  }
+
+  function mergeConflict(versions: typeof conflict.value, resolve: (name: string) => string, side?: MergeSide) {
+    if (!versions || versions !== conflict.value || !conflictVersion.value || syncStatus.value !== 'conflict' ||
+        loadingCloud.value || saving.value || loggingOut.value || lifetime.signal.aborted) return null
+    const settings = previewMerge(resolve, side)?.settings
+    if (!settings) return null
+    // Advance the merge base before retrying. A second 412 must rebase against
+    // the version just reviewed, not the original or the unacknowledged PUT.
+    accept(conflictVersion.value)
+    conflictVersion.value = null
+    draft.value = null
+    syncStatus.value = 'synced'
+    scheduleSave(settings)
+    if (!unsynced.value) dismissImport()
+    return settings
   }
 
   function onBeforeUnload(event: BeforeUnloadEvent) {
@@ -427,5 +534,10 @@ export const useAccountStore = defineStore('account', () => {
     registerWithOidc,
     sessionChangeKey: SESSION_CHANGE_KEY,
     bootstrap, scheduleSave, retrySave, useCloudVersion, fetchConflict, overwriteCloud,
+    conflict, previewMerge, mergeConflict,
+    managing, beginDelete, deleteSelf, cancelDelete: () => { deletion = null },
+    exportAccount: () => manage(privacy.exportAccount),
+    listSessions: () => manage(privacy.getSessions),
+    revokeOthers: () => manage(privacy.revokeOthers),
   }
 })

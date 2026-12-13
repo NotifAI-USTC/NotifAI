@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { useUserSettingsStore } from '../stores/userSettings'
+import { STAGE_THEMES, useUserSettingsStore } from '../stores/userSettings'
 import { fetchCategories } from '../utils/request'
-import { NOTICE_CATEGORY_DEFINITIONS } from '../types/notice'
+import { getNoticeCategoryName, NOTICE_CATEGORY_DEFINITIONS } from '../types/notice'
 import type { NoticeCategoryItem, SourceItem } from '../types/notice'
 import { useSourceCatalog } from '../composables/useSourceCatalog'
 import { getAtomFeedUrl } from '../utils/atomFeed'
@@ -105,6 +105,22 @@ onBeforeUnmount(() => {
     </v-app-bar>
 
     <v-container>
+      <v-card class="mb-4">
+        <v-card-title class="text-body-large font-weight-bold">阶段主题</v-card-title>
+        <v-card-text>
+          <p>临时切换通知分类，来源和屏蔽词不变。恢复订阅或刷新页面即可退出，主题不会同步到其他设备。</p>
+          <div class="d-flex flex-wrap ga-2 my-3" role="group" aria-label="阶段主题">
+            <v-btn
+              v-for="theme in STAGE_THEMES" :key="theme.id" color="primary" min-height="44"
+              :variant="store.stageTheme?.id === theme.id ? 'flat' : 'tonal'"
+              :aria-pressed="store.stageTheme?.id === theme.id" @click="store.setStageTheme(theme.id)"
+            >{{ theme.name }}</v-btn>
+            <v-btn v-if="store.stageTheme" variant="text" min-height="44" @click="store.setStageTheme(null)">恢复先前订阅</v-btn>
+          </div>
+          <p role="status">{{ store.stageTheme ? `${store.stageTheme.name}：${store.subscribedCategories.map(getNoticeCategoryName).join('、')}` : '正在使用原订阅' }}</p>
+        </v-card-text>
+      </v-card>
+
       <!-- 来源加载提示 -->
       <v-progress-circular
         v-if="loading"
@@ -198,7 +214,7 @@ onBeforeUnmount(() => {
         <v-list>
           <v-list-item
             v-for="dept in group.items"
-            :key="dept.name"
+            :key="dept.id ?? dept.name"
             :title="dept.name"
             :subtitle="dept.noticeCount > 0 ? `共 ${dept.noticeCount} 条通知` : undefined"
           >
@@ -231,7 +247,7 @@ onBeforeUnmount(() => {
           通知分类
           <v-spacer />
           <v-btn
-            v-if="store.categoryMode === 'custom'"
+            v-if="store.categoryMode === 'custom' && !store.stageTheme"
             variant="text"
             size="small"
             @click="store.subscribeAllCategories"
@@ -240,7 +256,7 @@ onBeforeUnmount(() => {
           </v-btn>
         </v-card-title>
         <v-card-subtitle class="pb-3">
-          多个分类之间为“或”；分类筛选会与来源订阅同时生效。
+          {{ store.stageTheme ? '当前使用阶段主题。请在页面顶部恢复先前订阅后再编辑分类。' : '多个分类之间为“或”；分类筛选会与来源订阅同时生效。' }}
         </v-card-subtitle>
         <v-divider />
 
@@ -290,9 +306,9 @@ onBeforeUnmount(() => {
                 <v-switch
                   :model-value="store.isCategorySubscribed(category.key)"
                   :disabled="
-                    store.categoryMode === 'custom' &&
+                    !!store.stageTheme || (store.categoryMode === 'custom' &&
                     store.subscribedCategories.length === 1 &&
-                    store.isCategorySubscribed(category.key)
+                    store.isCategorySubscribed(category.key))
                   "
                   color="primary"
                   hide-details

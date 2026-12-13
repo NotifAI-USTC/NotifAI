@@ -197,6 +197,7 @@ export class FutureSettingsJournalError extends Error {}
 
 export interface ParsedSettings {
   settings: StoredSettings
+  sourceSelections?: unknown
   readOnly: boolean
   needsMigration: boolean
 }
@@ -1308,6 +1309,7 @@ export function parseSettingsValue(raw: string): ParsedSettings {
   }
   return {
     settings: normalizeStoredSettings(parsed),
+    sourceSelections: parsed.sourceSelections,
     readOnly: version > USER_SETTINGS_SCHEMA_VERSION,
     needsMigration: version < USER_SETTINGS_SCHEMA_VERSION,
   }
