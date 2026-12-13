@@ -56,6 +56,7 @@ export function useAgendaBrief() {
           !settings.isStarred(notice.id) &&
           (!settings.isSubscribed(notice.source) ||
             (settings.categoryMode === 'custom' &&
+              notice.categories.length > 0 &&
               !notice.categories.some((key) => settings.isCategorySubscribed(key))))
         )
           continue
@@ -122,7 +123,7 @@ export function useAgendaBrief() {
     const unverified = new Set<string>()
     const sourceFilters =
       settings.subscriptionMode === 'custom'
-        ? { sources: settings.effectiveSubscribedDepts.slice(0, 100) }
+        ? { sources: settings.effectiveSubscribedDepts }
         : {}
     const filters = {
       ...sourceFilters,

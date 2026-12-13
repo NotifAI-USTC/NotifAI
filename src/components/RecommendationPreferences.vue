@@ -7,11 +7,14 @@ const props = defineProps<{ userId: string; revokeOnly?: boolean }>()
 const consent = useRecommendationConsentStore()
 const descriptionId = useId()
 const modeId = useId()
-const visible = computed(() => consent.issue || consent.settings?.available || consent.settings?.enabled)
+const visible = computed(
+  () => consent.issue || consent.settings?.available || consent.settings?.enabled,
+)
 
 function restoreConfirmed(event: Event) {
   // A native checkbox toggles before the request settles, even with a controlled model.
-  if (event.target instanceof HTMLInputElement) event.target.checked = consent.settings?.enabled === true
+  if (event.target instanceof HTMLInputElement)
+    event.target.checked = consent.settings?.enabled === true
 }
 
 onMounted(() => void consent.check(props.userId))
@@ -22,9 +25,17 @@ onMounted(() => void consent.check(props.userId))
     <v-card-title tag="h2">隐私与个性化</v-card-title>
     <v-divider />
     <v-card-text>
-      <AppBanner v-if="consent.issue === 'load' || consent.issue === 'unknown'" type="error" role="alert">
+      <AppBanner
+        v-if="consent.issue === 'load' || consent.issue === 'unknown'"
+        type="error"
+        role="alert"
+      >
         <template v-if="consent.issue === 'unknown'">
-          {{ consent.busy ? '正在核实推荐是否已关闭…' : '无法确认推荐是否已关闭。已隐藏推荐和反馈，请重试核实。' }}
+          {{
+            consent.busy
+              ? '正在核实推荐是否已关闭…'
+              : '无法确认推荐是否已关闭。已隐藏推荐和反馈，请重试核实。'
+          }}
         </template>
         <template v-else>无法读取推荐设置，请重试。</template>
         <template #append>
@@ -42,7 +53,10 @@ onMounted(() => void consent.check(props.userId))
             role="switch"
             :aria-describedby="descriptionId"
             :model-value="consent.settings.enabled"
-            :disabled="consent.busy || (!consent.settings.enabled && (revokeOnly || !consent.settings.available))"
+            :disabled="
+              consent.busy ||
+              (!consent.settings.enabled && (revokeOnly || !consent.settings.available))
+            "
             :loading="consent.busy"
             color="primary"
             hide-details
@@ -52,7 +66,9 @@ onMounted(() => void consent.check(props.userId))
         <AppBanner v-if="consent.issue === 'still-enabled'" type="warning" role="alert">
           推荐仍处于开启状态，请重试关闭。已暂停显示推荐和反馈。
           <template #append>
-            <v-btn variant="text" :disabled="consent.busy" @click="consent.save(userId, false)">重试关闭</v-btn>
+            <v-btn variant="text" :disabled="consent.busy" @click="consent.save(userId, false)"
+              >重试关闭</v-btn
+            >
           </template>
         </AppBanner>
         <AppBanner v-else-if="consent.issue === 'save'" type="error" role="alert">

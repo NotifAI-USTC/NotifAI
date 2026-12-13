@@ -70,7 +70,8 @@ test('restores loaded pages and scroll position when returning from a notice', a
     .poll(() => grid.evaluate((element, target) => Math.abs(element.scrollTop - target), position))
     .toBeLessThanOrEqual(16)
   await expect(page.getByRole('link', { name: label!, exact: true })).toBeInViewport()
-  await page.getByRole('link', { name: label!, exact: true }).click()
+  await expect(page.getByRole('link', { name: label!, exact: true })).toBeFocused()
+  await page.getByRole('link', { name: label!, exact: true }).press('Enter')
   await expect(page).toHaveURL(/#\/detail\//)
   await page.goBack()
   await expect(page.locator('.notice-card')).toHaveCount(30)
@@ -123,7 +124,7 @@ test('persists a favorite and supports calendar and theme workflows', async ({ p
 test('reopens onboarding from the user center', async ({ page }) => {
   const desktopNavigation = page.locator('.v-navigation-drawer')
   if (await desktopNavigation.isVisible()) {
-    await desktopNavigation.locator('.v-list-item').nth(3).click()
+    await desktopNavigation.getByRole('listitem').filter({ hasText: '我的' }).click()
   } else {
     await page.getByText('我的', { exact: true }).click()
   }

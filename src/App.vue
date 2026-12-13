@@ -16,6 +16,7 @@ import { useAccountStore } from './stores/account'
 import { useWindowSize } from './composables/useWindowSize'
 import { useSnackbar } from './composables/useSnackbar'
 import { useForegroundDdlReminder } from './composables/useForegroundDdlReminder'
+import { useAgendaReminders } from './composables/useAgenda'
 import OnboardingModal from './components/OnboardingModal.vue'
 import AccountLoginDialog from './components/AccountLoginDialog.vue'
 import SsoSignupDialog from './components/SsoSignupDialog.vue'
@@ -29,11 +30,17 @@ const policeRecordUrl = policeRecordCode
   : 'https://beian.mps.gov.cn/'
 
 const router = useRouter()
+useAgendaReminders()
 const store = useUserSettingsStore()
 const account = useAccountStore()
 const accountStartupReady = inject(ACCOUNT_STARTUP_READY, () => ref(false), true)
 const theme = useTheme()
-const { isMobile } = useWindowSize()
+const { width, isMobile } = useWindowSize()
+// Reserve space before layout. Auto-measuring a wrapping footer changes the
+// observed app height during the same ResizeObserver delivery on rotation.
+const recordHeight = computed(() =>
+  icpRecordNumber && policeRecordNumber && width.value < 390 ? 64 : 40,
+)
 const snackbar = useSnackbar()
 const ForegroundDdlReminder = defineComponent({
   setup() {
@@ -45,12 +52,14 @@ const ForegroundDdlReminder = defineComponent({
 const startupLogoutFailed = ref(false)
 const ssoError = ref('')
 const accountOverlaysReady = ref(false)
-const showGuestOverlays = computed(() =>
-  accountOverlaysReady.value && !account.user && !account.transitioning,
+const showGuestOverlays = computed(
+  () => accountOverlaysReady.value && !account.user && !account.transitioning,
 )
-const showRoute = computed(() =>
-  !account.transitioning &&
-  (store.scopeReady || ['Home', 'Calendar', 'Detail'].includes(String(router.currentRoute.value.name))),
+const showRoute = computed(
+  () =>
+    !account.transitioning &&
+    (store.scopeReady ||
+      ['Home', 'Calendar', 'Detail'].includes(String(router.currentRoute.value.name))),
 )
 let sessionCheckPending = false
 const showSsoSignup = computed(() => {
@@ -174,11 +183,13 @@ const detailActionTarget = ref<HTMLElement | null>(null)
 const tabs = [
   { name: 'Home', path: '/', icon: '$home', label: '首页' },
   { name: 'Calendar', path: '/calendar', icon: '$calendar', label: '日历' },
+  { name: 'Agenda', path: '/agenda', icon: '$calendarCheck', label: '待办' },
   { name: 'Favorites', path: '/favorites', icon: '$star', label: '收藏' },
   { name: 'User', path: '/user', icon: '$account', label: '我的' },
 ]
 
 function getActiveTab(path: string): string | undefined {
+  if (path === '/discover') return 'Home'
   if (path === '/user' || path.startsWith('/user/')) return 'User'
   return tabs.find((tab) => tab.path === path)?.name
 }
@@ -245,34 +256,51 @@ watch(
 
     <!-- 主内容区 -->
     <v-main class="app-main">
-      <v-container v-if="store.scopeReady && !account.transitioning && (account.pageNotice || (account.startupUnavailable && (store.hasOnboarded || account.user)))">
+      <v-container
+        v-if="
+          store.scopeReady &&
+          !account.transitioning &&
+          (account.pageNotice ||
+            (account.startupUnavailable && (store.hasOnboarded || account.user)))
+        "
+      >
         <AppBanner v-if="account.pageNotice" type="warning" class="mb-2" role="status">
-          {{ account.pageNotice === 'discarded'
-            ? '账号已切换，未同步修改未保存'
-            : '本机偏好仍保留，但无法在此标签页提供导入。' }}
+          {{
+            account.pageNotice === 'discarded'
+              ? '账号已切换，未同步修改未保存'
+              : '本机偏好仍保留，但无法在此标签页提供导入。'
+          }}
           <template #append>
             <v-btn variant="text" @click="account.pageNotice = null">关闭</v-btn>
           </template>
         </AppBanner>
         <AppBanner v-if="account.startupUnavailable" type="warning" role="status">
           <p v-if="startupLogoutFailed">退出登录失败，请重试。</p>
-          <p v-else-if="account.user">无法加载 {{ account.user.displayName }} 的云端设置。可继续浏览通知，偏好暂不可编辑。</p>
+          <p v-else-if="account.user">
+            无法加载 {{ account.user.displayName }} 的云端设置。可继续浏览通知，偏好暂不可编辑。
+          </p>
           <p v-else>账号服务暂不可用。仍可使用本机游客设置。</p>
           <div class="d-flex flex-wrap ga-2 mt-2">
-            <v-btn variant="tonal" :disabled="account.loggingOut" @click="retryAccountStartup">重试连接</v-btn>
+            <v-btn variant="tonal" :disabled="account.loggingOut" @click="retryAccountStartup"
+              >重试连接</v-btn
+            >
             <v-btn
               v-if="account.user"
               variant="text"
               :disabled="account.loggingOut"
               :loading="account.loggingOut"
               @click="logoutUnavailableAccount"
-            >退出登录</v-btn>
+              >退出登录</v-btn
+            >
           </div>
         </AppBanner>
       </v-container>
       <router-view v-if="showRoute" v-slot="{ Component }">
         <keep-alive :include="retainedPages">
-          <component :is="Component" v-bind="isDetailRoute ? { actionTarget: detailActionTarget } : {}" />
+          <component
+            :is="Component"
+            v-bind="isDetailRoute ? { actionTarget: detailActionTarget } : {}"
+          />
         </keep-alive>
       </router-view>
     </v-main>
@@ -290,11 +318,7 @@ watch(
     />
 
     <!-- 移动端：底部导航栏；详情页改为当前通知的操作按钮 -->
-    <v-bottom-navigation
-      v-if="isMobile"
-      v-model="activeTab"
-      :grow="!isDetailRoute"
-    >
+    <v-bottom-navigation v-if="isMobile" v-model="activeTab" :grow="!isDetailRoute">
       <div v-if="isDetailRoute" ref="detailActionTarget" class="detail-bottom-bar" />
       <template v-else>
         <v-btn v-for="tab in tabs" :key="tab.name" :to="tab.path" :value="tab.name">
@@ -303,26 +327,36 @@ watch(
         </v-btn>
       </template>
     </v-bottom-navigation>
-    <v-footer
+    <v-layout-item
       v-if="icpRecordNumber || policeRecordNumber"
-      app
+      position="bottom"
+      :model-value="true"
       :order="1"
-      class="d-flex flex-wrap align-center justify-center ga-2 text-body-small"
+      :size="recordHeight"
     >
-      <a v-if="icpRecordNumber" href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">
-        {{ icpRecordNumber }}
-      </a>
-      <a
-        v-if="policeRecordNumber"
-        :href="policeRecordUrl"
-        target="_blank"
-        rel="noopener noreferrer"
-        class="d-inline-flex align-center ga-1"
+      <footer
+        class="d-flex flex-wrap align-center justify-center ga-2 text-body-small overflow-auto h-100 bg-surface px-2"
       >
-        <img src="/icons/police-record.png" alt="" width="20" height="20" />
-        {{ policeRecordNumber }}
-      </a>
-    </v-footer>
+        <a
+          v-if="icpRecordNumber"
+          href="https://beian.miit.gov.cn/"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          {{ icpRecordNumber }}
+        </a>
+        <a
+          v-if="policeRecordNumber"
+          :href="policeRecordUrl"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="d-inline-flex align-center ga-1"
+        >
+          <img src="/icons/police-record.png" alt="" width="20" height="20" />
+          {{ policeRecordNumber }}
+        </a>
+      </footer>
+    </v-layout-item>
     <!-- 全局提示 -->
     <v-snackbar
       v-model="snackbar.show.value"

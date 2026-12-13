@@ -310,6 +310,51 @@ describe('view request lifecycle', () => {
     expect(wrapper.findAll('.notice-card-stub').map((card) => card.text())).toEqual(['未读通知'])
   })
 
+  it('continues past a rejected page using its cursor and shows the warning', async () => {
+    mocks.fetchNotices
+      .mockResolvedValueOnce({ items: [], total: 16, invalidItemCount: 15, nextCursor: 'c2' })
+      .mockResolvedValueOnce({
+        items: [makeNotice({ title: '下一页' })],
+        total: null,
+        nextCursor: null,
+      })
+    const wrapper = shallowMount(Home, { global: { stubs } })
+    wrappers.push(wrapper)
+    await flushPromises()
+    expect(wrapper.get('.notice-card-stub').text()).toBe('下一页')
+    expect(wrapper.text()).toContain('15 条通知数据格式异常')
+  })
+
+  it('keeps pending notifications in default category subscriptions only', async () => {
+    const state = mocks.storeState!
+    state.categoryMode = 'custom'
+    state.subscribedCategories = ['exam']
+    mocks.fetchNotices.mockResolvedValue({
+      items: [makeNotice({ title: '未分类', categories: [] })],
+      total: 1,
+    })
+    const wrapper = shallowMount(Home, { global: { stubs } })
+    wrappers.push(wrapper)
+    await flushPromises()
+    expect(mocks.fetchNotices.mock.calls[0][0].includeUnanalyzed).toBe(true)
+    expect(wrapper.get('.notice-card-stub').text()).toBe('未分类')
+    await wrapper.find('[title="高级搜索"]').trigger('click')
+    wrapper.findComponent({ name: 'AdvancedSearch' }).vm.$emit('search', {
+      keyword: '',
+      source: '',
+      categories: ['exam'],
+      contentType: null,
+      dateFrom: '',
+      dateTo: '',
+      hasDeadline: 'any',
+      isRead: 'any',
+      isStarred: 'any',
+      tags: [],
+    })
+    await flushPromises()
+    expect(wrapper.find('.notice-card-stub').exists()).toBe(false)
+  })
+
   it('keeps a short offset page eligible for loading more', async () => {
     mocks.fetchNotices.mockResolvedValue({
       items: Array.from({ length: 14 }, (_, index) => makeNotice({ id: `notice-${index + 1}` })),
@@ -474,24 +519,36 @@ describe('view request lifecycle', () => {
 
   it('keeps body-only keyword matches from light responses across pages while applying local rules', async () => {
     mocks.storeState!.blacklistKeywords = ['屏蔽']
-    mocks.fetchNotices.mockImplementation(async (params: { keyword?: string; cursor?: string }) => ({
-      items: !params.keyword ? [] : params.cursor
-        ? [makeNotice({ id: 'body-2', title: '第二页正文匹配', cleanContent: '' })]
-        : [
-            makeNotice({ id: 'body-1', title: '第一页正文匹配', cleanContent: '' }),
-            makeNotice({ id: 'blocked', title: '屏蔽通知', cleanContent: '' }),
-          ],
-      total: params.keyword ? 3 : 0,
-      invalidItemCount: 0,
-      nextCursor: params.keyword && !params.cursor ? 'body-next' : null,
-    }))
+    mocks.fetchNotices.mockImplementation(
+      async (params: { keyword?: string; cursor?: string }) => ({
+        items: !params.keyword
+          ? []
+          : params.cursor
+            ? [makeNotice({ id: 'body-2', title: '第二页正文匹配', cleanContent: '' })]
+            : [
+                makeNotice({ id: 'body-1', title: '第一页正文匹配', cleanContent: '' }),
+                makeNotice({ id: 'blocked', title: '屏蔽通知', cleanContent: '' }),
+              ],
+        total: params.keyword ? 3 : 0,
+        invalidItemCount: 0,
+        nextCursor: params.keyword && !params.cursor ? 'body-next' : null,
+      }),
+    )
     const wrapper = shallowMount(Home, { global: { stubs } })
     wrappers.push(wrapper)
     await flushPromises()
     await wrapper.find('[title="高级搜索"]').trigger('click')
     wrapper.findComponent({ name: 'AdvancedSearch' }).vm.$emit('search', {
-      keyword: '量子芯片', source: '', categories: [], contentType: null,
-      dateFrom: '', dateTo: '', hasDeadline: 'any', isRead: 'any', isStarred: 'any', tags: [],
+      keyword: '量子芯片',
+      source: '',
+      categories: [],
+      contentType: null,
+      dateFrom: '',
+      dateTo: '',
+      hasDeadline: 'any',
+      isRead: 'any',
+      isStarred: 'any',
+      tags: [],
     })
     await flushPromises()
     expect(wrapper.text()).toContain('第一页正文匹配')
@@ -506,60 +563,127 @@ describe('view request lifecycle', () => {
   })
 
   it('keeps the selected content type through refresh and pagination with separate cache keys', async () => {
-    mocks.fetchNotices.mockImplementation(async (params: { contentType?: string; cursor?: string }) => ({
-      items: params.contentType === 'other'
-        ? [makeNotice({ id: params.cursor ? 'other-2' : 'other-1', title: params.cursor ? '其他第二页' : '其他第一页', contentType: 'other' }), makeNotice({ id: 'unknown', title: '未知类型' })]
-        : [makeNotice({ id: 'unknown', title: '未知类型' })],
-      total: params.contentType === 'other' ? 2 : 1,
-      invalidItemCount: 0,
-      nextCursor: params.contentType === 'other' && !params.cursor ? 'other-next' : null,
-    }))
+    mocks.fetchNotices.mockImplementation(
+      async (params: { contentType?: string; cursor?: string }) => ({
+        items:
+          params.contentType === 'other'
+            ? [
+                makeNotice({
+                  id: params.cursor ? 'other-2' : 'other-1',
+                  title: params.cursor ? '其他第二页' : '其他第一页',
+                  contentType: 'other',
+                }),
+                makeNotice({ id: 'unknown', title: '未知类型' }),
+              ]
+            : [makeNotice({ id: 'unknown', title: '未知类型' })],
+        total: params.contentType === 'other' ? 2 : 1,
+        invalidItemCount: 0,
+        nextCursor: params.contentType === 'other' && !params.cursor ? 'other-next' : null,
+      }),
+    )
 
     const wrapper = shallowMount(Home, { global: { stubs } })
     wrappers.push(wrapper)
     await flushPromises()
     expect(wrapper.text()).toContain('未知类型')
 
-    const filters = { keyword: '', source: '', categories: [], contentType: 'other', dateFrom: '', dateTo: '', hasDeadline: 'any', isRead: 'any', isStarred: 'any', tags: [] }
+    const filters = {
+      keyword: '',
+      source: '',
+      categories: [],
+      contentType: 'other',
+      dateFrom: '',
+      dateTo: '',
+      hasDeadline: 'any',
+      isRead: 'any',
+      isStarred: 'any',
+      tags: [],
+    }
     await wrapper.find('[title="高级搜索"]').trigger('click')
     wrapper.findComponent({ name: 'AdvancedSearch' }).vm.$emit('search', filters)
     await flushPromises()
     expect(wrapper.text()).toContain('其他第一页')
     expect(wrapper.text()).not.toContain('未知类型')
     expect(wrapper.text()).toContain('类型: 其他')
-    expect(mocks.fetchNotices).toHaveBeenLastCalledWith(expect.objectContaining({ contentType: 'other', cursor: undefined }), expect.any(AbortSignal))
+    expect(mocks.fetchNotices).toHaveBeenLastCalledWith(
+      expect.objectContaining({ contentType: 'other', cursor: undefined }),
+      expect.any(AbortSignal),
+    )
 
     await wrapper.get('.notice-grid').trigger('scroll')
     await flushPromises()
-    expect(mocks.fetchNotices).toHaveBeenLastCalledWith(expect.objectContaining({ contentType: 'other', cursor: 'other-next' }), expect.any(AbortSignal))
+    expect(mocks.fetchNotices).toHaveBeenLastCalledWith(
+      expect.objectContaining({ contentType: 'other', cursor: 'other-next' }),
+      expect.any(AbortSignal),
+    )
     expect(wrapper.text()).toContain('其他第二页')
 
     await wrapper.find('[title="高级搜索"]').trigger('click')
     wrapper.findComponent({ name: 'AdvancedSearch' }).vm.$emit('search', filters)
     await flushPromises()
-    expect(mocks.fetchNotices).toHaveBeenLastCalledWith(expect.objectContaining({ contentType: 'other', cursor: undefined }), expect.any(AbortSignal))
+    expect(mocks.fetchNotices).toHaveBeenLastCalledWith(
+      expect.objectContaining({ contentType: 'other', cursor: undefined }),
+      expect.any(AbortSignal),
+    )
     expect(wrapper.text()).not.toContain('其他第二页')
 
     const keys = mocks.writeNoticeFeedCache.mock.calls.map(([entry]) => entry.key as string)
-    expect(keys).toContain('{"keyword":"","source":"","categories":[],"dateFrom":"","dateTo":"","isRead":"any","isStarred":"any","tags":[],"blacklistKeywords":[]}')
+    expect(keys).toContain(
+      '{"keyword":"","source":"","categories":[],"dateFrom":"","dateTo":"","isRead":"any","isStarred":"any","tags":[],"blacklistKeywords":[]}',
+    )
     expect(keys.some((key) => JSON.parse(key).contentType === 'other')).toBe(true)
     expect(new Set(keys).size).toBe(2)
   })
 
   it('replaces in-flight type searches and ignores stale completions including A to B to A', async () => {
-    const pending: Array<{ params: { contentType?: string }; resolve: (value: { items: NoticeItem[]; total: number; invalidItemCount: number; nextCursor: null }) => void; reject: (reason: Error) => void }> = []
+    const pending: Array<{
+      params: { contentType?: string }
+      resolve: (value: {
+        items: NoticeItem[]
+        total: number
+        invalidItemCount: number
+        nextCursor: null
+      }) => void
+      reject: (reason: Error) => void
+    }> = []
     mocks.fetchNotices.mockImplementation((params: { contentType?: string }) => {
-      let resolve!: (value: { items: NoticeItem[]; total: number; invalidItemCount: number; nextCursor: null }) => void
+      let resolve!: (value: {
+        items: NoticeItem[]
+        total: number
+        invalidItemCount: number
+        nextCursor: null
+      }) => void
       let reject!: (reason: Error) => void
-      const promise = new Promise<{ items: NoticeItem[]; total: number; invalidItemCount: number; nextCursor: null }>((resolvePromise, rejectPromise) => {
+      const promise = new Promise<{
+        items: NoticeItem[]
+        total: number
+        invalidItemCount: number
+        nextCursor: null
+      }>((resolvePromise, rejectPromise) => {
         resolve = resolvePromise
         reject = rejectPromise
       })
       pending.push({ params, resolve, reject })
       return promise
     })
-    const response = (title: string, contentType: NoticeItem['contentType']) => ({ items: [makeNotice({ title, contentType })], total: 1, invalidItemCount: 0, nextCursor: null })
-    const filters = { keyword: '', source: '', categories: [], contentType: 'news', dateFrom: '', dateTo: '', hasDeadline: 'any', isRead: 'any', isStarred: 'any', tags: [] }
+    const response = (title: string, contentType: NoticeItem['contentType']) => ({
+      items: [makeNotice({ title, contentType })],
+      total: 1,
+      invalidItemCount: 0,
+      nextCursor: null,
+    })
+    const filters = {
+      keyword: '',
+      source: '',
+      categories: [],
+      contentType: 'news',
+      dateFrom: '',
+      dateTo: '',
+      hasDeadline: 'any',
+      isRead: 'any',
+      isStarred: 'any',
+      tags: [],
+    }
     const wrapper = shallowMount(Home, { global: { stubs } })
     wrappers.push(wrapper)
     await flushPromises()
@@ -570,12 +694,19 @@ describe('view request lifecycle', () => {
     wrapper.findComponent({ name: 'AdvancedSearch' }).vm.$emit('search', filters)
     await flushPromises()
     await wrapper.find('[title="高级搜索"]').trigger('click')
-    wrapper.findComponent({ name: 'AdvancedSearch' }).vm.$emit('search', { ...filters, contentType: 'public_notice' })
+    wrapper
+      .findComponent({ name: 'AdvancedSearch' })
+      .vm.$emit('search', { ...filters, contentType: 'public_notice' })
     await flushPromises()
     await wrapper.find('[title="高级搜索"]').trigger('click')
     wrapper.findComponent({ name: 'AdvancedSearch' }).vm.$emit('search', filters)
     await flushPromises()
-    expect(pending.map(({ params }) => params.contentType)).toEqual([undefined, 'news', 'public_notice', 'news'])
+    expect(pending.map(({ params }) => params.contentType)).toEqual([
+      undefined,
+      'news',
+      'public_notice',
+      'news',
+    ])
 
     pending[1]!.resolve(response('过期新闻', 'news'))
     pending[2]!.reject(new Error('过期错误'))
@@ -588,7 +719,9 @@ describe('view request lifecycle', () => {
     expect(wrapper.text()).not.toContain('过期错误')
     expect(wrapper.findComponent({ name: 'SkeletonLoader' }).exists()).toBe(true)
 
-    const banner = wrapper.findAllComponents({ name: 'AppBanner' }).find((item) => item.text().includes('高级搜索已启用'))!
+    const banner = wrapper
+      .findAllComponents({ name: 'AppBanner' })
+      .find((item) => item.text().includes('高级搜索已启用'))!
     banner.vm.$emit('click:close')
     await flushPromises()
     expect(pending).toHaveLength(5)
@@ -603,6 +736,29 @@ describe('view request lifecycle', () => {
     expect(wrapper.text()).not.toContain('高级搜索已启用')
     expect(wrapper.findComponent({ name: 'SkeletonLoader' }).exists()).toBe(false)
     expect(wrapper.find('v-progress-linear-stub').exists()).toBe(false)
+  })
+
+  it('recovers the matching subscription cache when preferences hydrate after mount offline', async () => {
+    mocks.readNoticeFeedCache.mockResolvedValueOnce(null).mockResolvedValueOnce({
+      items: [makeNotice({ title: '订阅缓存', source: '教务处' })],
+      total: 1,
+      nextPage: 2,
+      finished: true,
+      scanPaused: false,
+      fetchedAt: '2026-08-01T08:00:00.000Z',
+      stale: false,
+    })
+    mocks.fetchNotices
+      .mockResolvedValueOnce({ items: [], total: 0 })
+      .mockRejectedValueOnce(new Error('offline'))
+    const wrapper = shallowMount(Home, { global: { stubs } })
+    wrappers.push(wrapper)
+    await flushPromises()
+    mocks.storeState!.subscriptionMode = 'custom'
+    mocks.storeState!.subscribedDepts = ['教务处']
+    await flushPromises()
+    expect(wrapper.get('.notice-card-stub').text()).toBe('订阅缓存')
+    expect(wrapper.text()).toContain('当前显示缓存数据')
   })
 
   it('shows a persisted Home cache immediately while refreshing in the background', async () => {

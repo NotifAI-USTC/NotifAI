@@ -42,30 +42,33 @@ export function usePrivateCalendar(owner: Readonly<Ref<string | null>>) {
     }
   }
 
-  type Action = {type:'list'} | {type:'create'; scope:Scope; options:FeedOptions} | {type:'revoke'; id:string}
-  async function run(action:Action) {
+  type Action =
+    | { type: 'list' }
+    | { type: 'create'; scope: Scope; options: FeedOptions }
+    | { type: 'revoke'; id: string }
+  async function run(action: Action) {
     const id = owner.value
-    const {signal} = lifetime
+    const { signal } = lifetime
     if (!id || id === 'guest' || pending.value || signal.aborted) return
     pending.value = true
     error.value = message.value = ''
     try {
       if (action.type === 'create') {
-        const {item,url} = await createFeed(id,action.scope,action.options,signal)
+        const { item, url } = await createFeed(id, action.scope, action.options, signal)
         if (signal.aborted) return
         secret = url
         issued.value = item.id
-        feeds.value = [item,...(feeds.value ?? [])]
+        feeds.value = [item, ...(feeds.value ?? [])]
       } else if (action.type === 'revoke') {
-        await revokeFeed(id,action.id,signal)
+        await revokeFeed(id, action.id, signal)
         if (signal.aborted) return
         if (issued.value === action.id) forget()
-        feeds.value = feeds.value?.filter(item => item.id !== action.id)
+        feeds.value = feeds.value?.filter((item) => item.id !== action.id)
         message.value = '已撤销，原链接不再可用。'
       } else {
-        const items = await listFeeds(id,signal)
+        const items = await listFeeds(id, signal)
         if (signal.aborted) return
-        if (!items.some(item => item.id === issued.value)) forget()
+        if (!items.some((item) => item.id === issued.value)) forget()
         feeds.value = items
       }
     } catch (reason) {
@@ -81,18 +84,25 @@ export function usePrivateCalendar(owner: Readonly<Ref<string | null>>) {
   }
   function reload() {
     if (lifetime.signal.aborted) lifetime = new AbortController()
-    return run({type:'list'})
+    return run({ type: 'list' })
   }
-  watch(owner,()=>{reset(); void reload()}, {immediate:true,flush:'sync'})
+  watch(
+    owner,
+    () => {
+      reset()
+      void reload()
+    },
+    { immediate: true, flush: 'sync' },
+  )
   onScopeDispose(reset)
   function restore(event: PageTransitionEvent) {
     if (event.persisted) void reload()
   }
-  window.addEventListener('pagehide',reset)
-  window.addEventListener('pageshow',restore)
-  onScopeDispose(()=>{
-    window.removeEventListener('pagehide',reset)
-    window.removeEventListener('pageshow',restore)
+  window.addEventListener('pagehide', reset)
+  window.addEventListener('pageshow', restore)
+  onScopeDispose(() => {
+    window.removeEventListener('pagehide', reset)
+    window.removeEventListener('pageshow', restore)
   })
-  return {feeds, pending, error, message, issued, manual, forget, copy, run, reload}
+  return { feeds, pending, error, message, issued, manual, forget, copy, run, reload }
 }

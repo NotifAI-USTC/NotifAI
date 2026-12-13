@@ -4,7 +4,10 @@ import { assertDateOnly, isValidIsoTimestamp } from '../utils/validation'
 
 export class DiscoveryError extends Error {}
 
-export function check(condition: unknown, message = '数据格式异常，请稍后重试。'): asserts condition {
+export function check(
+  condition: unknown,
+  message = '数据格式异常，请稍后重试。',
+): asserts condition {
   if (!condition) throw new DiscoveryError(message)
 }
 
@@ -20,7 +23,10 @@ export function text(value: unknown, max = 200, empty = false): string {
 
 export function filterText(value: unknown, max: number) {
   const raw = text(value, max, true)
-  check(!/\p{Cc}/u.test(raw) && !/calendar-feeds\/private\//i.test(raw), '请移除控制字符或私密链接。')
+  check(
+    !/\p{Cc}/u.test(raw) && !/calendar-feeds\/private\//i.test(raw),
+    '请移除控制字符或私密链接。',
+  )
   return raw.trim()
 }
 
@@ -55,21 +61,31 @@ export function timestamp(value: unknown) {
   return value
 }
 
-export function list<T>(value: unknown, max: number, parse: (v: unknown) => T, key?: (item:T) => string) {
+export function list<T>(
+  value: unknown,
+  max: number,
+  parse: (v: unknown) => T,
+  key?: (item: T) => string,
+) {
   check(Array.isArray(value) && value.length <= max)
-  const items = value.map(v => parse(v))
+  const items = value.map((v) => parse(v))
   if (key) check(new Set(items.map(key)).size === items.length)
   return items
 }
 
 export function apiBase(privateRequest = false) {
   const raw = import.meta.env.VITE_API_BASE_URL?.trim()
-  const {origin, protocol, hostname} = window.location
+  const { origin, protocol, hostname } = window.location
   check(isValidApiBaseUrl(raw, origin) && !/[?#\\]/.test(raw), '服务地址未配置或无效。')
   const url = new URL(raw, origin)
   if (privateRequest) {
-    check(url.protocol === 'https:' || (protocol === 'http:' && url.hostname === hostname &&
-      ['localhost','127.0.0.1','[::1]'].includes(hostname)), '私有日历需要安全连接。')
+    check(
+      url.protocol === 'https:' ||
+        (protocol === 'http:' &&
+          url.hostname === hostname &&
+          ['localhost', '127.0.0.1', '[::1]'].includes(hostname)),
+      '私有日历需要安全连接。',
+    )
   }
   return url.href.replace(/\/+$/, '')
 }
@@ -81,24 +97,50 @@ export function accountId(value: unknown) {
 
 // Isolated client: never send public searches with cookies, follow a redirect with
 // the account header, or pass a raw Axios error/response to the global reporter.
-const client = axios.create({ adapter: 'fetch', timeout: 10000, validateStatus: () => true,
+const client = axios.create({
+  adapter: 'fetch',
+  timeout: 10000,
+  validateStatus: () => true,
   fetchOptions: { redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer' },
   maxContentLength: 4 * 1024 * 1024,
 })
 
-export async function request(path:string, signal: AbortSignal, options: {
-  account?:string; status?:201|204; data?:unknown; params?:URLSearchParams
-} = {}): Promise<unknown> {
-  const {account, status = 200, data, params} = options
+export async function request(
+  path: string,
+  signal: AbortSignal,
+  options: {
+    account?: string
+    status?: 201 | 204
+    data?: unknown
+    params?: URLSearchParams
+  } = {},
+): Promise<unknown> {
+  const { account, status = 200, data, params } = options
   const authenticated = account !== undefined
   const baseURL = apiBase(authenticated)
   const headers = authenticated ? { 'X-NotifAI-Account': accountId(account) } : undefined
-  const response = await client.request<unknown>({
-    baseURL, url:path, signal, params, headers, data, method: status === 200 ? 'GET' : 'POST',
-    withCredentials: authenticated,
-  }).catch(() => {throw new DiscoveryError('无法连接服务，请检查网络后重试。')})
-  if (authenticated && response.status === 409 && response.data && typeof response.data === 'object' &&
-    'detail' in response.data && response.data.detail === 'CALENDAR_FEED_LIMIT') {
+  const response = await client
+    .request<unknown>({
+      baseURL,
+      url: path,
+      signal,
+      params,
+      headers,
+      data,
+      method: status === 200 ? 'GET' : 'POST',
+      withCredentials: authenticated,
+    })
+    .catch(() => {
+      throw new DiscoveryError('无法连接服务，请检查网络后重试。')
+    })
+  if (
+    authenticated &&
+    response.status === 409 &&
+    response.data &&
+    typeof response.data === 'object' &&
+    'detail' in response.data &&
+    response.data.detail === 'CALENDAR_FEED_LIMIT'
+  ) {
     throw new DiscoveryError('已达到私有日历上限，请先撤销不再使用的日历。')
   }
   if (authenticated && (response.status === 401 || response.status === 409)) {
@@ -112,6 +154,6 @@ export async function request(path:string, signal: AbortSignal, options: {
 
 export class SessionError extends DiscoveryError {}
 
-export function problem(error:unknown) {
+export function problem(error: unknown) {
   return error instanceof DiscoveryError ? error.message : '数据格式异常，请稍后重试。'
 }

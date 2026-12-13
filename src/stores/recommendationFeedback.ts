@@ -45,10 +45,15 @@ export const useRecommendationFeedbackStore = defineStore('recommendationFeedbac
     return true
   }
 
-  async function load(userId: string | null, ids: readonly string[], signal?: AbortSignal): Promise<void> {
+  async function load(
+    userId: string | null,
+    ids: readonly string[],
+    signal?: AbortSignal,
+  ): Promise<void> {
     if (!userId || consent.userId !== userId || signal?.aborted || !ids.length) return
     // Direct detail visits have no Home composable to bootstrap the grant.
-    if (consent.busy || (consent.settings === undefined && !consent.issue)) await consent.check(userId)
+    if (consent.busy || (consent.settings === undefined && !consent.issue))
+      await consent.check(userId)
     const generation = consent.generation
     if (consent.userId !== userId || signal?.aborted || !generation) return
     if (scope?.userId !== userId) {
@@ -77,7 +82,8 @@ export const useRecommendationFeedbackStore = defineStore('recommendationFeedbac
       confirmedEnabled.value = true
       for (const id of batch) {
         // A confirmed write may have set a newer value while the query was in flight.
-        if (!current.loaded.has(id) && Object.hasOwn(result.items, id)) interests.value[id] = result.items[id]!
+        if (!current.loaded.has(id) && Object.hasOwn(result.items, id))
+          interests.value[id] = result.items[id]!
         current.loaded.add(id)
       }
     } catch (error) {
@@ -94,11 +100,20 @@ export const useRecommendationFeedbackStore = defineStore('recommendationFeedbac
   }
 
   async function save(
-    userId: string, noticeId: string, interest: RecommendationInterest, reasons?: RecommendationDismissalReasons,
+    userId: string,
+    noticeId: string,
+    interest: RecommendationInterest,
+    reasons?: RecommendationDismissalReasons,
   ): Promise<boolean> {
     const current = scope
     const generation = consent.generation
-    if (!generation || current?.userId !== userId || !enabled.value || current.writing.has(noticeId)) return false
+    if (
+      !generation ||
+      current?.userId !== userId ||
+      !enabled.value ||
+      current.writing.has(noticeId)
+    )
+      return false
     current.writing.add(noticeId)
     try {
       await putRecommendationFeedback(userId, noticeId, interest, generation, reasons)

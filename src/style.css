@@ -20,6 +20,12 @@
     -moz-osx-font-smoothing: grayscale;
   }
 
+  :focus-visible {
+    outline: 2px solid rgb(var(--v-theme-primary));
+    outline-offset: 2px;
+    scroll-margin-block: 12px;
+  }
+
   /* ========== 图片安全防爆 ========== */
   img {
     max-width: 100%;

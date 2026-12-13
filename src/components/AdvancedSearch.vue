@@ -28,6 +28,9 @@ export interface SearchFilters {
   isRead: TriStateFilter
   isStarred: TriStateFilter
   tags: string[]
+  sort?: 'latest' | 'relevance' | 'deadline'
+  allSources?: boolean
+  synonyms?: boolean
 }
 
 function emptyFilters(): SearchFilters {
@@ -215,6 +218,24 @@ function resetFilters() {
           closable-chips
           clearable
           class="mb-4"
+        />
+
+        <v-select
+          v-model="filters.sort"
+          label="排序"
+          placeholder="最新发布"
+          :items="[
+            { title: '最新发布', value: 'latest' },
+            { title: '相关度优先', value: 'relevance' },
+            { title: '即将截止', value: 'deadline' },
+          ]"
+        />
+        <v-checkbox v-model="filters.synonyms" label="同时搜索校园常用同义词" hide-details />
+        <v-checkbox
+          v-model="filters.allSources"
+          label="搜索全部来源，不限当前订阅"
+          hide-details
+          class="mb-3"
         />
 
         <!-- 日期范围 -->

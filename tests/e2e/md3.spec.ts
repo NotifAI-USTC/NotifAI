@@ -62,6 +62,13 @@ const notices: NoticeItem[] = Array.from({ length: 8 }, (_, index) => ({
   attachments: [{ name: '课程安排.pdf', url: 'https://www.teach.ustc.edu.cn/files/courses.pdf' }],
 }))
 
+function virtualNotice(id: string) {
+  const match = /^virtual-([1-9]\d*)$/.exec(id)
+  if (!match) return undefined
+  return { ...notices[0], id, title: '虚拟通知 ' + match[1], deadline: null,
+    originUrl: 'https://www.teach.ustc.edu.cn/notice/virtual.html' }
+}
+
 interface ApiState {
   failList: boolean
   failCalendar: boolean
@@ -91,14 +98,27 @@ async function installApi(page: Page): Promise<ApiState> {
   })
   await page.addInitScript(() => {
     window.addEventListener('error', (event) => {
-      void window.__reportMigrationError(event.message)
+        void window.__reportMigrationError(location.hash + ': ' + event.message)
     })
   })
   await page.route('**/api/**', async (route: Route) => {
     const url = new URL(route.request().url())
     const path = url.pathname.replace('/api/', '')
     let response: unknown
-    if (path === 'sources') {
+    if (path === 'auth/session') {
+      await route.fulfill({ status: 401, json: { detail: 'AUTH_REQUIRED' } })
+      return
+    }
+    if (path.startsWith('discovery/related/')) {
+      const id = path.slice('discovery/related/'.length)
+      const item = notices.find((notice) => notice.id === id) ?? virtualNotice(id)
+      if (!item) throw new Error('Unknown related notice in preview')
+      const notice = {
+        ...item, sourceId: item.source === '教务处' ? 'teach' : 'cs', score: 1,
+        matchField: 'title', matchSnippet: item.title, reasons: [], places: [],
+      }
+      response = { notice, timeline: [notice], history: [], differences: [], patterns: [], truncated: false }
+    } else if (path === 'sources') {
       response = [
         { name: '教务处', group: '校级部门', noticeCount: 4 },
         { name: '研究生院', group: '校级部门', noticeCount: 0 },
@@ -127,7 +147,8 @@ async function installApi(page: Page): Promise<ApiState> {
       response = { items: notices.filter((notice) => body.ids.includes(notice.id)), missing: [] }
     } else if (path.startsWith('notices/')) {
       if (path === 'notices/migration-3' && state.pauseDetail) await state.pauseDetail
-      response = notices.find((notice) => notice.id === path.slice('notices/'.length))
+      const id = path.slice('notices/'.length)
+      response = notices.find((notice) => notice.id === id) ?? virtualNotice(id)
     } else if (path === 'notices') {
       state.listUrls.push(url.href)
       if (state.pauseList) await state.pauseList
@@ -269,6 +290,8 @@ for (const width of [320, 390, 768, 960, 1280, 1440]) {
       const problems: string[] = []
       page.on('pageerror', (error) => problems.push(error.message))
       page.on('console', (message) => {
+        // Chromium logs the expected guest response as a network error.
+        if (message.location().url.endsWith('/api/auth/session') && message.text().includes('401 (Unauthorized)')) return
         if (['error', 'warning'].includes(message.type())) problems.push(message.text())
       })
       const state = await installApi(page)
@@ -761,7 +784,6 @@ test('virtual feed loads the next page when the visible rows reach the end', asy
   const total = 75
   const pageSize = 15
   const listPages: number[] = []
-  const base = notices[0]
   await page.route('**/api/notices**', async (route) => {
     const url = new URL(route.request().url())
     if (url.pathname !== '/api/notices') {
@@ -772,13 +794,8 @@ test('virtual feed loads the next page when the visible rows reach the end', asy
     listPages.push(pageNumber)
     const start = (pageNumber - 1) * pageSize
     const items = Array.from({ length: Math.min(pageSize, total - start) }, (_, index) => ({
-      ...base,
-      id: `virtual-${start + index + 1}`,
-      title: `虚拟通知 ${start + index + 1}`,
-      publishDate: '2026-10-12',
-      deadline: null,
+      ...virtualNotice('virtual-' + (start + index + 1)),
       cleanContent: '',
-      originUrl: 'https://www.teach.ustc.edu.cn/notice/virtual.html',
     }))
     await route.fulfill({
       json: { items, total, nextCursor: null, paginationMode: 'offset' },
@@ -891,6 +908,9 @@ test('detail return retains feed filters but switching sections resets the visit
   await page.getByRole('link', { name: '日历', exact: true }).click()
   await expect(page).toHaveURL(/#\/calendar$/)
   await page.getByRole('link', { name: '首页', exact: true }).click()
+  // A fresh visit hides the record just read. The unrestricted stream keeps it.
+  await expectCards(page, [1, 2, 3, 4, 5, 6, 8])
+  await page.getByRole('button', { name: '全部', exact: true }).click()
   await expectCards(page, [1, 2, 3, 4, 5, 6, 7, 8])
   await expect(page.locator('.app-banner').filter({ hasText: '高级搜索已启用' })).toHaveCount(0)
   expect(state.nativeErrors).toEqual([])

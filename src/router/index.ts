@@ -32,6 +32,18 @@ const routes: RouteRecordRaw[] = [
     meta: { title: '个人中心' },
   },
   {
+    path: '/discover',
+    name: 'Discovery',
+    component: () => import('../views/Discovery.vue'),
+    meta: { title: '校园发现' },
+  },
+  {
+    path: '/agenda',
+    name: 'Agenda',
+    component: () => import('../views/Agenda.vue'),
+    meta: { title: '我的待办' },
+  },
+  {
     path: '/calendar',
     name: 'Calendar',
     component: () => import('../views/Calendar.vue'),

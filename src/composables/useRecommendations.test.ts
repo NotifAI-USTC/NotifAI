@@ -12,7 +12,7 @@ import * as api from '../utils/accountApi'
 import { useRecommendations, type RecommendationState } from './useRecommendations'
 
 vi.mock('../utils/accountApi', async (importOriginal) => ({
-  ...await importOriginal<typeof api>(),
+  ...(await importOriginal<typeof api>()),
   getRecommendationSettings: vi.fn(),
   putRecommendationSettings: vi.fn(),
   getRecommendations: vi.fn(),
@@ -44,12 +44,18 @@ beforeEach(() => {
 
 function mountHome() {
   const account = useAccountStore()
-  const wrapper = mount(defineComponent({
-    setup() {
-      home = useRecommendations(computed(() => account.user?.id ?? null), () => '1')
-      return () => h('main')
-    },
-  }), { global: { plugins: [pinia] } })
+  const wrapper = mount(
+    defineComponent({
+      setup() {
+        home = useRecommendations(
+          computed(() => account.user?.id ?? null),
+          () => '1',
+        )
+        return () => h('main')
+      },
+    }),
+    { global: { plugins: [pinia] } },
+  )
   unmount = () => wrapper.unmount()
 }
 

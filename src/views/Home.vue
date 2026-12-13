@@ -11,7 +11,10 @@ import {
 } from 'vue'
 import { onBeforeRouteLeave, useRouter } from 'vue-router'
 import { useAccountStore } from '../stores/account'
-import { RECOMMENDATION_FEEDBACK_BATCH_SIZE, useRecommendationFeedbackStore } from '../stores/recommendationFeedback'
+import {
+  RECOMMENDATION_FEEDBACK_BATCH_SIZE,
+  useRecommendationFeedbackStore,
+} from '../stores/recommendationFeedback'
 import { useUserSettingsStore } from '../stores/userSettings'
 import {
   ApiConfigurationError,
@@ -41,6 +44,9 @@ import AdvancedSearch from '../components/AdvancedSearch.vue'
 import type { SearchFilters, TriStateFilter } from '../components/AdvancedSearch.vue'
 import { useRecommendations } from '../composables/useRecommendations'
 import { useWindowSize } from '../composables/useWindowSize'
+import { useToday } from '../composables/useToday'
+import { loadBatchNotices } from '../composables/useBatchNoticeLoader'
+import { orderFeed } from '../utils/feedOrder'
 import { useVirtualGrid, VIRTUAL_GRID_MIN_ITEMS } from '../composables/useVirtualGrid'
 import { calculateRemainingDays, formatLocalTimestamp } from '../utils/date'
 import { readNoticeFeedCache, writeNoticeFeedCache } from '../utils/noticeFeedCache'
@@ -71,6 +77,11 @@ interface QueryContext {
   isStarred: TriStateFilter
   tags: string[]
   subscribedSources?: string[]
+  sourceIds?: string[]
+  includeUnanalyzed?: boolean
+  sort?: SearchFilters['sort']
+  synonyms?: boolean
+  scope?: string
   blacklistKeywords: string[]
 }
 
@@ -105,7 +116,7 @@ const account = useAccountStore()
 const feedback = useRecommendationFeedbackStore()
 const recommendationUserId = computed(() =>
   store.scopeReady && account.cloudReady && !account.transitioning && !account.loggingOut
-    ? account.user?.id ?? null
+    ? (account.user?.id ?? null)
     : null,
 )
 const {
@@ -114,6 +125,10 @@ const {
   result: recommendationResult,
 } = useRecommendations(recommendationUserId, () => String(account.revision))
 const { width, isMobile } = useWindowSize()
+const today = useToday()
+const allSources = ref(false)
+const restoredPins = ref<NoticeItem[]>([])
+let returnFocusId: string | null = null
 
 const notices = ref<NoticeItem[]>([])
 const searchQuery = ref('')
@@ -137,14 +152,18 @@ const noticeGrid = ref<HTMLElement | null>(null)
 const virtualContainer = ref<HTMLElement | null>(null)
 const pullDistance = ref(0)
 
-const defaultFeed = computed(() => !searchQuery.value?.trim() && !advancedFilters.value)
+const defaultFeed = computed(
+  () => !allSources.value && !searchQuery.value?.trim() && !advancedFilters.value,
+)
 const readIds = computed(() => new Set(store.readIds))
 // 当前卡片保留到下次刷新，便于从详情返回或直接撤销反馈。
 const retainedFeedIds = ref(new Set<string>())
 
 function staysInDefaultFeed({ id }: NoticeItem): boolean {
-  return retainedFeedIds.value.has(id) ||
+  return (
+    retainedFeedIds.value.has(id) ||
     (!readIds.value.has(id) && feedback.interests[id] !== 'not_interested')
+  )
 }
 
 let loadedQueryKey = ''
@@ -171,13 +190,19 @@ function triStateBoolean(value: TriStateFilter): boolean | undefined {
 
 function buildQueryContext(): QueryContext {
   const filters = advancedFilters.value
+  const unrestricted = allSources.value || filters?.allSources
   const subscribedSources =
-    store.subscriptionMode === 'custom' && store.subscribedDepts.length > 0
+    !unrestricted && store.subscriptionMode === 'custom' && store.subscribedDepts.length > 0
       ? Array.from(new Set(store.effectiveSubscribedDepts.map(normalizeNoticeSource)))
       : undefined
   const preferredCategories = store.categoryMode === 'custom' ? [...store.subscribedCategories] : []
   // 打开高级搜索后，其分类选择（包括空数组=全部分类）临时覆盖长期偏好。
-  const selectedCategories = filters ? [...filters.categories] : preferredCategories
+  const selectedCategories = filters
+    ? [...filters.categories]
+    : unrestricted
+      ? []
+      : preferredCategories
+  const sourceIds = store.effectiveSubscribedSourceIds
 
   return {
     keyword: (filters ? filters.keyword : searchQuery.value).trim().toLocaleLowerCase(),
@@ -191,6 +216,14 @@ function buildQueryContext(): QueryContext {
     isStarred: filters?.isStarred ?? 'any',
     tags: filters ? [...filters.tags] : [],
     subscribedSources,
+    sourceIds:
+      sourceIds?.length && sourceIds.length === subscribedSources?.length
+        ? [...sourceIds]
+        : undefined,
+    includeUnanalyzed: !filters && selectedCategories.length ? true : undefined,
+    sort: filters?.sort,
+    synonyms: filters?.synonyms || undefined,
+    scope: store.accountId || (allSources.value ? 'all' : undefined),
     blacklistKeywords: [...store.blacklistKeywords],
   }
 }
@@ -214,7 +247,13 @@ function buildServerParams(
     source: context.source || undefined,
     categories: context.categories.length > 0 ? context.categories : undefined,
     contentType: context.contentType,
-    sources: context.subscribedSources,
+    sources: context.sourceIds ? undefined : context.subscribedSources,
+    sourceIds: context.sourceIds,
+    includeUnanalyzed: context.includeUnanalyzed,
+    sort: context.sort,
+    synonyms: context.synonyms,
+    includeSnippet: context.keyword ? true : undefined,
+    includeTotal: mode === 'cursor' && cursor ? false : undefined,
     dateFrom: context.dateFrom || undefined,
     dateTo: context.dateTo || undefined,
     hasDeadline: context.hasDeadline,
@@ -247,6 +286,7 @@ function matchesLocalFilters(notice: NoticeItem, context: QueryContext): boolean
   if (context.contentType !== undefined && notice.contentType !== context.contentType) return false
   if (
     context.categories.length > 0 &&
+    !(context.includeUnanalyzed && !notice.categories.length) &&
     !context.categories.some((category) => notice.categories.includes(category))
   ) {
     return false
@@ -260,7 +300,9 @@ function matchesLocalFilters(notice: NoticeItem, context: QueryContext): boolean
   if (context.hasDeadline !== undefined && Boolean(notice.deadline) !== context.hasDeadline) {
     return false
   }
-  if (context.subscribedSources && !context.subscribedSources.includes(source)) return false
+  if (context.sourceIds && notice.sourceId) {
+    if (!context.sourceIds.includes(notice.sourceId)) return false
+  } else if (context.subscribedSources && !context.subscribedSources.includes(source)) return false
 
   // keyword 由服务端全文搜索匹配；light 列表不含正文，不能在本地重复判断。
 
@@ -386,6 +428,9 @@ async function fetchPage(
     }
 
     const responseNextCursor = response.nextCursor ?? null
+    const rawCount = response.items.length + (response.invalidItemCount ?? 0)
+    if (cursor && responseNextCursor === cursor) throw new Error('通知分页游标未前进，请刷新重试')
+    const total = response.total ?? loadedTotal.value ?? rawCount
 
     // 若服务端把空游标按旧 offset 请求处理，自动保持兼容；只有拿到
     // nextCursor 才继续使用 cursor 模式。
@@ -393,8 +438,8 @@ async function fetchPage(
       effectiveMode === 'cursor' &&
       cursor === null &&
       responseNextCursor === null &&
-      response.items.length > 0 &&
-      page * PAGE_SIZE < response.total
+      rawCount > 0 &&
+      page * PAGE_SIZE < total
     ) {
       effectiveMode = 'offset'
     }
@@ -406,12 +451,11 @@ async function fetchPage(
       nextCursor: effectiveMode === 'cursor' ? responseNextCursor : null,
       paginationMode: effectiveMode,
       finished:
-        response.items.length === 0 ||
-        (effectiveMode === 'cursor'
+        effectiveMode === 'cursor'
           ? responseNextCursor === null
-          : page * PAGE_SIZE >= response.total),
+          : rawCount === 0 || page * PAGE_SIZE >= total,
       stale: false,
-      total: response.total,
+      total,
       invalidItemCount: response.invalidItemCount ?? 0,
     }
   } catch (error) {
@@ -444,17 +488,21 @@ async function fetchBatch(
 
   const browsingDefault = defaultFeed.value
   const shouldScan = browsingDefault || hasLocalFilters(context)
-  const maxPages = shouldScan ? MAX_PAGES_PER_BATCH : 1
+  // The parser can discard an entire page even when no local filters apply.
+  const maxPages = MAX_PAGES_PER_BATCH
   let cursor = startCursor
   let page = startPage
   let mode = startMode
   let total = 0
+  const visited = new Set<string>()
   let finished = false
   let invalidItemCount = 0
   let pagesFetched = 0
   let items: NoticeItem[] = []
 
   for (; pagesFetched < maxPages; pagesFetched += 1) {
+    if (cursor && visited.has(cursor)) throw new Error('通知分页游标重复，请刷新重试')
+    if (cursor) visited.add(cursor)
     const result = await fetchPage(context, cursor, page, mode, signal)
     if (result.stale) return staleBatchResult(cursor, mode)
 
@@ -463,10 +511,14 @@ async function fetchBatch(
     cursor = result.nextCursor
     mode = result.paginationMode
     page = result.page + 1
-    total = result.total
+    if (!pagesFetched || mode === 'offset') total = result.total
     invalidItemCount += result.invalidItemCount
 
-    if (finished || result.items.some((notice) => !browsingDefault || staysInDefaultFeed(notice))) {
+    if (
+      finished ||
+      (!shouldScan && !result.invalidItemCount) ||
+      result.items.some((notice) => !browsingDefault || staysInDefaultFeed(notice))
+    ) {
       break
     }
   }
@@ -477,7 +529,7 @@ async function fetchBatch(
     nextCursor: mode === 'cursor' ? cursor : null,
     paginationMode: mode,
     finished,
-    scanPaused: shouldScan && !finished && pagesFetched === maxPages,
+    scanPaused: !finished && pagesFetched === maxPages,
     stale: false,
     total,
     invalidItemCount,
@@ -564,7 +616,7 @@ async function loadInitial(options: LoadInitialOptions = {}): Promise<void> {
     // 有缓存或当前数据时保留卡片，网络请求只显示顶部的轻量进度条。
     loading.value = false
     initialLoading.value = false
-    if (force) cacheStatusMessage.value = ''
+    if (force && !showingCachedData) cacheStatusMessage.value = ''
   }
   backgroundRefreshing.value = hasVisibleData
 
@@ -696,7 +748,7 @@ async function refresh(): Promise<void> {
   refreshingQueryKey = queryKey
   requestError.value = ''
 
-  const pending = loadInitial({ force: true })
+  const pending = loadInitial({ force: true, allowCache: true })
   const sequence = loadSequence
   try {
     await pending
@@ -739,8 +791,17 @@ function clearAdvancedSearch(): void {
   refresh()
 }
 
+function selectFeed(all: boolean): void {
+  if (searchTimer) clearTimeout(searchTimer)
+  allSources.value = all
+  searchQuery.value = ''
+  advancedFilters.value = null
+  void refresh()
+}
+
 function goToDetail(id: string): void {
   if (defaultFeed.value) retainedFeedIds.value.add(id)
+  returnFocusId = id
   router.push({ name: 'Detail', params: { id } })
 }
 
@@ -793,49 +854,54 @@ const filteredNotices = computed(() => {
     ? matchingNotices.filter(staysInDefaultFeed)
     : matchingNotices
 
-  // 置顶通知浮动到列表顶部：
-  // 最近置顶的排最前，非置顶项保留服务端顺序（发布日期倒序）。
-  // 仅在 computed 内排序，不改动 notices.value，避免破坏分页一致性 / 重叠检测。
-  const pinnedSet = new Set(store.pinnedIds)
-  if (pinnedSet.size === 0) return visibleNotices
-  const pinnedOrder = new Map(store.pinnedIds.map((id, i) => [id, i]))
-  return [...visibleNotices].sort((a, b) => {
-    const pa = pinnedSet.has(a.id)
-    const pb = pinnedSet.has(b.id)
-    if (pa && pb) {
-      return (pinnedOrder.get(b.id) ?? 0) - (pinnedOrder.get(a.id) ?? 0)
-    }
-    if (pa) return -1
-    if (pb) return 1
-    return 0
-  })
+  return visibleNotices
 })
 
 const showRecommendations = computed(() => recommendationEligible.value && defaultFeed.value)
 const recommendedItems = computed(() => {
   const items = recommendationResult.value?.items ?? []
   const keywords = store.blacklistKeywords
-  return items.filter((notice) =>
-    staysInDefaultFeed(notice) && !isBlacklisted(notice, normalizeNoticeSource(notice.source), keywords),
+  return items.filter(
+    (notice) =>
+      staysInDefaultFeed(notice) &&
+      !isBlacklisted(notice, normalizeNoticeSource(notice.source), keywords),
   )
 })
 
 /** 首页统一列表：置顶在前，其次推荐通知，最后普通通知；同一通知只出现一次。 */
 const displayNotices = computed(() => {
-  if (!showRecommendations.value) return filteredNotices.value
-  const recommended = recommendedItems.value
-  if (!recommended.length) return filteredNotices.value
-  // filteredNotices 已把置顶项排到最前，这里只需把它们与推荐项分开。
-  const pinnedIds = new Set(store.pinnedIds)
-  const recommendedIds = new Set(recommended.map(({ id }) => id))
-  const pinned = filteredNotices.value.filter(({ id }) => pinnedIds.has(id))
-  const rest = filteredNotices.value.filter(({ id }) => !pinnedIds.has(id))
-  return [
-    ...pinned,
-    ...recommended.filter(({ id }) => !pinnedIds.has(id)),
-    ...rest.filter(({ id }) => !recommendedIds.has(id)),
-  ]
+  const pins = defaultFeed.value
+    ? restoredPins.value.filter(
+        (item) => !isBlacklisted(item, normalizeNoticeSource(item.source), store.blacklistKeywords),
+      )
+    : []
+  return orderFeed(
+    filteredNotices.value,
+    showRecommendations.value ? recommendedItems.value : [],
+    pins,
+    store.pinnedIds,
+  )
 })
+
+watch(
+  () => JSON.stringify([store.accountId, store.pinnedIds]),
+  async (_, __, onCleanup) => {
+    restoredPins.value = []
+    if (!store.pinnedIds.length) return
+    const controller = new AbortController()
+    onCleanup(() => controller.abort())
+    try {
+      const result = await loadBatchNotices(store.pinnedIds.slice(-500), {
+        signal: controller.signal,
+        light: true,
+      })
+      if (!controller.signal.aborted) restoredPins.value = result.items
+    } catch (error) {
+      if (!controller.signal.aborted) console.warn('[NotifAI] 置顶通知暂时无法恢复', error)
+    }
+  },
+  { immediate: true },
+)
 
 /** 基于已加载数据的轻量统计（本地兜底，诚实标注口径）。 */
 const localStats = computed(() => {
@@ -844,7 +910,7 @@ const localStats = computed(() => {
   let ddlSoon = 0
   for (const notice of loaded) {
     if (!notice.deadline) continue
-    const days = calculateRemainingDays(notice.deadline)
+    const days = calculateRemainingDays(notice.deadline, today.value)
     if (days !== null && days >= 0 && days <= 7) ddlSoon += 1
   }
   return { loaded: loaded.length, sources, ddlSoon }
@@ -858,7 +924,6 @@ const displayStats = computed(() => {
 const virtualColumns = computed(() => {
   if (width.value >= 1280) return 4
   if (width.value >= 960) return 3
-  if (width.value >= 600) return 2
   return 1
 })
 const virtualEnabled = computed(
@@ -898,7 +963,7 @@ async function loadRenderedFeedback(): Promise<void> {
   const userId = recommendationUserId.value
   const ids = renderedFeedbackIds.value
   if (!pageActive || !userId || !ids.length) return
-  const { signal } = feedbackLoadController ??= new AbortController()
+  const { signal } = (feedbackLoadController ??= new AbortController())
   const size = RECOMMENDATION_FEEDBACK_BATCH_SIZE
   for (let start = 0; start < ids.length; start += size) {
     await feedback.load(userId, ids.length <= size ? ids : ids.slice(start, start + size), signal)
@@ -933,31 +998,42 @@ async function keepReadingPosition(anchorId: string, anchorOffset: number): Prom
     await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
     const grid = noticeGrid.value
     if (token !== scrollAnchorToken || !pageActive || !grid) return
-    const anchor = Array.from(grid.querySelectorAll<HTMLElement>('.notice-card[data-notice-id]'))
-      .find((element) => element.dataset.noticeId === anchorId)
+    const anchor = Array.from(
+      grid.querySelectorAll<HTMLElement>('.notice-card[data-notice-id]'),
+    ).find((element) => element.dataset.noticeId === anchorId)
     if (!anchor) return
-    const drift = anchor.getBoundingClientRect().top - grid.getBoundingClientRect().top - anchorOffset
+    const drift =
+      anchor.getBoundingClientRect().top - grid.getBoundingClientRect().top - anchorOffset
     if (Math.abs(drift) < 1) return
     grid.scrollTop = Math.max(0, grid.scrollTop + drift)
   }
 }
 
-watch(displayNotices, (next, previous) => {
-  const grid = noticeGrid.value
-  if (!grid || !pageActive || !previous.length || grid.scrollTop <= 0) return
-  if (next[0]?.id === previous[0]?.id) return
-  const gridTop = grid.getBoundingClientRect().top
-  const anchor = Array.from(grid.querySelectorAll<HTMLElement>('.notice-card[data-notice-id]'))
-    .find((element) => element.getBoundingClientRect().bottom > gridTop)
-  if (!anchor?.dataset.noticeId) return
-  void keepReadingPosition(anchor.dataset.noticeId, anchor.getBoundingClientRect().top - gridTop)
-}, { flush: 'pre' })
+watch(
+  displayNotices,
+  (next, previous) => {
+    const grid = noticeGrid.value
+    if (!grid || !pageActive || !previous.length || grid.scrollTop <= 0) return
+    if (next[0]?.id === previous[0]?.id) return
+    const gridTop = grid.getBoundingClientRect().top
+    const anchor = Array.from(
+      grid.querySelectorAll<HTMLElement>('.notice-card[data-notice-id]'),
+    ).find((element) => element.getBoundingClientRect().bottom > gridTop)
+    if (!anchor?.dataset.noticeId) return
+    void keepReadingPosition(anchor.dataset.noticeId, anchor.getBoundingClientRect().top - gridTop)
+  },
+  { flush: 'pre' },
+)
 
-watch(recommendationUserId, () => {
-  stopFeedbackLoads()
-  retainedFeedIds.value.clear()
-  feedback.reset()
-}, { flush: 'sync' })
+watch(
+  recommendationUserId,
+  () => {
+    stopFeedbackLoads()
+    retainedFeedIds.value.clear()
+    feedback.reset()
+  },
+  { flush: 'sync' },
+)
 watch(renderedFeedbackIds, () => void loadRenderedFeedback(), { flush: 'post', immediate: true })
 watch(recommendationConsent, (consent) => {
   if (consent !== null && feedback.invalidateConsent(consent)) {
@@ -1043,7 +1119,7 @@ async function loadUrgentDeadlines(): Promise<void> {
 }
 
 watch(
-  () => store.subscriptionMode,
+  () => [store.subscriptionMode, store.accountId],
   () => {
     refresh()
     void loadUrgentDeadlines()
@@ -1054,7 +1130,7 @@ watch(
 // subscribedDepts / blacklistKeywords 的数组引用（内容相同），若直接监听引用，
 // 收藏/置顶/加标签等无关操作也会触发 refresh 导致首页重新加载。
 watch(
-  () => store.subscribedDepts.join('\u0000'),
+  () => JSON.stringify([store.effectiveSubscribedDepts, store.effectiveSubscribedSourceIds]),
   () => {
     refresh()
     void loadUrgentDeadlines()
@@ -1082,6 +1158,8 @@ watch(
   },
 )
 
+watch(today, () => void loadUrgentDeadlines())
+
 onBeforeRouteLeave(() => {
   savedScrollTop = noticeGrid.value?.scrollTop ?? 0
 })
@@ -1098,6 +1176,17 @@ onActivated(async () => {
   await nextTick()
   if (!pageActive || !noticeGrid.value) return
   noticeGrid.value.scrollTop = savedScrollTop
+  if (returnFocusId) {
+    // Restore the viewport, not the virtual overscan row which received the click.
+    if (virtualEnabled.value) await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+    if (!pageActive) return
+    const cards = noticeGrid.value?.querySelectorAll<HTMLElement>('[data-notice-id]') ?? []
+    Array.from(cards)
+      .find((card) => card.dataset.noticeId === returnFocusId)
+      ?.querySelector<HTMLElement>('.notice-card__open')
+      ?.focus({ preventScroll: true })
+    returnFocusId = null
+  }
   void loadRenderedFeedback()
 })
 
@@ -1128,6 +1217,7 @@ onBeforeUnmount(() => {
         v-model="searchQuery"
         prepend-inner-icon="$magnify"
         placeholder="搜索通知..."
+        aria-label="搜索通知"
         hide-details
         density="compact"
         variant="outlined"
@@ -1146,6 +1236,24 @@ onBeforeUnmount(() => {
         <v-icon>$filterVariant</v-icon>
       </v-btn>
     </v-toolbar>
+
+    <nav aria-label="信息流范围" class="d-flex align-center ga-1 px-3 py-1">
+      <v-btn
+        size="small"
+        :aria-pressed="!allSources"
+        :variant="allSources ? 'text' : 'tonal'"
+        @click="selectFeed(false)"
+        >关注</v-btn
+      >
+      <v-btn
+        size="small"
+        :aria-pressed="allSources"
+        :variant="allSources ? 'tonal' : 'text'"
+        @click="selectFeed(true)"
+        >全部</v-btn
+      >
+      <v-btn size="small" variant="text" @click="router.push('/discover')">发现</v-btn>
+    </nav>
 
     <!-- 紧急 DDL 提示条：由轻量截止日期端点独立加载 -->
     <DdlNoticeBar :notices="visibleUrgentDeadlines" />
@@ -1313,6 +1421,9 @@ onBeforeUnmount(() => {
             >
               <NoticeCard
                 :notice="notice"
+                :recommendation-reason="
+                  showRecommendations ? recommendationResult?.reasons.get(notice.id) : undefined
+                "
                 :is-read="store.isRead(notice.id)"
                 :show-read-action="false"
                 :feedback-enabled="feedback.enabled"
@@ -1338,6 +1449,9 @@ onBeforeUnmount(() => {
         >
           <NoticeCard
             :notice="notice"
+            :recommendation-reason="
+              showRecommendations ? recommendationResult?.reasons.get(notice.id) : undefined
+            "
             :is-read="store.isRead(notice.id)"
             :show-read-action="false"
             :feedback-enabled="feedback.enabled"
@@ -1386,6 +1500,19 @@ onBeforeUnmount(() => {
       >
         <v-icon size="64" color="grey">$inboxOutline</v-icon>
         <v-card-title class="text-medium-emphasis">暂无通知</v-card-title>
+        <p class="text-body-medium">
+          {{ buildQueryContext().subscribedSources?.length ?? '全部' }} 个来源 ·
+          {{ buildQueryContext().categories.length || '全部' }} 个分类 ·
+          {{ store.blacklistKeywords.length }} 个屏蔽词
+        </p>
+        <p v-if="defaultFeed">已读通知默认隐藏；待分析通知仍可查看。</p>
+        <v-btn
+          v-if="!allSources || advancedFilters || searchQuery"
+          variant="tonal"
+          @click="selectFeed(true)"
+          >清除筛选，查看全部来源</v-btn
+        >
+        <v-btn variant="text" @click="router.push('/user/subscription')">检查订阅与屏蔽</v-btn>
       </v-card>
     </div>
 
@@ -1404,7 +1531,8 @@ onBeforeUnmount(() => {
 <style scoped>
 @layer notifai-components {
   .home-page {
-    height: 100vh;
+    height: calc(100vh - var(--v-layout-bottom, 0px));
+    height: calc(100dvh - var(--v-layout-bottom, 0px));
     display: flex;
     flex-direction: column;
     background: rgb(var(--v-theme-background));
@@ -1441,6 +1569,7 @@ onBeforeUnmount(() => {
     flex: 1;
     overflow-y: auto;
     overscroll-behavior-y: contain;
+    scroll-padding-block: 12px;
   }
 
   .pull-indicator {

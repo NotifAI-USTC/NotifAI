@@ -81,6 +81,7 @@ function createTestRouter() {
 const slotStub = { template: '<div><slot /></div>' }
 
 const componentStubs = {
+  AnalysisPanel: false,
   AppBanner: {
     template: '<div v-bind="$attrs"><slot /><slot name="prepend" /><slot name="append" /></div>',
   },

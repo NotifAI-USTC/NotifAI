@@ -2,7 +2,12 @@ import { defineStore } from 'pinia'
 import { computed, onScopeDispose, ref, shallowRef } from 'vue'
 import * as api from '../utils/accountApi'
 import * as privacy from '../utils/accountPrivacy'
-import { defaultCloudSettings, parseCloudSettings, resolveCloudSources, type CloudSettings } from '../utils/cloudSettings'
+import {
+  defaultCloudSettings,
+  parseCloudSettings,
+  resolveCloudSources,
+  type CloudSettings,
+} from '../utils/cloudSettings'
 import { planCloudMerge, type MergeSide } from '../utils/cloudMerge'
 import { isRecord } from './settingsPersistence'
 
@@ -95,7 +100,10 @@ export const useAccountStore = defineStore('account', () => {
     }
   }
 
-  function retire({ broadcast = false, notice }: { broadcast?: boolean; notice?: PageNotice } = {}) {
+  function retire({
+    broadcast = false,
+    notice,
+  }: { broadcast?: boolean; notice?: PageNotice } = {}) {
     if (lifetime.signal.aborted) return
     if (!broadcast && unsynced.value) notice = 'discarded'
     if (notice) {
@@ -118,7 +126,10 @@ export const useAccountStore = defineStore('account', () => {
   }
 
   function handleIdentityError(error: unknown): boolean {
-    if (error instanceof api.AccountApiError && (error.code === 'AUTH_REQUIRED' || error.code === 'ACCOUNT_CHANGED')) {
+    if (
+      error instanceof api.AccountApiError &&
+      (error.code === 'AUTH_REQUIRED' || error.code === 'ACCOUNT_CHANGED')
+    ) {
       if (!lifetime.signal.aborted) retire()
       return true
     }
@@ -195,7 +206,11 @@ export const useAccountStore = defineStore('account', () => {
   }
 
   function changeSession(change: () => Promise<void>): Promise<void> {
-    sessionMutation = Promise.resolve().then(change).finally(() => { sessionMutation = undefined })
+    sessionMutation = Promise.resolve()
+      .then(change)
+      .finally(() => {
+        sessionMutation = undefined
+      })
     return sessionMutation
   }
 
@@ -211,8 +226,13 @@ export const useAccountStore = defineStore('account', () => {
         })
       }
     } catch (error) {
-      if (acquired || signal.aborted || !(error instanceof DOMException) ||
-        (error.name !== 'SecurityError' && error.name !== 'NotSupportedError')) throw error
+      if (
+        acquired ||
+        signal.aborted ||
+        !(error instanceof DOMException) ||
+        (error.name !== 'SecurityError' && error.name !== 'NotSupportedError')
+      )
+        throw error
     }
     // Older or restricted contexts still recheck before writing, without cross-tab exclusion.
     await write()
@@ -220,21 +240,28 @@ export const useAccountStore = defineStore('account', () => {
 
   async function establishSession(write: (signal: AbortSignal) => Promise<void>): Promise<void> {
     const signal = lifetime.signal
-    if (user.value || sessionMutation || signal.aborted) throw new api.AccountApiError('ACCOUNT_CHANGED')
-    await changeSession(() => withSessionWriteLock(async () => {
-      if (signal.aborted) return
-      // The preceding writer's Set-Cookie is now visible to this session check.
-      const current = await api.getSession(signal)
-      if (signal.aborted) return
-      if (current) {
-        retire()
-        return
-      }
-      await write(signal)
-    }))
+    if (user.value || sessionMutation || signal.aborted)
+      throw new api.AccountApiError('ACCOUNT_CHANGED')
+    await changeSession(() =>
+      withSessionWriteLock(async () => {
+        if (signal.aborted) return
+        // The preceding writer's Set-Cookie is now visible to this session check.
+        const current = await api.getSession(signal)
+        if (signal.aborted) return
+        if (current) {
+          retire()
+          return
+        }
+        await write(signal)
+      }),
+    )
   }
 
-  async function signIn(username: string, password: string, candidate: CloudSettings): Promise<void> {
+  async function signIn(
+    username: string,
+    password: string,
+    candidate: CloudSettings,
+  ): Promise<void> {
     await establishSession(async (signal) => {
       const loggedIn = await api.login(username, password, signal)
       if (signal.aborted) return
@@ -242,7 +269,10 @@ export const useAccountStore = defineStore('account', () => {
       try {
         if (JSON.stringify(candidate) !== JSON.stringify(defaultCloudSettings())) {
           const settings = parseCloudSettings(candidate)
-          window.sessionStorage.setItem(IMPORT_KEY, JSON.stringify({ userId: loggedIn.id, settings }))
+          window.sessionStorage.setItem(
+            IMPORT_KEY,
+            JSON.stringify({ userId: loggedIn.id, settings }),
+          )
         } else {
           dismissImport()
         }
@@ -263,8 +293,11 @@ export const useAccountStore = defineStore('account', () => {
         if (index !== -1) {
           const anchor = url.hash.indexOf('#', index + 1)
           const end = anchor === -1 ? url.hash.length : anchor
-          const search = url.hash.slice(index + 1, end).split('&')
-            .filter((part) => part && !new URLSearchParams(part).has('sso')).join('&')
+          const search = url.hash
+            .slice(index + 1, end)
+            .split('&')
+            .filter((part) => part && !new URLSearchParams(part).has('sso'))
+            .join('&')
           url.hash = url.hash.slice(0, index) + (search ? `?${search}` : '') + url.hash.slice(end)
           window.history.replaceState(window.history.state, '', url)
         }
@@ -277,7 +310,14 @@ export const useAccountStore = defineStore('account', () => {
 
   async function signOut(): Promise<void> {
     const current = user.value
-    if (!current || managing.value || loggingOut.value || sessionMutation || lifetime.signal.aborted) return
+    if (
+      !current ||
+      managing.value ||
+      loggingOut.value ||
+      sessionMutation ||
+      lifetime.signal.aborted
+    )
+      return
     loggingOut.value = true
     await changeSession(async () => {
       try {
@@ -302,7 +342,14 @@ export const useAccountStore = defineStore('account', () => {
   async function manage<T>(action: (id: string, signal: AbortSignal) => Promise<T>): Promise<T> {
     const id = user.value?.id
     const { signal } = lifetime
-    if (!id || !cloudReady.value || signal.aborted || loggingOut.value || sessionMutation || managing.value) {
+    if (
+      !id ||
+      !cloudReady.value ||
+      signal.aborted ||
+      loggingOut.value ||
+      sessionMutation ||
+      managing.value
+    ) {
       throw new api.AccountApiError('ACCOUNT_CHANGED')
     }
     managing.value = true
@@ -329,27 +376,38 @@ export const useAccountStore = defineStore('account', () => {
 
   async function deleteSelf(confirmation: string) {
     const proof = deletion
-    if (!proof || confirmation !== 'DELETE' || proof.userId !== user.value?.id ||
-        Date.parse(proof.expiresAt) <= Date.now() || unsynced.value) {
+    if (
+      !proof ||
+      confirmation !== 'DELETE' ||
+      proof.userId !== user.value?.id ||
+      Date.parse(proof.expiresAt) <= Date.now() ||
+      unsynced.value
+    ) {
       throw new privacy.PrivacyError('DELETE_CONFIRMATION_REQUIRED')
     }
     deletion = null
     await manage(async (id, signal) => {
       loggingOut.value = true
       try {
-        await changeSession(() => withSessionWriteLock(async () => {
-          if (signal.aborted) return
-          await privacy.deleteAccount(id, signal, proof.challenge)
-          if (signal.aborted) return
-          dismissImport()
-          try {
-            for (const key of ['notifai-account-device', 'notifai-recommendation-mode', 'notifai-subscriptions:v1']) {
-              window.localStorage.removeItem(`${key}:${id}`)
+        await changeSession(() =>
+          withSessionWriteLock(async () => {
+            if (signal.aborted) return
+            await privacy.deleteAccount(id, signal, proof.challenge)
+            if (signal.aborted) return
+            dismissImport()
+            try {
+              for (const key of [
+                'notifai-account-device',
+                'notifai-recommendation-mode',
+                'notifai-subscriptions:v1',
+              ]) {
+                window.localStorage.removeItem(`${key}:${id}`)
+              }
+            } catch {
+              // Server-side deletion has committed, even if local storage is blocked.
             }
-          } catch {
-            // Server-side deletion has committed, even if local storage is blocked.
-          }
-        }))
+          }),
+        )
       } finally {
         loggingOut.value = false
       }
@@ -383,7 +441,14 @@ export const useAccountStore = defineStore('account', () => {
   }
 
   async function importLocal(settings: CloudSettings): Promise<void> {
-    if (!importCandidate.value || revision.value !== 0 || unsynced.value || loadingCloud.value || loggingOut.value) return
+    if (
+      !importCandidate.value ||
+      revision.value !== 0 ||
+      unsynced.value ||
+      loadingCloud.value ||
+      loggingOut.value
+    )
+      return
     scheduleSave(settings)
     clearTimeout(timer)
     timer = undefined
@@ -420,14 +485,26 @@ export const useAccountStore = defineStore('account', () => {
   async function flush(): Promise<void> {
     const pending = draft.value
     if (
-      !pending || !user.value || timer !== undefined || saving.value || loggingOut.value ||
-      lifetime.signal.aborted || syncStatus.value === 'conflict' || syncStatus.value === 'dirty'
-    ) return
+      !pending ||
+      !user.value ||
+      timer !== undefined ||
+      saving.value ||
+      loggingOut.value ||
+      lifetime.signal.aborted ||
+      syncStatus.value === 'conflict' ||
+      syncStatus.value === 'dirty'
+    )
+      return
     const expected = revision.value
     syncStatus.value = 'saving'
     saving.value = true
     try {
-      const result = await api.putCloudSettings(user.value.id, expected, pending.settings, lifetime.signal)
+      const result = await api.putCloudSettings(
+        user.value.id,
+        expected,
+        pending.settings,
+        lifetime.signal,
+      )
       if (lifetime.signal.aborted) return
       if (!result.settings || JSON.stringify(result.settings) !== pending.key) {
         throw new api.AccountApiError('INVALID_RESPONSE')
@@ -480,7 +557,14 @@ export const useAccountStore = defineStore('account', () => {
   }
 
   async function overwriteCloud(): Promise<void> {
-    if (syncStatus.value !== 'conflict' || !conflictVersion.value || loadingCloud.value || saving.value || loggingOut.value) return
+    if (
+      syncStatus.value !== 'conflict' ||
+      !conflictVersion.value ||
+      loadingCloud.value ||
+      saving.value ||
+      loggingOut.value
+    )
+      return
     accept(conflictVersion.value)
     conflictVersion.value = null
     syncStatus.value = 'saving'
@@ -493,13 +577,27 @@ export const useAccountStore = defineStore('account', () => {
     return planCloudMerge(
       resolveCloudSources(versions.base, resolve),
       resolveCloudSources(versions.local, resolve),
-      resolveCloudSources(versions.remote, resolve), side,
+      resolveCloudSources(versions.remote, resolve),
+      side,
     )
   }
 
-  function mergeConflict(versions: typeof conflict.value, resolve: (name: string) => string, side?: MergeSide) {
-    if (!versions || versions !== conflict.value || !conflictVersion.value || syncStatus.value !== 'conflict' ||
-        loadingCloud.value || saving.value || loggingOut.value || lifetime.signal.aborted) return null
+  function mergeConflict(
+    versions: typeof conflict.value,
+    resolve: (name: string) => string,
+    side?: MergeSide,
+  ) {
+    if (
+      !versions ||
+      versions !== conflict.value ||
+      !conflictVersion.value ||
+      syncStatus.value !== 'conflict' ||
+      loadingCloud.value ||
+      saving.value ||
+      loggingOut.value ||
+      lifetime.signal.aborted
+    )
+      return null
     const settings = previewMerge(resolve, side)?.settings
     if (!settings) return null
     // Advance the merge base before retrying. A second 412 must rebase against
@@ -528,14 +626,43 @@ export const useAccountStore = defineStore('account', () => {
   })
 
   return {
-    user, cloudReady, initialSettings, revision, startupUnavailable, loginDialogOpen,
-    syncStatus, unsynced, loadingCloud, loggingOut, conflictReadable, transitioning, pageNotice,
-    importCandidate, dismissImport, importLocal, signIn, signOut, checkSession, notifySessionChange,
+    user,
+    cloudReady,
+    initialSettings,
+    revision,
+    startupUnavailable,
+    loginDialogOpen,
+    syncStatus,
+    unsynced,
+    loadingCloud,
+    loggingOut,
+    conflictReadable,
+    transitioning,
+    pageNotice,
+    importCandidate,
+    dismissImport,
+    importLocal,
+    signIn,
+    signOut,
+    checkSession,
+    notifySessionChange,
     registerWithOidc,
     sessionChangeKey: SESSION_CHANGE_KEY,
-    bootstrap, scheduleSave, retrySave, useCloudVersion, fetchConflict, overwriteCloud,
-    conflict, previewMerge, mergeConflict,
-    managing, beginDelete, deleteSelf, cancelDelete: () => { deletion = null },
+    bootstrap,
+    scheduleSave,
+    retrySave,
+    useCloudVersion,
+    fetchConflict,
+    overwriteCloud,
+    conflict,
+    previewMerge,
+    mergeConflict,
+    managing,
+    beginDelete,
+    deleteSelf,
+    cancelDelete: () => {
+      deletion = null
+    },
     exportAccount: () => manage(privacy.exportAccount),
     listSessions: () => manage(privacy.getSessions),
     revokeOthers: () => manage(privacy.revokeOthers),

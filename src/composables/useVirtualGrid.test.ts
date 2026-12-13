@@ -65,14 +65,16 @@ describe('useVirtualGrid', () => {
     const columns = ref(4)
     const scope = effectScope()
     onTestFinished(() => scope.stop())
-    const grid = scope.run(() => useVirtualGrid({
-      items: ref(Array.from({ length: 300 }, (_, i) => makeNotice(i))),
-      columns,
-      scrollElement: ref(scroller),
-      container: ref(container),
-      estimateRowHeight: 100,
-      overscan: 3,
-    }))!
+    const grid = scope.run(() =>
+      useVirtualGrid({
+        items: ref(Array.from({ length: 300 }, (_, i) => makeNotice(i))),
+        columns,
+        scrollElement: ref(scroller),
+        container: ref(container),
+        estimateRowHeight: 100,
+        overscan: 3,
+      }),
+    )!
     await nextTick()
     await nextTick()
     const virtualizer = grid.virtualizer.value

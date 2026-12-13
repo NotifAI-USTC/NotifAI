@@ -86,10 +86,33 @@ export interface OnboardingConfig {
 export const ACCOUNT_STARTUP_READY: InjectionKey<Ref<boolean>> = Symbol('accountStartupReady')
 
 export const STAGE_THEMES = [
-  { id: 'freshman', name: '新生', categories: ['enrollment', 'logistics', 'course_selection', 'exam', 'scholarship', 'campus_event'] },
-  { id: 'graduation', name: '毕业季', categories: ['graduation', 'internship_job', 'admin', 'logistics'] },
-  { id: 'research', name: '科研', categories: ['research', 'academic_lecture', 'competition', 'abroad'] },
-] as const satisfies readonly { id: string; name: string; categories: readonly NoticeCategoryKey[] }[]
+  {
+    id: 'freshman',
+    name: '新生',
+    categories: [
+      'enrollment',
+      'logistics',
+      'course_selection',
+      'exam',
+      'scholarship',
+      'campus_event',
+    ],
+  },
+  {
+    id: 'graduation',
+    name: '毕业季',
+    categories: ['graduation', 'internship_job', 'admin', 'logistics'],
+  },
+  {
+    id: 'research',
+    name: '科研',
+    categories: ['research', 'academic_lecture', 'competition', 'abroad'],
+  },
+] as const satisfies readonly {
+  id: string
+  name: string
+  categories: readonly NoticeCategoryKey[]
+}[]
 
 export const ONBOARDING_FLAG_STORAGE_KEY = 'notifai_has_onboarded'
 export const ONBOARDING_IDENTITY_STORAGE_KEY = 'notifai_user_identity'
@@ -221,22 +244,35 @@ export const useUserSettingsStore = defineStore('userSettings', () => {
   const catalog = useSourceSubscriptions(subscribedDepts)
   const subscribedChannels = computed({
     get: () => [...new Set(catalog.rows.value.map(({ name }) => name))],
-    set: (value: string[]) => { subscribedDepts.value = value },
+    set: (value: string[]) => {
+      subscribedDepts.value = value
+    },
   })
-  const unavailableSubscriptions = computed(() => catalog.rows.value
-    .filter(({ active }) => !active).map(({ name }) => name))
-  const effectiveSources = computed(() => subscriptionMode.value === 'custom'
-    ? catalog.rows.value.filter(({ active }) => active) : [])
-  const effectiveSubscribedDepts = computed(() => [...new Set(effectiveSources.value.map(({ name }) => name))])
-  const effectiveSubscribedSourceIds = computed(() => [...new Set(effectiveSources.value.map(({ id }) => id).filter(Boolean))])
-  const subscribedSourceIds = computed(() => [...new Set(catalog.records.value.map(({ id }) => id))])
+  const unavailableSubscriptions = computed(() =>
+    catalog.rows.value.filter(({ active }) => !active).map(({ name }) => name),
+  )
+  const effectiveSources = computed(() =>
+    subscriptionMode.value === 'custom' ? catalog.rows.value.filter(({ active }) => active) : [],
+  )
+  const effectiveSubscribedDepts = computed(() => [
+    ...new Set(effectiveSources.value.map(({ name }) => name)),
+  ])
+  const effectiveSubscribedSourceIds = computed(() => [
+    ...new Set(effectiveSources.value.map(({ id }) => id).filter(Boolean)),
+  ])
+  const subscribedSourceIds = computed(() => [
+    ...new Set(catalog.records.value.map(({ id }) => id)),
+  ])
 
   // Temporary overlays never enter the guest journal, export or cloud draft.
-  const stageTheme = ref<typeof STAGE_THEMES[number] | null>(null)
-  const visibleCategoryMode = computed(() => stageTheme.value ? 'custom' : categoryMode.value)
-  const visibleCategories = computed(() => stageTheme.value
-    ? [...stageTheme.value.categories] as NoticeCategoryKey[] : subscribedCategories.value)
-  function setStageTheme(id: typeof STAGE_THEMES[number]['id'] | null) {
+  const stageTheme = ref<(typeof STAGE_THEMES)[number] | null>(null)
+  const visibleCategoryMode = computed(() => (stageTheme.value ? 'custom' : categoryMode.value))
+  const visibleCategories = computed(() =>
+    stageTheme.value
+      ? ([...stageTheme.value.categories] as NoticeCategoryKey[])
+      : subscribedCategories.value,
+  )
+  function setStageTheme(id: (typeof STAGE_THEMES)[number]['id'] | null) {
     if (!scopeReady.value || awaitingCloud || account.transitioning) return
     stageTheme.value = STAGE_THEMES.find((theme) => theme.id === id) ?? null
   }
@@ -320,7 +356,10 @@ export const useUserSettingsStore = defineStore('userSettings', () => {
 
   function persistAccountSettings(deviceOnly = false): boolean {
     if (!deviceKey || account.transitioning || account.user?.id !== accountId.value) return false
-    if (!deviceOnly) account.scheduleSave(projectCloudSettings({ ...currentSettings(), subscribedDepts: subscribedChannels.value }))
+    if (!deviceOnly)
+      account.scheduleSave(
+        projectCloudSettings({ ...currentSettings(), subscribedDepts: subscribedChannels.value }),
+      )
     const raw = serializeDeviceSettings()
     if (raw === deviceBaseline) return true
     try {
@@ -993,7 +1032,13 @@ export const useUserSettingsStore = defineStore('userSettings', () => {
   }
 
   function applyCloudSettings(settings: CloudSettings): void {
-    if (!deviceKey || awaitingCloud || account.transitioning || account.user?.id !== accountId.value) return
+    if (
+      !deviceKey ||
+      awaitingCloud ||
+      account.transitioning ||
+      account.user?.id !== accountId.value
+    )
+      return
     if (!catalog.live.value) registerSources(settings.subscribedDepts)
     applyPreferenceFields(settings)
   }
@@ -1257,11 +1302,10 @@ export const useUserSettingsStore = defineStore('userSettings', () => {
 
     // Unavailable subscriptions are not toggleable from the catalog, but the
     // subscription page must still let the user remove them.
-    if (
-      subscriptionMode.value === 'custom' &&
-      subscribedChannels.value.includes(normalizedDept)
-    ) {
-      subscribedDepts.value = subscribedDepts.value.filter((source) => catalog.resolve(source).name !== normalizedDept)
+    if (subscriptionMode.value === 'custom' && subscribedChannels.value.includes(normalizedDept)) {
+      subscribedDepts.value = subscribedDepts.value.filter(
+        (source) => catalog.resolve(source).name !== normalizedDept,
+      )
       if (subscribedDepts.value.length === 0) subscriptionMode.value = 'all'
       persist()
       return
@@ -1270,7 +1314,9 @@ export const useUserSettingsStore = defineStore('userSettings', () => {
     if (!catalog.available.value.has(normalizedDept)) return
     if (subscriptionMode.value === 'all') {
       subscriptionMode.value = 'custom'
-      subscribedDepts.value = [...catalog.available.value.keys()].filter((name) => name !== normalizedDept)
+      subscribedDepts.value = [...catalog.available.value.keys()].filter(
+        (name) => name !== normalizedDept,
+      )
       if (!subscribedDepts.value.length) subscriptionMode.value = 'all'
       persist()
       return
@@ -1709,7 +1755,8 @@ export const useUserSettingsStore = defineStore('userSettings', () => {
   }
 
   watch(catalog.records, () => {
-    if (scopeReady.value && !awaitingCloud && !storageReadOnly && !account.transitioning) catalog.persist()
+    if (scopeReady.value && !awaitingCloud && !storageReadOnly && !account.transitioning)
+      catalog.persist()
   })
 
   if (startup && !startup.value) watch(startup, initializeScope, { once: true })

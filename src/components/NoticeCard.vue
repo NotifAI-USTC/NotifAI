@@ -108,11 +108,22 @@ function removeTag(tag: string) {
 
       <!-- AI 摘要 -->
       <v-card-subtitle class="notice-summary text-body-medium pa-0 mb-3">
-        {{ notice.aiSummary || '暂无 AI 摘要' }}
+        {{
+          notice.matchSnippet ||
+          notice.aiSummary ||
+          (notice.analysisStatus === 'pending' ? '待分析 · 可直接阅读原文' : '暂无 AI 摘要')
+        }}
       </v-card-subtitle>
     </div>
 
     <v-card-text class="pt-0">
+      <p v-if="notice.matchSnippet && notice.matchField" class="text-body-small mb-2">
+        匹配{{
+          { title: '标题', source: '来源', aiSummary: '摘要', cleanContent: '正文' }[
+            notice.matchField
+          ]
+        }}
+      </p>
       <p v-if="recommendationReason" class="text-body-small text-primary mb-2">
         推荐理由：{{ reasonLabels[recommendationReason] }}
       </p>
@@ -184,7 +195,9 @@ function removeTag(tag: string) {
         aria-label="感兴趣"
         @click.stop="emit('interest', notice.id, 'interested')"
       >
-        <v-icon aria-hidden="true">{{ interest === 'interested' ? '$thumbUp' : '$thumbUpOutline' }}</v-icon>
+        <v-icon aria-hidden="true">{{
+          interest === 'interested' ? '$thumbUp' : '$thumbUpOutline'
+        }}</v-icon>
         <v-tooltip activator="parent" location="top">感兴趣</v-tooltip>
       </v-btn>
       <v-btn
@@ -198,7 +211,9 @@ function removeTag(tag: string) {
         aria-haspopup="dialog"
         @click.stop="emit('interest', notice.id, 'not_interested')"
       >
-        <v-icon aria-hidden="true">{{ interest === 'not_interested' ? '$thumbDown' : '$thumbDownOutline' }}</v-icon>
+        <v-icon aria-hidden="true">{{
+          interest === 'not_interested' ? '$thumbDown' : '$thumbDownOutline'
+        }}</v-icon>
         <v-tooltip activator="parent" location="top">不感兴趣</v-tooltip>
       </v-btn>
       <v-spacer />

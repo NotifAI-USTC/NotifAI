@@ -1,7 +1,20 @@
-import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, shallowRef, watch } from 'vue'
+import {
+  computed,
+  onActivated,
+  onBeforeUnmount,
+  onDeactivated,
+  onMounted,
+  ref,
+  shallowRef,
+  watch,
+} from 'vue'
 import type { Ref } from 'vue'
 import { useRecommendationConsentStore } from '../stores/recommendationFeedbackConsent'
-import { AccountApiError, getRecommendations, type RankedRecommendations } from '../utils/accountApi'
+import {
+  AccountApiError,
+  getRecommendations,
+  type RankedRecommendations,
+} from '../utils/accountApi'
 
 export interface RecommendationState {
   consent: Readonly<Ref<boolean | null>>
@@ -12,9 +25,14 @@ export interface RecommendationState {
   refresh: (recheckOnly?: boolean) => Promise<void>
 }
 
-export function useRecommendations(userId: Readonly<Ref<string | null>>, revision: () => string): RecommendationState {
+export function useRecommendations(
+  userId: Readonly<Ref<string | null>>,
+  revision: () => string,
+): RecommendationState {
   const grants = useRecommendationConsentStore()
-  const consent = computed(() => userId.value && grants.settings ? grants.generation !== null : null)
+  const consent = computed(() =>
+    userId.value && grants.settings ? grants.generation !== null : null,
+  )
   const eligible = ref(false)
   const loading = ref(false)
   const failed = ref(false)
@@ -60,8 +78,10 @@ export function useRecommendations(userId: Readonly<Ref<string | null>>, revisio
       }
       eligible.value = true
       try {
-        const recommendations = reuse && previous === generation ? reuse
-          : await getRecommendations(id, generation, grants.mode, request.signal)
+        const recommendations =
+          reuse && previous === generation
+            ? reuse
+            : await getRecommendations(id, generation, grants.mode, request.signal)
         if (request.signal.aborted || generation !== grants.generation) return
         if (recommendations.source === null) {
           await grants.reject(id, generation, new AccountApiError('RECOMMENDATIONS_DISABLED'))
@@ -97,21 +117,29 @@ export function useRecommendations(userId: Readonly<Ref<string | null>>, revisio
     if (document.visibilityState === 'visible') void refresh(true)
   }
 
-  watch(() => grants.generation, (generation, previous) => {
-    if (!previous) return
-    clear()
-    // A still-enabled rotation discovered by our own check can proceed with
-    // fresh results. A revoked or rejected grant must stop the entire visit.
-    if (!generation) cancel()
-  }, { flush: 'sync' })
-
-  watch([userId, revision, () => grants.mode], ([id, , mode], [previousId, , previousMode]) => {
-    if (id !== previousId || mode !== previousMode) {
-      cancel()
+  watch(
+    () => grants.generation,
+    (generation, previous) => {
+      if (!previous) return
       clear()
-    }
-    if (id) void refresh()
-  }, { flush: 'sync' })
+      // A still-enabled rotation discovered by our own check can proceed with
+      // fresh results. A revoked or rejected grant must stop the entire visit.
+      if (!generation) cancel()
+    },
+    { flush: 'sync' },
+  )
+
+  watch(
+    [userId, revision, () => grants.mode],
+    ([id, , mode], [previousId, , previousMode]) => {
+      if (id !== previousId || mode !== previousMode) {
+        cancel()
+        clear()
+      }
+      if (id) void refresh()
+    },
+    { flush: 'sync' },
+  )
 
   onMounted(() => {
     document.addEventListener('visibilitychange', recheckConsent)

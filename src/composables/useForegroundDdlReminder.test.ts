@@ -230,7 +230,8 @@ describe('useForegroundDdlReminder', () => {
     await vi.advanceTimersByTimeAsync(interval)
     expect(BrowserNotification.created).toHaveLength(1)
     mocks.fetchDeadlineNotices.mockResolvedValue({
-      items: [deadline({ deadline: '2026-08-11' })], total: 1,
+      items: [deadline({ deadline: '2026-08-11' })],
+      total: 1,
     })
     await vi.advanceTimersByTimeAsync(interval)
     expect(BrowserNotification.created).toHaveLength(2)

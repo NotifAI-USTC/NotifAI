@@ -82,7 +82,10 @@ export function useVirtualGrid(options: UseVirtualGridOptions) {
       updateScrollMargin()
       await nextTick()
       if (cancelled || !options.container.value || options.scrollElement.value !== scroller) return
-      const index = Math.min(Math.floor(itemIndex / Math.max(1, nextColumns)), rows.value.length - 1)
+      const index = Math.min(
+        Math.floor(itemIndex / Math.max(1, nextColumns)),
+        rows.value.length - 1,
+      )
       const grid = virtualizer.value
       const target = grid.getOffsetForIndex(index, 'start')
       if (target) grid.scrollToOffset(target[0] + inset)

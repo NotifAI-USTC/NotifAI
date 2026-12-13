@@ -133,11 +133,15 @@ describe('loadBatchNotices', () => {
   })
 
   it('recovers missing and offline IDs from persistent details before using light cards', async () => {
-    mocks.fetchNoticesByIds.mockResolvedValueOnce({ items: [makeNotice('a')] })
+    mocks.fetchNoticesByIds
+      .mockResolvedValueOnce({ items: [makeNotice('a')] })
       .mockRejectedValueOnce(new Error('offline'))
-    mocks.getCachedNotice.mockImplementation((id: string) => id === 'b' ? makeNotice(id) : undefined)
+    mocks.getCachedNotice.mockImplementation((id: string) =>
+      id === 'b' ? makeNotice(id) : undefined,
+    )
     const detail = { ...makeNotice('b'), cleanContent: '离线正文' }
-    mocks.readNoticeDetailCache.mockResolvedValueOnce({ notice: detail })
+    mocks.readNoticeDetailCache
+      .mockResolvedValueOnce({ notice: detail })
       .mockRejectedValueOnce(new Error('corrupt'))
       .mockResolvedValueOnce({ notice: makeNotice('outside') })
     mocks.readFavoriteCards.mockResolvedValueOnce(new Map([['c', makeNotice('c')]]))

@@ -12,10 +12,11 @@ import { useAccountStore } from './account'
 type Issue = 'load' | 'save' | 'changed' | 'unknown' | 'still-enabled'
 
 function generationError(error: unknown): boolean {
-  return error instanceof AccountApiError && (
-    error.code === 'RECOMMENDATION_GENERATION_CONFLICT' ||
-    error.code === 'INVALID_RECOMMENDATION_GENERATION' ||
-    error.code === 'RECOMMENDATION_GENERATION_REQUIRED'
+  return (
+    error instanceof AccountApiError &&
+    (error.code === 'RECOMMENDATION_GENERATION_CONFLICT' ||
+      error.code === 'INVALID_RECOMMENDATION_GENERATION' ||
+      error.code === 'RECOMMENDATION_GENERATION_REQUIRED')
   )
 }
 
@@ -23,14 +24,19 @@ function generationError(error: unknown): boolean {
 // In particular, navigating away during opt-out must not cancel verification.
 export const useRecommendationConsentStore = defineStore('recommendationConsent', () => {
   const account = useAccountStore()
-  const userId = computed(() => account.transitioning || account.loggingOut ? null : account.user?.id ?? null)
+  const userId = computed(() =>
+    account.transitioning || account.loggingOut ? null : (account.user?.id ?? null),
+  )
   const settings = shallowRef<RecommendationSettings | null>()
   const issue = ref<Issue | null>(null)
   const writing = ref(false)
   const checking = ref(false)
   const busy = computed(() => writing.value || checking.value)
-  const generation = computed(() => !writing.value && !issue.value && settings.value?.enabled && settings.value.available
-    ? settings.value.generation : null)
+  const generation = computed(() =>
+    !writing.value && !issue.value && settings.value?.enabled && settings.value.available
+      ? settings.value.generation
+      : null,
+  )
   const mode = ref<RecommendationMode>('discover')
   const modeSaved = ref(true)
   const modeKey = computed(() => `notifai-recommendation-mode:${userId.value}`)
@@ -40,7 +46,8 @@ export const useRecommendationConsentStore = defineStore('recommendationConsent'
   function loadMode() {
     modeSaved.value = true
     try {
-      mode.value = userId.value && localStorage.getItem(modeKey.value) === 'strict' ? 'strict' : 'discover'
+      mode.value =
+        userId.value && localStorage.getItem(modeKey.value) === 'strict' ? 'strict' : 'discover'
     } catch {
       mode.value = 'discover'
     }
@@ -64,7 +71,8 @@ export const useRecommendationConsentStore = defineStore('recommendationConsent'
   // Detail can be the entry point, with no active Home view to check consent.
   // On Home the simultaneous check joins this same settings request.
   function recheckVisibleGrant() {
-    if (document.visibilityState === 'visible' && userId.value && generation.value) void check(userId.value)
+    if (document.visibilityState === 'visible' && userId.value && generation.value)
+      void check(userId.value)
   }
 
   function reset() {
@@ -83,33 +91,47 @@ export const useRecommendationConsentStore = defineStore('recommendationConsent'
     const verifying = issue.value === 'unknown' || issue.value === 'still-enabled'
     const current = new AbortController()
     request = current
-    reading = getRecommendationSettings(id, current.signal).then((value) => {
-      if (current.signal.aborted) return
-      settings.value = value
-      if (verifying) issue.value = !value ? 'unknown' : value.enabled ? 'still-enabled' : null
-      else issue.value = conflict ? 'changed' : null
-    }).catch(() => {
-      if (current.signal.aborted) return
-      settings.value = undefined
-      issue.value = verifying ? 'unknown' : 'load'
-    }).finally(() => {
-      if (current.signal.aborted) return
-      reading = undefined
-      request = undefined
-      checking.value = false
-    })
+    reading = getRecommendationSettings(id, current.signal)
+      .then((value) => {
+        if (current.signal.aborted) return
+        settings.value = value
+        if (verifying) issue.value = !value ? 'unknown' : value.enabled ? 'still-enabled' : null
+        else issue.value = conflict ? 'changed' : null
+      })
+      .catch(() => {
+        if (current.signal.aborted) return
+        settings.value = undefined
+        issue.value = verifying ? 'unknown' : 'load'
+      })
+      .finally(() => {
+        if (current.signal.aborted) return
+        reading = undefined
+        request = undefined
+        checking.value = false
+      })
     return reading
   }
 
   async function save(id: string, enabled: boolean) {
-    if (userId.value !== id || busy.value || !settings.value || (enabled && !settings.value.available)) return
+    if (
+      userId.value !== id ||
+      busy.value ||
+      !settings.value ||
+      (enabled && !settings.value.available)
+    )
+      return
     const current = new AbortController()
     request = current
     writing.value = true
     issue.value = null
     let conflict = false
     try {
-      const confirmed = await putRecommendationSettings(id, enabled, settings.value.generation, current.signal)
+      const confirmed = await putRecommendationSettings(
+        id,
+        enabled,
+        settings.value.generation,
+        current.signal,
+      )
       if (!current.signal.aborted) settings.value = confirmed
     } catch (error) {
       if (current.signal.aborted) return
@@ -130,18 +152,28 @@ export const useRecommendationConsentStore = defineStore('recommendationConsent'
   // settings: a stale action must never be retried against a different grant.
   async function reject(id: string, token: string, error: unknown) {
     if (userId.value !== id || generation.value !== token) return
-    const identity = error instanceof AccountApiError && (error.code === 'ACCOUNT_CHANGED' || error.code === 'AUTH_REQUIRED')
-    if (!identity && !generationError(error) &&
-      !(error instanceof AccountApiError && error.code === 'RECOMMENDATIONS_DISABLED')) return
+    const identity =
+      error instanceof AccountApiError &&
+      (error.code === 'ACCOUNT_CHANGED' || error.code === 'AUTH_REQUIRED')
+    if (
+      !identity &&
+      !generationError(error) &&
+      !(error instanceof AccountApiError && error.code === 'RECOMMENDATIONS_DISABLED')
+    )
+      return
     reset()
     issue.value = identity ? 'load' : 'changed'
     if (!identity) await check(id, true)
   }
 
-  watch(userId, () => {
-    reset()
-    loadMode()
-  }, { immediate: true, flush: 'sync' })
+  watch(
+    userId,
+    () => {
+      reset()
+      loadMode()
+    },
+    { immediate: true, flush: 'sync' },
+  )
   window.addEventListener('storage', storageChanged)
   document.addEventListener('visibilitychange', recheckVisibleGrant)
   onScopeDispose(() => {
@@ -150,5 +182,18 @@ export const useRecommendationConsentStore = defineStore('recommendationConsent'
     document.removeEventListener('visibilitychange', recheckVisibleGrant)
   })
 
-  return { userId, settings, busy, writing, issue, generation, mode, modeSaved, setMode, check, save, reject }
+  return {
+    userId,
+    settings,
+    busy,
+    writing,
+    issue,
+    generation,
+    mode,
+    modeSaved,
+    setMode,
+    check,
+    save,
+    reject,
+  }
 })

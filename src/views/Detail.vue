@@ -20,6 +20,10 @@ import { getAttachmentIcon } from '../utils/attachmentIcon'
 import { formatLocalTimestamp } from '../utils/date'
 import { readNoticeDetailCache, writeNoticeDetailCache } from '../utils/noticeFeedCache'
 import AppBanner from '../components/AppBanner.vue'
+import AnalysisPanel from '../components/AnalysisPanel.vue'
+import TaskEditor from '../components/TaskEditor.vue'
+import RelatedNotices from '../components/RelatedNotices.vue'
+import NoticeCorrection from '../components/NoticeCorrection.vue'
 
 defineProps<{ actionTarget?: HTMLElement | null }>()
 
@@ -31,6 +35,28 @@ const feedback = useRecommendationFeedbackStore()
 const snackbar = useSnackbar()
 
 const notice = ref<NoticeItem | null>(null)
+const article = ref<HTMLElement | null>(null)
+
+function locateEvidence(text: string) {
+  const root = article.value
+  if (!root) return
+  const nodes = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  for (let node = nodes.nextNode(); node; node = nodes.nextNode()) {
+    const start = node.textContent?.indexOf(text) ?? -1
+    if (start < 0) continue
+    const range = document.createRange()
+    range.setStart(node, start)
+    range.setEnd(node, start + text.length)
+    root.focus({ preventScroll: true })
+    node.parentElement?.scrollIntoView({ block: 'center' })
+    const selection = window.getSelection()
+    selection?.removeAllRanges()
+    selection?.addRange(range)
+    return
+  }
+  snackbar.showInfo('原文排版与摘录不同，请在下方核对原文。')
+  root.focus()
+}
 const loading = ref(true)
 const refreshing = ref(false)
 const loadError = ref('')
@@ -47,19 +73,25 @@ let loadController: AbortController | null = null
 const noticeId = computed(() => notice.value?.id ?? null)
 const feedbackUserId = computed(() =>
   store.scopeReady && account.cloudReady && !account.transitioning && !account.loggingOut
-    ? account.user?.id ?? null
+    ? (account.user?.id ?? null)
     : null,
 )
-const interest = computed(() => (noticeId.value ? feedback.interests[noticeId.value] ?? null : null))
+const interest = computed(() =>
+  noticeId.value ? (feedback.interests[noticeId.value] ?? null) : null,
+)
 const isPinned = computed(() => (noticeId.value ? store.isPinned(noticeId.value) : false))
 const isStarred = computed(() => (noticeId.value ? store.isStarred(noticeId.value) : false))
 
-watch([noticeId, feedbackUserId], ([id, userId], _, onCleanup) => {
-  if (!id || !userId) return
-  const controller = new AbortController()
-  onCleanup(() => controller.abort())
-  void feedback.load(userId, [id], controller.signal)
-}, { immediate: true })
+watch(
+  [noticeId, feedbackUserId],
+  ([id, userId], _, onCleanup) => {
+    if (!id || !userId) return
+    const controller = new AbortController()
+    onCleanup(() => controller.abort())
+    void feedback.load(userId, [id], controller.signal)
+  },
+  { immediate: true },
+)
 
 function toggleInterest(): void {
   const id = noticeId.value
@@ -286,7 +318,10 @@ function handleContentKeydown(event: KeyboardEvent): void {
                 · 最近抓取于 {{ formatCrawlTime(notice.lastCrawl) }}
               </span>
             </v-card-subtitle>
-            <v-card-text v-if="notice.contentType !== null || notice.categories.length" class="d-flex flex-wrap ga-2 pt-2">
+            <v-card-text
+              v-if="notice.contentType !== null || notice.categories.length"
+              class="d-flex flex-wrap ga-2 pt-2"
+            >
               <v-chip
                 v-if="notice.contentType !== null"
                 color="on-surface-variant"
@@ -308,42 +343,11 @@ function handleContentKeydown(event: KeyboardEvent): void {
             </v-card-text>
           </v-card>
 
-          <!-- AI 智能提炼卡片 -->
-          <v-card class="mb-6 ai-card" variant="outlined">
-            <v-card-title class="d-flex align-center ga-2">
-              <v-icon>$robot</v-icon>
-              <span>AI 秘书已为您提炼干货</span>
-            </v-card-title>
-
-            <v-card-text>
-              <v-list bg-color="transparent">
-                <v-list-item prepend-icon="$calendarClock">
-                  <v-list-item-title>截止时间</v-list-item-title>
-                  <v-list-item-subtitle class="text-error font-weight-bold">
-                    {{ notice.deadline || '未提及' }}
-                  </v-list-item-subtitle>
-                </v-list-item>
-
-                <v-list-item prepend-icon="$accountGroup">
-                  <v-list-item-title>面向对象</v-list-item-title>
-                  <v-list-item-subtitle>
-                    {{ notice.targetAudience || '未提及' }}
-                  </v-list-item-subtitle>
-                </v-list-item>
-
-                <v-list-item prepend-icon="$mapMarker">
-                  <v-list-item-title>核心行动/地点</v-list-item-title>
-                  <v-list-item-subtitle>
-                    {{ notice.coreAction || '未提及' }}
-                  </v-list-item-subtitle>
-                </v-list-item>
-              </v-list>
-
-              <v-card-text class="summary-text text-body-large mt-4" tag="p">
-                {{ notice.aiSummary }}
-              </v-card-text>
-            </v-card-text>
-          </v-card>
+          <AnalysisPanel :notice="notice" @locate="locateEvidence" />
+          <div class="mb-4 d-flex flex-wrap ga-2">
+            <TaskEditor :key="'task-' + notice.id" :notice="notice" />
+            <NoticeCorrection :key="'correction-' + notice.id" :notice="notice" />
+          </div>
 
           <!-- 原文渲染区 -->
           <v-card class="mb-6">
@@ -367,6 +371,8 @@ function handleContentKeydown(event: KeyboardEvent): void {
               <div
                 v-if="safeContent"
                 class="clean-content"
+                ref="article"
+                tabindex="-1"
                 @click="handleContentClick"
                 @keydown="handleContentKeydown"
                 v-html="safeContent"
@@ -413,6 +419,7 @@ function handleContentKeydown(event: KeyboardEvent): void {
             <v-icon size="32" color="grey" class="mb-2">$attachment</v-icon>
             <v-card-subtitle>暂无附件</v-card-subtitle>
           </v-card>
+          <RelatedNotices :notice-id="notice.id" />
         </v-col>
       </v-row>
     </v-container>
@@ -431,7 +438,9 @@ function handleContentKeydown(event: KeyboardEvent): void {
               title="感兴趣"
               @click="toggleInterest"
             >
-              <v-icon aria-hidden="true">{{ interest === 'interested' ? '$thumbUp' : '$thumbUpOutline' }}</v-icon>
+              <v-icon aria-hidden="true">{{
+                interest === 'interested' ? '$thumbUp' : '$thumbUpOutline'
+              }}</v-icon>
             </v-btn>
             <v-btn
               icon
@@ -444,7 +453,9 @@ function handleContentKeydown(event: KeyboardEvent): void {
               title="不感兴趣"
               @click="dismissalDialog?.open(notice)"
             >
-              <v-icon aria-hidden="true">{{ interest === 'not_interested' ? '$thumbDown' : '$thumbDownOutline' }}</v-icon>
+              <v-icon aria-hidden="true">{{
+                interest === 'not_interested' ? '$thumbDown' : '$thumbDownOutline'
+              }}</v-icon>
             </v-btn>
           </template>
         </div>
@@ -471,7 +482,14 @@ function handleContentKeydown(event: KeyboardEvent): void {
           >
             <v-icon aria-hidden="true">{{ isStarred ? '$star' : '$starOutline' }}</v-icon>
           </v-btn>
-          <v-btn icon size="44" variant="text" aria-label="分享通知" title="分享" @click="showShare = true">
+          <v-btn
+            icon
+            size="44"
+            variant="text"
+            aria-label="分享通知"
+            title="分享"
+            @click="showShare = true"
+          >
             <v-icon aria-hidden="true">$shareVariant</v-icon>
           </v-btn>
         </div>

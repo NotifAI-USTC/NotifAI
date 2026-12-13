@@ -35,15 +35,18 @@ describe('useToday', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
-  it.each(['visibilitychange', 'pageshow', 'focus'])('rechecks on %s after resume', async (event) => {
-    const wrapper = mount(Harness)
-    const target = event === 'visibilitychange' ? document : window
-    vi.setSystemTime(new Date(2028, 2, 1, 15))
-    target.dispatchEvent(new Event(event))
-    await nextTick()
-    expect(wrapper.text()).toBe('已过期')
-    wrapper.unmount()
-    target.dispatchEvent(new Event(event))
-    expect(vi.getTimerCount()).toBe(0)
-  })
+  it.each(['visibilitychange', 'pageshow', 'focus'])(
+    'rechecks on %s after resume',
+    async (event) => {
+      const wrapper = mount(Harness)
+      const target = event === 'visibilitychange' ? document : window
+      vi.setSystemTime(new Date(2028, 2, 1, 15))
+      target.dispatchEvent(new Event(event))
+      await nextTick()
+      expect(wrapper.text()).toBe('已过期')
+      wrapper.unmount()
+      target.dispatchEvent(new Event(event))
+      expect(vi.getTimerCount()).toBe(0)
+    },
+  )
 })
