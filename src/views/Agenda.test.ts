@@ -1,6 +1,7 @@
 import { createPinia, disposePinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { ref } from 'vue'
 import { useAgenda } from '../composables/useAgenda'
 import { newTask } from '../utils/agenda'
 import Agenda from './Agenda.vue'
@@ -47,7 +48,15 @@ const stubs = {
   VDialog: slot,
   VAlert: slot,
   VBtn: { template: '<button><slot /></button>' },
-  RouterLink: slot,
+  VDivider: true,
+  VExpansionPanels: slot,
+  VExpansionPanel: { ...slot, provide: () => ({ expanded: ref(false) }) },
+  VExpansionPanelTitle: {
+    inject: ['expanded'],
+    template: '<button :aria-expanded="expanded" @click="expanded = !expanded"><slot /></button>',
+  },
+  VExpansionPanelText: { inject: ['expanded'], template: '<div v-if="expanded"><slot /></div>' },
+  VListItem: { props: ['tag'], template: '<component :is="tag || \'a\'"><slot /></component>' },
   VTextField: field,
   VTextarea: field,
   VSelect: field,
@@ -89,9 +98,13 @@ describe('Agenda editing and filtering', () => {
       expect(wrapper.text()).toContain('数据不完整')
       expect(wrapper.text()).toContain('原日期：通知截止 2026-12-31')
       expect(wrapper.text()).toContain('新日期：通知截止 2027-01-04')
-      await click('重新安排')
+      await click('已关注')
+      expect(wrapper.text()).toContain('已加载内容中暂无记录')
+      await click('本机待办')
+      await click('课程报告')
       await click('采用新日期')
       await click('取消')
+      expect(wrapper.find('[aria-label="重新安排：课程报告"]').exists()).toBe(true)
       expect(agenda.snapshot.tasks[0].deadlines[0].date).toBe('2026-12-31')
       await click('重新安排')
       await click('采用新日期')
@@ -99,13 +112,24 @@ describe('Agenda editing and filtering', () => {
       await wrapper.get('[aria-label="个人截止（可选）"]').setValue('2027-01-01')
       await wrapper.get('[aria-label="重要"]').setValue(true)
       await wrapper.get('form').trigger('submit')
+      expect(wrapper.find('[aria-label="重新安排：课程报告"]').exists()).toBe(false)
       await click('明天')
       await click('只看重要')
       await wrapper.get('[aria-label="类型"]').setValue('活动')
       expect(wrapper.find('article').exists()).toBe(false)
+      await click('清除筛选')
+      expect(wrapper.get('[aria-label="时间和状态"] [aria-pressed="true"]').text()).toContain(
+        '明天',
+      )
+      expect(wrapper.get('article').text()).toContain('课程报告')
+      await click('只看重要')
       await wrapper.get('[aria-label="类型"]').setValue('学业')
       expect(wrapper.get('article').text()).toContain('打印两份')
+      expect(wrapper.find('article [aria-label="报告书"]').exists()).toBe(false)
+      await click('材料清单')
+      expect(wrapper.get('article [aria-expanded="true"]').text()).toContain('0/1')
       await wrapper.get('article [aria-label="报告书"]').setValue(true)
+      expect(wrapper.get('article').text()).toContain('1/1')
       await click('完成归档')
       expect(wrapper.find('article').exists()).toBe(false)
       await click('已完成')

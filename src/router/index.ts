@@ -21,6 +21,12 @@ const routes: RouteRecordRaw[] = [
     meta: { title: '订阅与屏蔽' },
   },
   {
+    path: '/user/feeds',
+    name: 'UserFeeds',
+    component: () => import('../views/UserFeeds.vue'),
+    meta: { title: '智能订阅' },
+  },
+  {
     // Keep old bookmarks and shared links working after moving the page under User.
     path: '/subscription',
     redirect: { name: 'Subscription' },

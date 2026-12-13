@@ -17,7 +17,6 @@ import { fetchSourceDetail, type SourceDetail } from './sources'
 export const pages = {
   search: '知识检索',
   opportunities: '校园机会',
-  places: '讲座地图',
   services: '服务目录',
   source: '来源详情',
   feeds: '智能订阅',
@@ -30,8 +29,6 @@ export function useDiscovery() {
   const mode = ref<Mode>('search')
   const form = ref(emptySearch())
   const term = ref('')
-  const selected = ref(0)
-  const onlyLectures = ref(false)
   const source = ref('')
   const validation = ref('')
   const { owner, saved, message, update, refresh } = useSaved()
@@ -45,19 +42,6 @@ export function useDiscovery() {
   const pending = computed(() => resource.value.pending.value)
   const error = computed(() => resource.value.error.value)
   const stale = computed(() => !!resource.value.data.value)
-  const place = computed(() => {
-    const data = catalog.data.value
-    return data?.kind === 'places' ? data.items[selected.value] : undefined
-  })
-  const mentions = computed(
-    () =>
-      place.value?.notices.filter(
-        (hit) =>
-          !onlyLectures.value ||
-          hit.categories.includes('academic_lecture') ||
-          /讲座|报告会|研讨会|学术报告/.test(hit.title),
-      ) ?? [],
-  )
 
   function navigate(next: Mode, id = '') {
     void router.push({ path: '/discover', query: { mode: next, ...(id ? { sourceId: id } : {}) } })
@@ -69,10 +53,9 @@ export function useDiscovery() {
         const options = parseSearch(form.value)
         if (save) update(options)
         else void search.load((signal) => searchNotices(options, signal))
-      } else if (mode.value === 'places' || mode.value === 'services') {
-        const kind = mode.value
+      } else if (mode.value === 'services') {
         const q = term.value
-        void catalog.load((signal) => directory(kind, q, signal))
+        void catalog.load((signal) => directory(q, signal))
       }
     } catch (reason) {
       validation.value = problem(reason)
@@ -93,15 +76,6 @@ export function useDiscovery() {
     form.value = { ...search }
     submit()
   }
-  watch(catalog.data, (data) => {
-    selected.value =
-      data?.kind === 'places'
-        ? Math.max(
-            0,
-            data.items.findIndex((item) => item.notices.length),
-          )
-        : 0
-  })
   watch(
     [() => route.fullPath, owner],
     ([, user], previous) => {
@@ -118,7 +92,6 @@ export function useDiscovery() {
         catalog.clear()
         detail.clear()
         term.value = ''
-        onlyLectures.value = false
         mode.value = next
         resetForm()
       }
@@ -149,10 +122,6 @@ export function useDiscovery() {
     form,
     term,
     source,
-    place,
-    selected,
-    mentions,
-    onlyLectures,
     isSearch,
     resource,
     pending,

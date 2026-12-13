@@ -13,6 +13,7 @@ const emit = defineEmits<{
 
 const props = defineProps<{
   initialFilters?: SearchFilters
+  initialKeyword?: string
 }>()
 
 export type TriStateFilter = 'any' | 'yes' | 'no'
@@ -55,7 +56,7 @@ const filters = ref<SearchFilters>(
         categories: [...props.initialFilters.categories],
         tags: [...props.initialFilters.tags],
       }
-    : emptyFilters(),
+    : { ...emptyFilters(), keyword: props.initialKeyword ?? '' },
 )
 
 const newTag = ref('')
@@ -158,7 +159,15 @@ function removeTag(tag: string) {
   filters.value.tags = filters.value.tags.filter((t) => t !== tag)
 }
 
+const invalidRange = computed(() =>
+  Boolean(
+    filters.value.dateFrom && filters.value.dateTo && filters.value.dateFrom > filters.value.dateTo,
+  ),
+)
+
 function handleSearch() {
+  if (invalidRange.value) return
+  filters.value.keyword = filters.value.keyword?.trim() ?? ''
   saveSearchHistory(filters.value.keyword)
   emit('search', {
     ...filters.value,
@@ -173,8 +182,14 @@ function resetFilters() {
 </script>
 
 <template>
-  <v-dialog :model-value="true" @update:model-value="emit('close')" max-width="600" scrollable>
-    <v-card>
+  <v-dialog
+    :model-value="true"
+    @update:model-value="emit('close')"
+    aria-label="高级搜索"
+    max-width="720"
+    scrollable
+  >
+    <v-card rounded="xl">
       <v-card-title class="d-flex align-center justify-space-between">
         <span>高级搜索</span>
         <v-btn icon variant="text" size="small" aria-label="关闭高级搜索" @click="emit('close')">
@@ -183,11 +198,13 @@ function resetFilters() {
       </v-card-title>
       <v-divider />
 
-      <v-card-text class="search-form">
+      <v-card-text class="search-form px-4 px-sm-6">
         <!-- 关键词 -->
         <v-text-field
           v-model="filters.keyword"
           label="关键词"
+          variant="outlined"
+          density="comfortable"
           prepend-inner-icon="$magnify"
           clearable
           maxlength="200"
@@ -195,23 +212,37 @@ function resetFilters() {
         />
 
         <!-- 来源 -->
-        <v-select v-model="sourceModel" :items="sources" label="来源" clearable />
+        <div class="search-fields">
+          <v-autocomplete
+            v-model="sourceModel"
+            :items="sources"
+            label="来源"
+            clearable
+            variant="outlined"
+            density="comfortable"
+            placeholder="输入部门名称"
+            no-data-text="没有匹配的来源"
+          />
 
-        <v-select
-          v-model="filters.contentType"
-          class="content-type-select"
-          :items="contentTypes"
-          label="内容类型"
-          placeholder="全部类型"
-          persistent-hint
-          clearable
-        />
-
+          <v-select
+            v-model="filters.contentType"
+            variant="outlined"
+            density="comfortable"
+            :items="contentTypes"
+            label="内容类型"
+            placeholder="全部类型"
+            persistent-hint
+            clearable
+          />
+        </div>
         <!-- AI 分类（多选为 OR 语义） -->
         <v-autocomplete
           v-model="filters.categories"
           :items="categories"
           label="通知分类"
+          variant="outlined"
+          density="comfortable"
+          hint="匹配任意一个所选分类"
           persistent-hint
           multiple
           chips
@@ -222,6 +253,8 @@ function resetFilters() {
 
         <v-select
           v-model="filters.sort"
+          variant="outlined"
+          density="comfortable"
           label="排序"
           placeholder="最新发布"
           :items="[
@@ -239,9 +272,25 @@ function resetFilters() {
         />
 
         <!-- 日期范围 -->
-        <div class="d-flex ga-4">
-          <v-text-field v-model="filters.dateFrom" label="开始日期" type="date" clearable />
-          <v-text-field v-model="filters.dateTo" label="结束日期" type="date" clearable />
+        <h3 class="text-title-small mb-3">发布日期</h3>
+        <div class="search-fields">
+          <v-text-field
+            v-model="filters.dateFrom"
+            variant="outlined"
+            density="comfortable"
+            label="开始日期"
+            type="date"
+            clearable
+          />
+          <v-text-field
+            v-model="filters.dateTo"
+            variant="outlined"
+            density="comfortable"
+            label="结束日期"
+            type="date"
+            clearable
+            :error-messages="invalidRange ? '结束日期不能早于开始日期' : []"
+          />
         </div>
 
         <!-- 筛选条件 -->
@@ -339,7 +388,7 @@ function resetFilters() {
         <v-btn variant="text" @click="resetFilters">重置</v-btn>
         <v-spacer />
         <v-btn variant="text" @click="emit('close')">取消</v-btn>
-        <v-btn color="primary" @click="handleSearch">
+        <v-btn color="primary" variant="flat" :disabled="invalidRange" @click="handleSearch">
           <v-icon start>$magnify</v-icon>
           搜索
         </v-btn>
@@ -350,12 +399,10 @@ function resetFilters() {
 
 <style scoped>
 @layer notifai-components {
-  .search-form {
-    max-height: 60vh;
-  }
-
-  .content-type-select :deep(.v-messages__message) {
-    line-height: 1.4;
+  .search-fields {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 215px), 1fr));
+    column-gap: 16px;
   }
 
   .tri-state-filters {

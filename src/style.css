@@ -26,6 +26,17 @@
     scroll-margin-block: 12px;
   }
 
+  /* 用完整输入框显示键盘焦点，避免内层 input 的轮廓穿过浮动标签。 */
+  @supports selector(:has(:focus-visible)) {
+    .v-field:has(input:focus-visible, textarea:focus-visible) {
+      outline: 2px solid rgb(var(--v-theme-primary));
+      outline-offset: 2px;
+    }
+    .v-field :is(input, textarea):focus-visible {
+      outline: none;
+    }
+  }
+
   /* ========== 图片安全防爆 ========== */
   img {
     max-width: 100%;

@@ -15,7 +15,6 @@ import { useSnackbar } from '../composables/useSnackbar'
 import AccountSettingsPanel from '../components/AccountSettingsPanel.vue'
 import RecommendationPreferences from '../components/RecommendationPreferences.vue'
 import AlertPreferences from '../components/AlertPreferences.vue'
-import FeedSubscriptions from '../components/FeedSubscriptions.vue'
 
 const router = useRouter()
 const store = useUserSettingsStore()
@@ -34,11 +33,11 @@ const showFolderDialog = ref(false)
 const importInput = ref<HTMLInputElement | null>(null)
 const notificationPermission = ref<NotificationPermission | null>(null)
 
-const darkModeLabels: Record<DarkMode, string> = {
-  auto: '跟随系统',
-  light: '浅色',
-  dark: '深色',
-}
+const appearances = [
+  { value: 'auto', label: '跟随系统', icon: '$themeAuto' },
+  { value: 'light', label: '浅色', icon: '$themeLight' },
+  { value: 'dark', label: '深色', icon: '$themeDark' },
+] as const
 
 const notificationPermissionLabel = computed(() => {
   if (notificationPermission.value === null) return '当前浏览器不支持网页通知'
@@ -133,28 +132,70 @@ async function restartOnboarding(): Promise<void> {
       <v-app-bar-title>个人中心</v-app-bar-title>
     </v-app-bar>
 
-    <v-container>
-      <!-- 用户简况 -->
-      <v-card class="mb-4">
-        <v-card-text class="text-center pa-6">
-          <v-avatar size="80" color="primary" class="mb-4">
-            <span class="text-headline-small text-white font-weight-bold">USTC</span>
-          </v-avatar>
-          <v-card-title class="pa-0">{{ account.user?.displayName ?? '科大新同学' }}</v-card-title>
-          <v-btn
-            v-if="!account.user"
-            class="mt-4"
-            color="primary"
+    <v-container max-width="920">
+      <v-card class="mb-4" flat border rounded="lg">
+        <v-list-item class="pa-4" lines="two">
+          <template #prepend>
+            <v-avatar color="primary" variant="tonal" size="52" icon="$school" />
+          </template>
+          <v-list-item-title class="text-title-large font-weight-bold text-wrap">{{
+            account.user?.displayName ?? '科大新同学'
+          }}</v-list-item-title>
+          <v-list-item-subtitle>{{
+            account.user ? '已登录' : '游客 · 偏好仅保存在本机'
+          }}</v-list-item-subtitle>
+          <template #append>
+            <v-btn
+              v-if="!account.user"
+              color="primary"
+              variant="flat"
+              @click="account.loginDialogOpen = true"
+              >登录</v-btn
+            >
+          </template>
+        </v-list-item>
+        <v-divider />
+        <div class="d-flex flex-wrap align-center justify-space-between ga-3 pa-4">
+          <span class="text-title-small">外观</span>
+          <v-btn-toggle
+            :model-value="store.darkMode"
+            @update:model-value="store.setDarkMode($event as DarkMode)"
+            mandatory
+            aria-label="深色模式"
             variant="tonal"
-            @click="account.loginDialogOpen = true"
-            >登录</v-btn
+            color="primary"
+            rounded="xl"
+            density="comfortable"
           >
-        </v-card-text>
+            <v-btn
+              v-for="mode in appearances"
+              :key="mode.value"
+              :value="mode.value"
+              class="px-3"
+              :aria-pressed="store.darkMode === mode.value"
+            >
+              <v-icon :icon="mode.icon" start class="d-none d-sm-inline-flex" />{{ mode.label }}
+            </v-btn>
+          </v-btn-toggle>
+        </div>
       </v-card>
-
-      <!-- 快捷操作 -->
-      <v-card class="mb-4">
+      <v-card class="mb-4" flat border rounded="lg">
         <v-list>
+          <v-list-subheader>快捷操作</v-list-subheader>
+          <v-list-item
+            title="订阅与屏蔽"
+            subtitle="管理通知来源和屏蔽关键词"
+            prepend-icon="$tagMultiple"
+            append-icon="$chevronRight"
+            @click="router.push({ name: 'Subscription' })"
+          />
+          <v-list-item
+            title="智能订阅"
+            subtitle="管理本机订阅、公开订阅链接和私有日历"
+            prepend-icon="$rss"
+            append-icon="$chevronRight"
+            :to="{ name: 'UserFeeds' }"
+          />
           <v-list-item
             v-if="!account.user"
             title="导入偏好设置"
@@ -197,7 +238,7 @@ async function restartOnboarding(): Promise<void> {
       />
 
       <!-- 通知设置 -->
-      <v-card class="mb-4">
+      <v-card class="mb-4" flat border rounded="lg">
         <v-card-title>通知设置</v-card-title>
         <v-divider />
         <v-list>
@@ -242,25 +283,6 @@ async function restartOnboarding(): Promise<void> {
         </v-list>
       </v-card>
 
-      <!-- 设置入口 -->
-      <v-card class="mb-4">
-        <v-list>
-          <v-list-item
-            title="订阅与屏蔽"
-            subtitle="管理通知来源和屏蔽关键词"
-            prepend-icon="$tagMultiple"
-            append-icon="$chevronRight"
-            @click="router.push({ name: 'Subscription' })"
-          />
-          <v-list-item
-            title="意见反馈"
-            prepend-icon="$emailOutline"
-            append-icon="$chevronRight"
-            @click="showFeedbackPopup = true"
-          />
-        </v-list>
-      </v-card>
-
       <RecommendationPreferences
         v-if="recommendationUserId"
         :key="recommendationUserId"
@@ -268,37 +290,17 @@ async function restartOnboarding(): Promise<void> {
         :revoke-only="!account.cloudReady"
       />
 
-      <FeedSubscriptions />
       <AlertPreferences />
 
-      <!-- 深色模式 -->
-      <v-card>
-        <v-card-title>外观</v-card-title>
-        <v-divider />
-        <v-card-text>
-          <v-row class="align-center">
-            <v-col>深色模式</v-col>
-            <v-col cols="auto">
-              <v-chip-group
-                :model-value="store.darkMode"
-                @update:model-value="store.setDarkMode($event as DarkMode)"
-                mandatory
-              >
-                <v-chip
-                  v-for="mode in ['auto', 'light', 'dark'] as DarkMode[]"
-                  :key="mode"
-                  :value="mode"
-                  filter
-                  variant="elevated"
-                >
-                  {{ darkModeLabels[mode] }}
-                </v-chip>
-              </v-chip-group>
-            </v-col>
-          </v-row>
-        </v-card-text>
-      </v-card>
       <AccountSettingsPanel v-if="account.user && account.cloudReady" />
+      <v-btn
+        class="mt-2"
+        variant="text"
+        color="primary"
+        prepend-icon="$emailOutline"
+        @click="showFeedbackPopup = true"
+        >意见反馈</v-btn
+      >
     </v-container>
 
     <!-- 反馈弹窗 -->
@@ -346,6 +348,12 @@ async function restartOnboarding(): Promise<void> {
   .user-page {
     min-height: 100vh;
     background: rgb(var(--v-theme-background));
+  }
+
+  .user-page :deep(.v-list-item-subtitle) {
+    white-space: normal;
+    -webkit-line-clamp: unset;
+    overflow-wrap: anywhere;
   }
 
   .feedback-email {

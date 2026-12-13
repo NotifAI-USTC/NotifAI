@@ -86,12 +86,7 @@ function removeTag(tag: string) {
 </script>
 
 <template>
-  <v-card :class="cardClasses" :elevation="isRead ? 1 : 2" :data-notice-id="notice.id">
-    <!-- 置顶标记 -->
-    <v-chip v-if="isPinned" size="x-small" color="primary" variant="tonal" class="pin-badge">
-      <v-icon size="12">$pin</v-icon>
-    </v-chip>
-
+  <v-card :class="cardClasses" flat border rounded="lg" :data-notice-id="notice.id">
     <div
       class="notice-card__open"
       :aria-label="`打开通知：${notice.title}`"
@@ -101,13 +96,23 @@ function removeTag(tag: string) {
       @keydown.enter.prevent="handleClick"
       @keydown.space.prevent="handleClick"
     >
+      <div class="d-flex align-center ga-2 text-body-small mb-3">
+        <v-icon v-if="isPinned" icon="$pin" color="primary" size="16" aria-label="已置顶" />
+        <span class="text-truncate text-on-surface-variant font-weight-medium" :title="notice.source">{{
+          notice.source
+        }}</span>
+        <v-spacer />
+        <span class="text-on-surface-variant flex-shrink-0">{{
+          notice.publishDate || '未知'
+        }}</span>
+      </div>
       <!-- 标题 -->
       <v-card-title class="text-body-large font-weight-bold pa-0 mb-2 line-clamp-2">
         {{ notice.title }}
       </v-card-title>
 
       <!-- AI 摘要 -->
-      <v-card-subtitle class="notice-summary text-body-medium pa-0 mb-3">
+      <v-card-subtitle class="notice-summary text-body-medium text-on-surface-variant pa-0 mb-3">
         {{
           notice.matchSnippet ||
           notice.aiSummary ||
@@ -130,10 +135,6 @@ function removeTag(tag: string) {
       <!-- 标签 -->
       <!-- Display labels do not need the selectable group's resize/scroll machinery. -->
       <div class="d-flex flex-wrap ga-2">
-        <v-chip size="small" color="primary-darken-1" variant="tonal">
-          {{ notice.source }}
-        </v-chip>
-
         <v-chip
           v-if="notice.contentType !== null"
           size="small"
@@ -148,8 +149,9 @@ function removeTag(tag: string) {
           v-for="category in notice.categories"
           :key="category"
           size="small"
-          color="secondary"
-          variant="outlined"
+          color="on-surface-variant"
+          variant="tonal"
+          rounded="lg"
         >
           {{ getNoticeCategoryName(category) }}
         </v-chip>
@@ -191,7 +193,8 @@ function removeTag(tag: string) {
     </v-card-text>
 
     <!-- 操作按钮 -->
-    <v-card-actions class="card-actions">
+    <v-divider class="mx-4" />
+    <v-card-actions class="card-actions text-on-surface-variant ga-0 px-2 flex-wrap">
       <v-btn
         v-if="feedbackEnabled"
         icon
@@ -289,8 +292,7 @@ function removeTag(tag: string) {
     flex-direction: column;
     flex: 1 1 auto;
     min-width: 0;
-    transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-    position: relative;
+    transition: border-color 150ms;
   }
 
   .deadline-chip {
@@ -301,12 +303,14 @@ function removeTag(tag: string) {
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .notice-summary {
+  .notice-card .notice-summary {
     opacity: 1;
+    -webkit-line-clamp: 3;
+    line-height: 1.6;
   }
 
-  .notice-card:hover {
-    transform: translateY(-2px);
+  .notice-card:is(:hover, :focus-within) {
+    border-color: rgb(var(--v-theme-primary));
   }
 
   .notice-card__open {
@@ -319,45 +323,28 @@ function removeTag(tag: string) {
     outline-offset: -2px;
   }
 
-  .notice-card--read {
-    opacity: 0.65;
+  .notice-card--read .line-clamp-2 {
+    color: rgb(var(--v-theme-on-surface-variant));
   }
 
   .notice-card--pinned {
     border-left: 3px solid rgb(var(--v-theme-primary));
   }
 
-  .pin-badge {
-    position: absolute;
-    top: 8px;
-    right: 8px;
-    background: rgba(var(--v-theme-primary), 0.1);
-    border-radius: 50%;
-    padding: 4px;
-  }
-
-  .line-clamp-2 {
+  .notice-card .line-clamp-2,
+  .notice-card .notice-summary {
+    white-space: normal;
     display: -webkit-box;
-    -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;
     overflow: hidden;
+    overflow-wrap: anywhere;
   }
-
-  .card-actions {
-    opacity: 0;
-    transition: opacity 0.2s ease;
+  .line-clamp-2 {
+    -webkit-line-clamp: 2;
   }
-
-  .notice-card:hover .card-actions,
-  .notice-card:focus-within .card-actions {
-    opacity: 1;
-  }
-
-  /* 移动端始终显示操作按钮 */
-  @media (max-width: 960px) {
-    .card-actions {
-      opacity: 1;
-    }
+  .card-actions :deep(.v-btn) {
+    min-height: 44px;
+    min-width: 44px;
   }
 }
 </style>

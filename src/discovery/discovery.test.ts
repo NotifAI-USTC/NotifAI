@@ -1,6 +1,7 @@
 import { effectScope, nextTick, type EffectScope } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
+import { createVuetify } from 'vuetify/dist/vuetify.js'
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { useAccountStore } from '../stores/account'
@@ -98,11 +99,8 @@ it('rejects malformed evidence, unsafe links and malformed directories', async (
   ]) {
     expect(() => parseHit({ ...hit, ...change })).toThrow()
   }
-  const place = { name: '水上报告厅', campus: '东区', aliases: [], notices: [hit], x: 50, y: 0 }
-  network.mockResolvedValueOnce(Response.json({ items: [{ ...place, x: 101 }] }))
-  await expect(directory('places', '', signal)).rejects.toThrow()
-  network.mockResolvedValueOnce(Response.json({ items: [place] }))
-  expect((await directory('places', '东区', signal)).items[0]?.name).toBe('水上报告厅')
+  network.mockResolvedValueOnce(Response.json({ items: [{}] }))
+  await expect(directory('', signal)).rejects.toThrow()
   const row = {
     name: '图书馆',
     sourceId: 'lib',
@@ -112,7 +110,7 @@ it('rejects malformed evidence, unsafe links and malformed directories', async (
     notices: [],
   }
   network.mockResolvedValueOnce(Response.json({ items: [row] }))
-  expect((await directory('services', '借书', signal)).items).toEqual([{ ...row, originUrl: '' }])
+  expect((await directory('借书', signal)).items).toEqual([{ ...row, originUrl: '' }])
 })
 
 it('renders snippets as text, compares history and clears the old timeline on a stale id', async () => {
@@ -132,10 +130,16 @@ it('renders snippets as text, compares history and clears the old timeline on a 
   network.mockResolvedValueOnce(Response.json(related))
   const wrapper = mount(RelatedNotices, {
     props: { noticeId: 'id1' },
-    global: { plugins: [router], stubs: { VBtn: true } },
+    global: { plugins: [router, createVuetify()], stubs: { transition: false } },
   })
   await flushPromises()
   expect(wrapper.text()).toContain(hit.matchSnippet)
+  const current = wrapper.get('article')
+  expect(current.get('[aria-current="true"]').text()).toContain('本条 · 课程安排')
+  expect(current.find('a[href="/detail/id1"]').exists()).toBe(false)
+  expect(current.text()).toContain('发布：未知')
+  expect(current.text()).not.toContain('排序分')
+  expect(current.get('a[target="_blank"]').attributes('rel')).toBe('noopener noreferrer')
   expect(wrapper.find('img').exists()).toBe(false)
   expect(wrapper.get('table').text()).toContain('2024-07-01')
   expect(wrapper.text()).toContain('截止时间不同')

@@ -1,20 +1,23 @@
 <script setup lang="ts">
 import { computed, onMounted } from 'vue'
+import AppBanner from '../components/AppBanner.vue'
 import FeedSubscriptions from '../components/FeedSubscriptions.vue'
 import { useSourceCatalog } from '../composables/useSourceCatalog'
+import { emptySearch, type Search } from '../discovery/api'
 import { EvidenceCard } from '../discovery/EvidenceCard'
 import { pages, useDiscovery } from '../discovery/useDiscovery'
-import { NOTICE_CATEGORY_DEFINITIONS, NOTICE_CONTENT_TYPE_DEFINITIONS } from '../types/notice'
+import {
+  getNoticeCategoryName,
+  getNoticeContentTypeName,
+  NOTICE_CATEGORY_DEFINITIONS,
+  NOTICE_CONTENT_TYPE_DEFINITIONS,
+} from '../types/notice'
 
 const {
   mode,
   form,
   term,
   source,
-  place,
-  selected,
-  mentions,
-  onlyLectures,
   isSearch,
   resource,
   pending,
@@ -49,348 +52,406 @@ const dates = {
   deadlineFrom: '截止起始日',
   deadlineTo: '截止结束日',
 } as const
+const defaultLimit = emptySearch().limit
+function filters(search: Search) {
+  return [
+    search.sourceId &&
+      (sourceItems.value.find((item) => item.id === search.sourceId)?.name ?? search.sourceId),
+    search.category && getNoticeCategoryName(search.category),
+    search.contentType && getNoticeContentTypeName(search.contentType),
+    search.audience && `对象：${search.audience}`,
+    (search.dateFrom || search.dateTo) &&
+      `发布：${search.dateFrom || '不限'} 至 ${search.dateTo || '不限'}`,
+    (search.deadlineFrom || search.deadlineTo) &&
+      `截止：${search.deadlineFrom || '不限'} 至 ${search.deadlineTo || '不限'}`,
+    search.limit !== defaultLimit && `最多 ${search.limit} 条`,
+    search.openOnly && '仅看未截止',
+  ]
+    .filter(Boolean)
+    .join(' · ')
+}
+const draftFilters = computed(() => filters(form.value))
+const resultFilters = computed(() => result.value && filters(result.value.search))
+
 </script>
 
 <template>
   <v-container class="discover py-5">
-    <h1 class="text-headline-medium mb-4">校园发现</h1>
-    <nav aria-label="校园发现" class="d-flex flex-wrap ga-2 mb-5">
+    <h1 class="text-headline-medium mb-3">校园发现</h1>
+    <nav aria-label="校园发现" class="modes mb-4">
       <v-btn
         v-for="(name, key) in pages"
         :key="key"
         :variant="mode === key ? 'flat' : 'text'"
-        :color="mode === key ? 'primary' : undefined"
+        :color="mode === key ? 'primary-darken-1' : 'on-surface-variant'"
         :aria-current="mode === key ? 'page' : undefined"
+        min-height="44"
+        class="px-2"
         @click="navigate(key)"
         >{{ name }}</v-btn
       >
     </nav>
+
     <FeedSubscriptions v-if="mode === 'feeds'" :source-id="source" />
-    <v-card v-else class="pa-4 mb-4">
-      <template v-if="mode === 'source'">
-        <div class="row">
-          <v-select
+    <v-card v-else class="mb-4" variant="flat" border>
+      <v-card-text>
+        <div v-if="mode === 'source'" class="controls">
+          <v-autocomplete
             :model-value="source || null"
             label="选择通知来源"
             :items="sourceItems"
             item-title="name"
             item-value="id"
+            no-data-text="暂无匹配来源"
+            prepend-inner-icon="$domain"
             hide-details
-            @update:model-value="navigate('source', $event)"
+            @update:model-value="navigate('source', $event ?? '')"
           />
           <v-btn
             v-if="source"
             variant="tonal"
-            color="primary"
+            color="primary-darken-1"
             prepend-icon="$rss"
             @click="navigate('feeds', source)"
             >订阅此来源</v-btn
           >
-          <v-btn v-if="source" variant="text" :disabled="pending" @click="resource.retry"
+          <v-btn
+            v-if="source"
+            variant="text"
+            prepend-icon="$refresh"
+            :disabled="pending"
+            @click="resource.retry"
             >刷新</v-btn
           >
         </div>
-      </template>
-      <form v-else-if="isSearch" role="search" @submit.prevent="submit()">
-        <p v-if="mode === 'opportunities'" class="mb-3">
-          默认筛选截止日为今天或以后的机会。索引可能不完整，报名资格和时间以原文为准。
-        </p>
-        <div class="row">
+        <form
+          v-else-if="isSearch"
+          :key="mode"
+          role="search"
+          :aria-label="pages[mode]"
+          autocomplete="off"
+          novalidate
+          @submit.prevent="submit()"
+        >
+          <p v-if="mode === 'opportunities'" class="mb-3 text-on-surface-variant">
+            默认筛选截止日为今天或以后的机会。索引可能不完整，报名资格和时间以原文为准。
+          </p>
+          <div class="controls">
+            <v-text-field
+              v-model="form.q"
+              type="search"
+              label="检索校园通知"
+              placeholder="例如：下周截止的奖学金"
+              maxlength="160"
+              prepend-inner-icon="$magnify"
+              hide-details
+            />
+            <v-btn type="submit" variant="flat" color="primary-darken-1" height="48">搜索</v-btn>
+          </div>
+          <div class="d-flex flex-wrap align-center ga-2 my-3" role="group" aria-label="示例搜索">
+            <span class="text-on-surface-variant">试试</span>
+            <v-chip
+              v-for="example in examples"
+              :key="example"
+              tag="button"
+              type="button"
+              variant="outlined"
+              @click="preset(example)"
+              >{{ example }}</v-chip
+            >
+          </div>
+          <v-divider />
+          <v-expansion-panels flat multiple variant="accordion" static>
+            <v-expansion-panel value="filters">
+              <v-expansion-panel-title class="px-2">
+                <v-icon icon="$filterVariant" start />
+                <span class="text-title-small flex-shrink-0">更多筛选</span>
+                <span class="ms-3 text-body-small text-on-surface-variant flex-1-1-0 text-break">
+                  {{ draftFilters || '来源、分类、文体、对象与日期' }}
+                </span>
+              </v-expansion-panel-title>
+              <v-expansion-panel-text>
+                <div class="fields py-2">
+                  <v-autocomplete
+                    :model-value="form.sourceId"
+                    label="来源"
+                    :items="sources"
+                    item-title="name"
+                    item-value="id"
+                    no-data-text="暂无匹配来源"
+                    hide-details
+                    @update:model-value="form.sourceId = $event ?? ''"
+                  />
+                  <v-select
+                    v-model="form.category"
+                    label="分类"
+                    :items="categories"
+                    item-title="name"
+                    item-value="key"
+                    hide-details
+                  />
+                  <v-select
+                    v-model="form.contentType"
+                    label="文体"
+                    :items="types"
+                    item-title="name"
+                    item-value="key"
+                    hide-details
+                  />
+                  <v-text-field
+                    v-model="form.audience"
+                    maxlength="48"
+                    label="适用对象"
+                    hide-details
+                  />
+                  <v-text-field
+                    v-for="(label, key) in dates"
+                    :key="key"
+                    v-model="form[key]"
+                    type="date"
+                    :label="label"
+                    hide-details
+                  />
+                  <v-text-field
+                    v-model.number="form.limit"
+                    label="结果上限（1–50）"
+                    type="number"
+                    min="1"
+                    max="50"
+                    step="1"
+                    hide-details
+                  />
+                </div>
+                <p class="text-body-small text-on-surface-variant">
+                  日期范围含首尾两日，按北京时间计算。
+                </p>
+              </v-expansion-panel-text>
+            </v-expansion-panel>
+            <v-expansion-panel v-if="saved.length" value="saved">
+              <v-expansion-panel-title class="px-2 text-title-small">
+                <v-icon icon="$bellRingOutline" start />本机智能订阅（{{ saved.length }}）
+              </v-expansion-panel-title>
+              <v-expansion-panel-text>
+                <v-list-item
+                  v-for="row in saved"
+                  :key="row.id"
+                  tag="button"
+                  type="button"
+                  class="w-100 text-start"
+                  append-icon="$chevronRight"
+                  @click="restore(row.search)"
+                >
+                  <span class="d-block text-title-medium">{{ row.search.q }}</span>
+                  <span class="text-body-small text-on-surface-variant">{{ filters(row.search) }}</span>
+                </v-list-item>
+              </v-expansion-panel-text>
+            </v-expansion-panel>
+          </v-expansion-panels>
+          <v-divider />
+          <div class="d-flex flex-wrap align-center ga-2 mt-2">
+            <v-checkbox v-model="form.openOnly" label="仅看未截止" hide-details />
+            <v-btn type="button" variant="text" @click="resetForm">重置</v-btn>
+            <v-btn
+              type="button"
+              color="primary-darken-1"
+              variant="tonal"
+              prepend-icon="$bellPlusOutline"
+              :disabled="!owner"
+              @click="submit(true)"
+              >保存为智能订阅</v-btn
+            >
+          </div>
+          <p class="text-body-small text-on-surface-variant mt-2">
+            订阅仅保存在本机，打开时重新检索，不会后台推送。
+          </p>
+          <p role="status">{{ message }}</p>
+        </form>
+        <form
+          v-else
+          role="search"
+          :aria-label="pages[mode]"
+          class="controls"
+          @submit.prevent="submit()"
+        >
           <v-text-field
-            v-model="form.q"
+            v-model="term"
             type="search"
-            label="检索校园通知"
-            placeholder="例如：下周截止的奖学金"
-            maxlength="160"
-            prepend-inner-icon="$magnify"
+            label="部门或服务关键词"
+            placeholder="例如：借阅、班车"
+            prepend-inner-icon="$domain"
+            maxlength="80"
             hide-details
           />
-          <v-btn type="submit" color="primary" height="48">搜索</v-btn>
-        </div>
-        <div class="d-flex flex-wrap ga-1 my-2">
-          <v-btn
-            v-for="example in examples"
-            :key="example"
-            type="button"
-            variant="text"
-            @click="preset(example)"
-            >{{ example }}</v-btn
-          >
-        </div>
-        <details>
-          <summary>更多筛选 · 来源、对象与日期</summary>
-          <div class="fields">
-            <v-select
-              v-model="form.sourceId"
-              label="来源"
-              :items="sources"
-              item-title="name"
-              item-value="id"
-              hide-details
-            />
-            <v-select
-              v-model="form.category"
-              label="分类"
-              :items="categories"
-              item-title="name"
-              item-value="key"
-              hide-details
-            />
-            <v-select
-              v-model="form.contentType"
-              label="文体"
-              :items="types"
-              item-title="name"
-              item-value="key"
-              hide-details
-            />
-            <v-text-field v-model="form.audience" maxlength="48" label="适用对象" hide-details />
-            <v-text-field
-              v-for="(label, key) in dates"
-              :key="key"
-              v-model="form[key]"
-              type="date"
-              :label="label"
-              hide-details
-            />
-            <v-text-field
-              v-model.number="form.limit"
-              label="结果上限（1–50）"
-              type="number"
-              min="1"
-              max="50"
-              step="1"
-              hide-details
-            />
-          </div>
-          <p>日期范围含首尾两日，按北京时间计算。</p>
-        </details>
-        <div class="d-flex flex-wrap align-center ga-2">
-          <v-checkbox v-model="form.openOnly" label="仅看未截止" hide-details />
-          <v-btn type="button" variant="text" @click="resetForm">重置</v-btn>
-          <v-btn
-            type="button"
-            color="primary"
-            variant="tonal"
-            prepend-icon="$bellPlusOutline"
-            :disabled="!owner"
-            @click="submit(true)"
-            >保存为智能订阅</v-btn
-          >
-        </div>
-        <p role="status">{{ message }}</p>
-        <details v-if="saved.length">
-          <summary>本机智能订阅（{{ saved.length }}）</summary>
-          <button
-            v-for="row in saved"
-            :key="row.id"
-            type="button"
-            class="shortlink"
-            @click="restore(row.search)"
-          >
-            {{ row.search.q }} {{ row.search.sourceId }} {{ row.search.audience }}
-            {{ row.search.openOnly ? '· 未截止' : '' }}
-          </button>
-        </details>
-      </form>
-      <form v-else role="search" class="row" @submit.prevent="submit()">
-        <v-text-field
-          v-model="term"
-          type="search"
-          :label="mode === 'places' ? '校区、地点或别名' : '部门或服务关键词，如借阅、班车'"
-          maxlength="80"
-          hide-details
-        />
-        <v-btn type="submit" color="primary">查找</v-btn>
-      </form>
-      <div v-if="sourceError && (isSearch || mode === 'source')" role="status">
-        暂用本机来源目录。<v-btn variant="text" @click="loadSources(true)">重试加载</v-btn>
-      </div>
+          <v-btn type="submit" variant="flat" color="primary-darken-1" height="48">查找</v-btn>
+        </form>
+        <AppBanner
+          v-if="sourceError && (isSearch || mode === 'source')"
+          type="warning"
+          role="status"
+          class="mt-3"
+        >
+          暂用本机来源目录。<v-btn variant="text" @click="loadSources(true)">重试加载</v-btn>
+        </AppBanner>
+      </v-card-text>
     </v-card>
-    <p v-if="validation" role="alert" class="text-error">{{ validation }}</p>
-    <p role="status">{{ pending ? '正在加载…' : '' }}</p>
-    <div v-if="error" role="alert" class="mb-4">
-      {{ error }} {{ stale ? '仍展示上次结果。' : ''
-      }}<v-btn variant="text" @click="resource.retry">重试</v-btn>
-    </div>
+
+    <AppBanner v-if="validation" type="error" role="alert" class="mb-3">{{ validation }}</AppBanner>
+    <p role="status" class="sr-only">{{ pending ? '正在加载…' : '' }}</p>
+    <v-progress-linear
+      v-if="pending"
+      indeterminate
+      color="primary"
+      aria-label="正在加载"
+      class="mb-3"
+    />
+    <AppBanner v-if="error" type="error" role="alert" class="mb-4">
+      {{ error }} {{ stale ? '仍展示上次结果。' : '' }}
+      <v-btn variant="text" prepend-icon="$refresh" @click="resource.retry">重试</v-btn>
+    </AppBanner>
     <section v-if="result && isSearch" class="stack">
-      <h2 class="text-title-large" role="status">
-        “{{ result.search.q }}” · {{ result.items.length }} 条结果
-      </h2>
-      <p v-if="result.interpretation.length">检索理解：{{ result.interpretation.join(' · ') }}</p>
-      <p v-if="result.truncated">已达到结果或候选上限，建议缩小范围。</p>
-      <p v-if="!result.items.length">暂无匹配，请更换关键词或放宽条件。</p>
-      <p v-else class="text-body-medium">
-        分数仅用于本次排序。对象、地点和截止日请以官网原文为准。
-      </p>
+      <header>
+        <h2 class="text-title-large" aria-live="polite">
+          “{{ result.search.q }}” · {{ result.items.length }} 条结果
+        </h2>
+        <p v-if="resultFilters" class="text-body-medium mt-1">本次筛选：{{ resultFilters }}</p>
+        <p v-if="result.interpretation.length" class="text-body-medium mt-1">
+          检索理解：{{ result.interpretation.join(' · ') }}
+        </p>
+        <p v-if="result.truncated" class="mt-2">已达到结果或候选上限，建议缩小范围。</p>
+        <p v-if="!result.items.length" class="mt-2">暂无匹配，请更换关键词或放宽条件。</p>
+        <p v-else class="text-body-small text-on-surface-variant mt-2">
+          分数仅用于本次排序。对象、地点和截止日请以官网原文为准。
+        </p>
+      </header>
       <EvidenceCard v-for="hit in result.items" :key="hit.id" :hit="hit" ranked />
     </section>
+
     <template v-if="catalog">
-      <p role="status" class="mb-3">
-        {{ catalog.q || '全部' }} · {{ catalog.items.length }}
-        {{ catalog.kind === 'places' ? '个地点' : '个服务来源' }}
-      </p>
+      <h2 class="text-title-large mb-2" aria-live="polite">
+        {{ catalog.q || '全部' }} · {{ catalog.items.length }} 个服务来源
+      </h2>
       <p v-if="!catalog.items.length">暂无匹配，试试其他名称或别名。</p>
-      <section v-else-if="catalog.kind === 'places'">
-        <p>校区关系示意，不用于导航。近期通知提及的地点不一定是举办地。</p>
-        <div class="layout my-3">
-          <div class="map" role="group" aria-label="地点示意图">
-            <button
-              v-for="(item, i) in catalog.items"
-              :key="item.name"
-              type="button"
-              :aria-label="item.name"
-              :title="item.name"
-              :aria-pressed="selected === i"
-              :style="{ left: item.x + '%', top: item.y + '%' }"
-              @click="selected = i"
-            >
-              {{ i + 1 }}
-            </button>
-          </div>
-          <div class="legend">
-            <button
-              v-for="(item, i) in catalog.items"
-              :key="item.name"
-              type="button"
-              :aria-pressed="selected === i"
-              @click="selected = i"
-            >
-              {{ i + 1 }} · {{ item.name }}（{{ item.notices.length }}）
-            </button>
-          </div>
-        </div>
-        <div v-if="place" class="stack">
-          <h2 class="text-title-large" role="status">{{ place.campus }} · {{ place.name }}</h2>
-          <p v-if="place.aliases.length">别名：{{ place.aliases.join('、') }}</p>
-          <v-checkbox v-model="onlyLectures" label="仅看讲座（按标题或分类筛选）" hide-details />
-          <p v-if="!mentions.length">该地点暂无符合条件的近期通知。</p>
-          <EvidenceCard v-for="hit in mentions" :key="hit.id" :hit="hit" />
-        </div>
-      </section>
-      <div v-else class="services">
-        <v-card v-for="service in catalog.items" :key="service.sourceId" class="pa-4">
-          <p class="text-body-small">{{ service.group }}</p>
-          <h2 class="text-title-medium">{{ service.name }}</h2>
-          <p class="my-2">{{ service.keywords.join(' · ') }}</p>
-          <div class="d-flex flex-wrap ga-2 align-center">
-            <v-btn variant="tonal" @click="navigate('source', service.sourceId)">来源详情</v-btn>
-            <v-btn variant="text" @click="navigate('feeds', service.sourceId)">订阅</v-btn>
-            <a
-              v-if="service.originUrl"
-              :href="service.originUrl"
-              class="text-primary-darken-1"
-              target="_blank"
-              rel="noopener noreferrer"
-              >官网</a
-            >
-          </div>
-          <details v-if="service.notices.length">
-            <summary>近期通知（{{ service.notices.length }}）</summary>
-            <EvidenceCard v-for="hit in service.notices" :key="hit.id" :hit="hit" class="mb-2" />
-          </details>
-          <p v-else class="mt-2">暂无近期通知。</p>
-        </v-card>
-      </div>
+      <v-row v-else>
+        <v-col v-for="service in catalog.items" :key="service.sourceId" cols="12" md="6">
+          <v-card tag="article" variant="flat" border>
+            <v-card-text>
+              <p class="text-body-small text-on-surface-variant mb-1">{{ service.group }}</p>
+              <h3 class="text-title-large">{{ service.name }}</h3>
+              <p v-if="service.keywords.length" class="mt-2">{{ service.keywords.join(' · ') }}</p>
+              <div class="d-flex flex-wrap ga-2 align-center mt-3">
+                <v-btn
+                  variant="tonal"
+                  color="primary-darken-1"
+                  :aria-label="'来源详情：' + service.name"
+                  @click="navigate('source', service.sourceId)"
+                  >来源详情</v-btn
+                >
+                <v-btn
+                  variant="text"
+                  prepend-icon="$rss"
+                  :aria-label="'订阅：' + service.name"
+                  @click="navigate('feeds', service.sourceId)"
+                  >订阅</v-btn
+                >
+                <v-btn
+                  v-if="service.originUrl"
+                  :href="service.originUrl"
+                  :aria-label="'官网：' + service.name + '（新窗口）'"
+                  variant="text"
+                  prepend-icon="$link"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  >官网</v-btn
+                >
+              </div>
+            </v-card-text>
+            <v-divider />
+            <v-expansion-panels v-if="service.notices.length" flat static>
+              <v-expansion-panel>
+                <v-expansion-panel-title class="px-4">
+                  近期通知（{{ service.notices.length }}）
+                  <span class="sr-only">：{{ service.name }}</span>
+                </v-expansion-panel-title>
+                <v-expansion-panel-text>
+                  <EvidenceCard
+                    v-for="hit in service.notices"
+                    :key="hit.id"
+                    :hit="hit"
+                    class="mb-2"
+                  />
+                </v-expansion-panel-text>
+              </v-expansion-panel>
+            </v-expansion-panels>
+            <p v-else class="pa-4 text-body-medium text-on-surface-variant">暂无近期通知。</p>
+          </v-card>
+        </v-col>
+      </v-row>
     </template>
-    <v-card v-if="detail" class="pa-4">
+
+    <v-card v-if="detail" class="pa-4" variant="flat" border>
       <h2 class="text-title-large">{{ detail.name }}</h2>
-      <p class="my-2">{{ detail.group }} · 统计于 {{ detail.generatedAt }}</p>
+      <p class="my-2 text-body-medium text-on-surface-variant">
+        {{ detail.group }} · 统计于 {{ detail.generatedAt }}
+      </p>
       <p>最近抓取：{{ detail.available ? detail.status : '暂无调度记录' }}</p>
-      <p v-if="detail.alerts.length && detail.available">告警：{{ detail.alerts.join('、') }}</p>
+      <AppBanner
+        v-if="detail.alerts.length && detail.available"
+        type="warning"
+        role="status"
+        class="mt-2"
+      >
+        告警：{{ detail.alerts.join('、') }}
+      </AppBanner>
+      <v-divider class="my-4" />
       <dl class="fields">
         <div v-for="(value, key) in detail.metrics" :key="key">
-          <dt class="text-body-medium">{{ key }}</dt>
+          <dt class="text-body-medium text-on-surface-variant">{{ key }}</dt>
           <dd class="text-title-medium">{{ value ?? '暂无数据' }}</dd>
         </div>
       </dl>
     </v-card>
   </v-container>
 </template>
+
 <style scoped>
 .discover {
   max-width: 1120px;
   overflow-wrap: anywhere;
 }
-.row,
-.layout {
+.modes {
+  display: grid;
+  gap: 4px;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+@media (max-width: 720px) {
+  .modes {
+    display: flex;
+    flex-wrap: wrap;
+  }
+  .modes .v-btn {
+    flex: 1 0 30%;
+  }
+}
+.controls {
   display: flex;
-  align-items: center;
   flex-wrap: wrap;
+  align-items: center;
   gap: 12px;
 }
-.row > :first-child {
-  flex: 1 1 190px;
+.controls > :first-child {
+  flex: 1 1 180px;
   min-width: 0;
 }
 .fields,
-.services,
-.stack,
-.legend {
+.stack {
   display: grid;
   gap: 16px;
   grid-template-columns: minmax(0, 1fr);
 }
 .fields {
-  margin-block: 16px;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
 }
 .fields > * {
   min-width: 0;
-}
-.services {
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 390px), 1fr));
-  align-items: start;
-}
-summary,
-.shortlink {
-  cursor: pointer;
-  padding: 12px 4px;
-}
-.shortlink {
-  display: block;
-  text-align: start;
-  color: rgb(var(--v-theme-primary-darken-1));
-}
-.map {
-  flex: 1.2 1 340px;
-  margin: 22px;
-  position: relative;
-  min-height: 335px;
-  background: radial-gradient(circle, rgba(var(--v-theme-primary), 0.3) 1px, transparent 1.5px) 0
-    0/18px 18px;
-}
-.legend {
-  flex: 1 1 310px;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 143px), 1fr));
-  gap: 6px;
-}
-.map button,
-.legend button {
-  border-radius: 12px;
-  min-height: 44px;
-  background: rgb(var(--v-theme-surface));
-  color: rgb(var(--v-theme-on-surface));
-}
-.map button {
-  position: absolute;
-  transform: translate(-50%, -50%);
-  width: 44px;
-  border-radius: 50%;
-  border: 2px solid rgb(var(--v-theme-primary));
-}
-.legend button {
-  text-align: left;
-  padding: 6px;
-  font-size: 0.875rem;
-}
-button[aria-pressed='true'] {
-  background: rgb(var(--v-theme-primary));
-  color: rgb(var(--v-theme-on-primary));
-}
-button:focus-visible,
-summary:focus-visible {
-  outline: 3px solid rgb(var(--v-theme-secondary));
-  outline-offset: 2px;
 }
 </style>

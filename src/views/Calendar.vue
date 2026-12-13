@@ -847,9 +847,11 @@ onBeforeUnmount(() => {
                     v-for="event in cell.events.slice(0, MAX_EVENTS_PER_CELL)"
                     :key="event.uid"
                   >
-                    <button
-                      type="button"
-                      class="event-chip"
+                    <v-btn
+                      variant="flat"
+                      size="small"
+                      height="26"
+                      class="event-chip px-2"
                       :class="{ 'event-chip--deadline': event.type === 'deadline' }"
                       :style="{ backgroundColor: event.color, color: event.textColor }"
                       :aria-label="eventAriaLabel(event)"
@@ -859,18 +861,20 @@ onBeforeUnmount(() => {
                       <v-icon v-if="event.type === 'deadline'" size="10" class="mr-1">
                         $clockAlert
                       </v-icon>
-                      <span class="event-text">{{ event.name }}</span>
-                    </button>
+                      <span class="text-truncate">{{ event.name }}</span>
+                    </v-btn>
                   </template>
-                  <button
+                  <v-btn
                     v-if="cell.events.length > MAX_EVENTS_PER_CELL"
-                    type="button"
-                    class="month-grid__more"
+                    variant="text"
+                    size="small"
+                    color="primary"
+                    class="px-1"
                     :aria-label="`查看 ${formatPublishDate(cell.dateStr)} 更多通知`"
                     @click.stop="handleDayClick(cell.dateStr)"
                   >
                     +{{ cell.events.length - MAX_EVENTS_PER_CELL }} 项
-                  </button>
+                  </v-btn>
                 </div>
               </div>
             </div>
@@ -904,7 +908,7 @@ onBeforeUnmount(() => {
                   <template #append>
                     <v-chip
                       size="x-small"
-                      :color="event.type === 'deadline' ? 'warning' : 'primary'"
+                      :color="event.type === 'deadline' ? 'warning' : 'on-surface-variant'"
                       variant="tonal"
                     >
                       {{ event.type === 'deadline' ? '截止' : '发布' }}
@@ -953,11 +957,13 @@ onBeforeUnmount(() => {
                 </div>
                 <div class="week-grid__events">
                   <template v-if="day.events.length > 0">
-                    <button
+                    <v-btn
                       v-for="event in day.events"
                       :key="event.uid"
-                      type="button"
-                      class="event-chip"
+                      variant="flat"
+                      size="small"
+                      height="26"
+                      class="event-chip px-2"
                       :class="{ 'event-chip--deadline': event.type === 'deadline' }"
                       :style="{ backgroundColor: event.color, color: event.textColor }"
                       :aria-label="eventAriaLabel(event)"
@@ -967,8 +973,8 @@ onBeforeUnmount(() => {
                       <v-icon v-if="event.type === 'deadline'" size="10" class="mr-1">
                         $clockAlert
                       </v-icon>
-                      <span class="event-text">{{ event.name }}</span>
-                    </button>
+                      <span class="text-truncate">{{ event.name }}</span>
+                    </v-btn>
                   </template>
                   <div v-else class="week-grid__empty">—</div>
                 </div>
@@ -978,49 +984,58 @@ onBeforeUnmount(() => {
 
           <div v-else class="week-agenda" aria-label="本周议程">
             <div v-for="day in weekGrid" :key="day.dateStr" class="week-agenda__day">
-              <div
-                class="week-agenda__header"
-                :class="{ 'week-agenda__header--today': day.isToday }"
-                role="button"
-                tabindex="0"
+              <v-btn
+                block
+                variant="text"
+                class="week-agenda__header px-2"
+                height="44"
+                :color="day.isToday || day.isSelected ? 'primary' : 'on-surface'"
+                :active="day.isSelected"
                 :aria-label="dayAriaLabel(day)"
                 :aria-current="day.isToday ? 'date' : undefined"
                 :aria-pressed="day.isSelected"
                 @click="handleDayClick(day.dateStr)"
-                @keydown.enter.self.prevent="handleDayClick(day.dateStr)"
-                @keydown.space.self.prevent="handleDayClick(day.dateStr)"
               >
-                <span class="week-agenda__weekday">{{ day.weekdayLabel }}</span>
-                <span class="week-agenda__date">{{ formatPublishDate(day.dateStr) }}</span>
+                {{ day.weekdayLabel }} · {{ formatPublishDate(day.dateStr) }}
                 <v-chip v-if="day.events.length > 0" size="x-small" color="primary" variant="tonal">
                   {{ day.events.length }} 项
                 </v-chip>
-              </div>
-              <div v-if="day.events.length > 0" class="week-agenda__events">
-                <div
+              </v-btn>
+              <v-list
+                v-if="day.events.length"
+                bg-color="transparent"
+                class="pa-0"
+                density="comfortable"
+              >
+                <v-list-item
                   v-for="event in day.events"
                   :key="event.uid"
-                  class="week-agenda__event"
-                  role="button"
-                  tabindex="0"
+                  tag="button"
+                  rounded="lg"
+                  class="w-100 text-start px-2"
                   :aria-label="eventAriaLabel(event)"
                   @click="goToDetail(event.notice.id)"
-                  @keydown.enter.prevent="goToDetail(event.notice.id)"
-                  @keydown.space.prevent="goToDetail(event.notice.id)"
                 >
-                  <v-icon size="14" :color="event.color">
-                    {{ event.type === 'deadline' ? '$clockAlert' : '$bullhornOutline' }}
-                  </v-icon>
-                  <span class="week-agenda__event-title">{{ event.name }}</span>
-                  <v-chip
-                    size="x-small"
-                    :color="event.type === 'deadline' ? 'warning' : 'primary'"
-                    variant="tonal"
-                  >
-                    {{ event.type === 'deadline' ? '截止' : '发布' }}
-                  </v-chip>
-                </div>
-              </div>
+                  <template #prepend>
+                    <v-icon
+                      :icon="event.type === 'deadline' ? '$clockAlert' : '$bullhornOutline'"
+                      size="18"
+                      :color="event.color"
+                    />
+                  </template>
+                  <v-list-item-title class="text-wrap text-body-medium">{{
+                    event.name
+                  }}</v-list-item-title>
+                  <template #append>
+                    <v-chip
+                      class="ml-2"
+                      size="small"
+                      :color="event.type === 'deadline' ? 'warning' : 'on-surface-variant'"
+                      >{{ event.type === 'deadline' ? '截止' : '发布' }}</v-chip
+                    >
+                  </template>
+                </v-list-item>
+              </v-list>
               <div v-else class="week-agenda__empty">暂无通知</div>
             </div>
           </div>
@@ -1152,7 +1167,7 @@ onBeforeUnmount(() => {
   }
 
   .month-grid__head {
-    background: rgba(var(--v-theme-primary), 0.04);
+    background: rgb(var(--v-theme-background));
     border-bottom: 1px solid rgb(var(--v-theme-surface-variant));
   }
 
@@ -1225,50 +1240,19 @@ onBeforeUnmount(() => {
     overflow: hidden;
   }
 
-  .month-grid__more {
-    border: none;
-    background: transparent;
-    color: rgb(var(--v-theme-on-surface-variant));
-    font-size: 11px;
-    font-weight: 600;
-    text-align: left;
-    padding: 0 4px;
-    cursor: pointer;
-    font-family: inherit;
-    text-decoration: underline;
-    text-underline-offset: 2px;
-  }
-
-  /* ---- 事件条 ---- */
   .event-chip {
-    display: flex;
-    align-items: center;
     width: 100%;
-    border: 0;
-    font-family: inherit;
-    padding: 1px 6px;
-    border-radius: 4px;
-    font-size: 11px;
-    cursor: pointer;
-    white-space: nowrap;
+    min-width: 0;
+    text-transform: none;
+    letter-spacing: normal;
+  }
+  .event-chip :deep(.v-btn__content) {
+    min-width: 0;
+    justify-content: flex-start;
     overflow: hidden;
-    text-overflow: ellipsis;
-    margin-bottom: 1px;
-    line-height: 1.5;
-    transition: opacity 0.15s;
   }
-
-  .event-chip:hover {
-    opacity: 0.85;
-  }
-
   .event-chip--deadline {
     font-weight: 600;
-  }
-
-  .event-text {
-    overflow: hidden;
-    text-overflow: ellipsis;
   }
 
   /* ---- 头部导航 ---- */
@@ -1389,56 +1373,9 @@ onBeforeUnmount(() => {
     padding: 8px 12px;
   }
 
-  .week-agenda__header {
-    display: flex;
-    align-items: center;
+  .week-agenda__header :deep(.v-btn__content) {
+    justify-content: flex-start;
     gap: 8px;
-    cursor: pointer;
-    padding: 4px 0;
-  }
-
-  .week-agenda__header--today .week-agenda__date {
-    color: rgb(var(--v-theme-primary-darken-1));
-    font-weight: 700;
-  }
-
-  .week-agenda__weekday {
-    width: 20px;
-    font-size: 12px;
-    font-weight: 600;
-    color: rgb(var(--v-theme-on-surface-variant));
-  }
-
-  .week-agenda__date {
-    font-size: 13px;
-    color: rgb(var(--v-theme-on-surface));
-  }
-
-  .week-agenda__events {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    margin-top: 6px;
-  }
-
-  .week-agenda__event {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    cursor: pointer;
-    padding: 6px 8px;
-    border-radius: 8px;
-    background: rgba(var(--v-theme-surface-variant), 0.4);
-  }
-
-  .week-agenda__event-title {
-    flex: 1;
-    min-width: 0;
-    font-size: 13px;
-    color: rgb(var(--v-theme-on-surface));
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
 
   .week-agenda__empty {

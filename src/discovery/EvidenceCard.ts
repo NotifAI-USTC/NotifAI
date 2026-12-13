@@ -1,4 +1,4 @@
-import { h, type FunctionalComponent } from 'vue'
+import { h, type FunctionalComponent, type PropType } from 'vue'
 import { RouterLink } from 'vue-router'
 import { getNoticeCategoryName, getNoticeContentTypeName } from '../types/notice'
 import type { Hit } from './api'
@@ -20,14 +20,20 @@ export const EvidenceCard: FunctionalComponent<{
 }> = ({ hit, current, ranked }) => {
   const tags = hit.categories.map(getNoticeCategoryName)
   if (hit.contentType) tags.unshift(getNoticeContentTypeName(hit.contentType))
+  const reasons = ranked ? [...hit.reasons, `排序分 ${hit.score}`] : hit.reasons
   return h(
     'article',
     {
-      class: 'bg-surface rounded-lg pa-4 border text-body-medium',
+      class: 'bg-surface border rounded-lg pa-4 text-body-medium',
       style: { overflowWrap: 'anywhere' },
     },
     [
-      h('div', { class: 'd-flex flex-wrap align-center ga-3 mb-2' }, [
+      h('h3', { class: 'text-title-medium' }, [
+        current
+          ? h('strong', { 'aria-current': 'true' }, '本条 · ' + hit.title)
+          : h(RouterLink, { to: '/detail/' + hit.id, class: 'text-on-surface' }, () => hit.title),
+      ]),
+      h('div', { class: 'd-flex flex-wrap align-center ga-2 mt-2 text-on-surface-variant' }, [
         h(
           RouterLink,
           {
@@ -36,8 +42,12 @@ export const EvidenceCard: FunctionalComponent<{
           },
           () => hit.source,
         ),
-        '发布：' + (hit.publishDate || '未知'),
-        hit.deadline && h('strong', { class: 'text-secondary' }, '截止：' + hit.deadline),
+        h('span', '发布：' + (hit.publishDate || '未知')),
+        hit.deadline &&
+          h('strong', { class: 'text-secondary' }, [
+            '截止：',
+            h('time', { datetime: hit.deadline }, hit.deadline),
+          ]),
         hit.originUrl &&
           h(
             'a',
@@ -46,34 +56,33 @@ export const EvidenceCard: FunctionalComponent<{
               target: '_blank',
               rel: 'noopener noreferrer',
               class: 'text-primary-darken-1 ms-auto',
+              'aria-label': '官网原文：' + hit.title + '（新窗口）',
             },
             '官网原文',
           ),
       ]),
-      current
-        ? h('strong', '本条 · ' + hit.title)
-        : h(
-            RouterLink,
-            { to: '/detail/' + hit.id, class: 'text-title-medium text-on-surface' },
-            () => hit.title,
-          ),
-      tags.length || hit.targetAudience
-        ? h('p', { class: 'mt-2' }, [
-            tags.join(' · '),
-            hit.targetAudience && '　对象：' + hit.targetAudience,
-          ])
-        : null,
+      tags.length > 0 &&
+        h(
+          'div',
+          { class: 'd-flex flex-wrap ga-1 mt-2 text-label-medium' },
+          tags.map((tag) => h('span', { class: 'bg-surface-variant rounded px-2 py-1' }, tag)),
+        ),
+      hit.targetAudience && h('p', { class: 'mt-2' }, '对象：' + hit.targetAudience),
       hit.matchSnippet &&
         h('p', { class: 'mt-3' }, [
           h('strong', (labels.get(hit.matchField) || hit.matchField || '摘录') + '：'),
           hit.matchSnippet,
         ]),
       hit.places.length ? h('p', { class: 'mt-2' }, '提及：' + hit.places.join('、')) : null,
-      h(
-        'p',
-        { class: 'text-body-small text-on-surface-variant mt-2' },
-        [...hit.reasons, ranked ? '排序分 ' + hit.score : ''].filter(Boolean).join(' · '),
-      ),
+      reasons.length
+        ? h('p', { class: 'text-body-small text-on-surface-variant mt-2' }, reasons.join(' · '))
+        : null,
     ],
   )
+}
+
+EvidenceCard.props = {
+  hit: { type: Object as PropType<Hit>, required: true },
+  current: Boolean,
+  ranked: Boolean,
 }

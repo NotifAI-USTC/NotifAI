@@ -74,22 +74,40 @@ const evidence = computed(() =>
 </script>
 
 <template>
-  <v-card class="mb-4 ai-card" variant="outlined">
-    <v-card-title class="d-flex align-center ga-2 text-wrap"
-      ><v-icon>$robot</v-icon><span>{{ status }}</span></v-card-title
-    >
+  <v-card class="mb-4 ai-card" flat border rounded="lg">
+    <v-card-title class="d-flex align-center ga-3 text-wrap text-title-medium py-4">
+      <v-avatar icon="$robot" size="36" color="primary" variant="tonal" />
+      <span>{{ status }}</span>
+    </v-card-title>
     <v-card-text>
       <p v-if="notice.aiSummary" class="summary-text text-body-large mb-3">
         {{ notice.aiSummary }}
       </p>
-      <template v-if="deadlines.length">
-        <p v-for="line in deadlines" :key="line.key" class="text-error font-weight-bold">
-          截止 · {{ line.text }}
-        </p>
-      </template>
-      <p v-else-if="notice.deadline" class="text-error font-weight-bold">
-        截止日期：{{ notice.deadline }}
-      </p>
+      <v-list
+        v-if="deadlines.length || notice.deadline"
+        density="compact"
+        rounded="lg"
+        class="mb-3"
+        bg-color="background"
+        aria-label="截止事项"
+      >
+        <v-list-item
+          v-for="line in deadlines"
+          :key="line.key"
+          prepend-icon="$calendarClock"
+          class="text-error"
+        >
+          <v-list-item-title class="text-wrap text-body-medium font-weight-bold"
+            >截止 · {{ line.text }}</v-list-item-title
+          >
+        </v-list-item>
+        <v-list-item
+          v-if="!deadlines.length"
+          prepend-icon="$calendarClock"
+          class="text-error font-weight-bold"
+          >截止日期：{{ notice.deadline }}</v-list-item
+        >
+      </v-list>
       <p v-else-if="notice.analysisStatus === 'completed'">
         未在正文中发现明确截止日期，请核对附件。
       </p>
@@ -102,17 +120,35 @@ const evidence = computed(() =>
           <li v-for="item in group.items" :key="item">{{ item }}</li>
         </ul>
       </section>
-      <details v-if="evidence.length" class="mt-3">
-        <summary>原文依据</summary>
-        <div v-for="text in evidence" :key="text" class="mt-2">
-          <blockquote>{{ text }}</blockquote>
-          <v-btn size="small" variant="text" @click="emit('locate', text)">定位原文</v-btn>
-        </div>
-      </details>
-      <details v-if="notice.attachmentAnalysis?.length" class="mt-3">
-        <summary>附件日期线索（需核对）</summary>
-        <p v-for="line in notice.attachmentAnalysis" :key="line">{{ line }}</p>
-      </details>
+      <v-expansion-panels
+        v-if="evidence.length || notice.attachmentAnalysis?.length"
+        class="mt-4"
+        variant="accordion"
+        flat
+        multiple
+      >
+        <v-expansion-panel v-if="evidence.length" bg-color="background">
+          <v-expansion-panel-title>原文依据（{{ evidence.length }}）</v-expansion-panel-title>
+          <v-expansion-panel-text>
+            <div v-for="text in evidence" :key="text" class="mt-2">
+              <blockquote>{{ text }}</blockquote>
+              <v-btn
+                color="primary"
+                prepend-icon="$magnify"
+                variant="text"
+                @click="emit('locate', text)"
+                >定位原文</v-btn
+              >
+            </div>
+          </v-expansion-panel-text>
+        </v-expansion-panel>
+        <v-expansion-panel v-if="notice.attachmentAnalysis?.length" bg-color="background">
+          <v-expansion-panel-title>附件日期线索（需核对）</v-expansion-panel-title>
+          <v-expansion-panel-text>
+            <p v-for="line in notice.attachmentAnalysis" :key="line">{{ line }}</p>
+          </v-expansion-panel-text>
+        </v-expansion-panel>
+      </v-expansion-panels>
     </v-card-text>
   </v-card>
 </template>

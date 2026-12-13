@@ -182,89 +182,104 @@ onScopeDispose(() => {
             @click="run('disable')"
             >关闭推送并移除全部设备</v-btn
           >
-          <details v-if="state.publicKey" class="mt-2">
-            <summary class="text-primary">推送内容与授权</summary>
-            <form @submit.prevent="run('save')">
-              <fieldset :disabled="busy" class="border-0">
-                <legend class="text-title-small">接收内容</legend>
-                <div class="alerts-grid">
-                  <v-checkbox v-model="draft.new" label="新通知" hide-details />
-                  <v-checkbox v-model="draft.changes" label="变更与撤回" hide-details />
-                  <v-checkbox v-model="draft.deadlines" label="临近截止日" hide-details />
-                  <v-checkbox v-model="draft.digest" label="每日摘要" hide-details />
-                </div>
-                <p class="text-body-small mb-4">
-                  以下筛选同时生效，留空表示不限。只想接收汇总时，仅勾选每日摘要。
-                </p>
-                <v-autocomplete
-                  v-model="draft.sources"
-                  :items="sourceItems"
-                  item-title="name"
-                  item-value="id"
-                  multiple
-                  chips
-                  closable-chips
-                  label="来源"
-                />
-                <v-select
-                  v-model="draft.categories"
-                  :items="NOTICE_CATEGORY_DEFINITIONS"
-                  item-title="name"
-                  item-value="key"
-                  multiple
-                  chips
-                  closable-chips
-                  label="分类"
-                />
-                <v-text-field
-                  v-model="words"
-                  label="关键词（任一匹配）"
-                  hint="用逗号分隔，最多 30 个"
-                  persistent-hint
-                />
-                <p class="text-body-small my-3">均为北京时间。静默可跨午夜，起止相同表示不静默。</p>
-                <div class="alerts-grid">
-                  <v-text-field v-model="draft.quietStart" label="静默开始" type="time" required />
-                  <v-text-field v-model="draft.quietEnd" label="静默结束" type="time" required />
-                  <v-text-field
-                    v-if="draft.digest"
-                    v-model="draft.digestAt"
-                    label="摘要时间"
-                    type="time"
-                    required
-                  />
-                  <v-text-field
-                    v-model.number="draft.dailyLimit"
-                    label="每日上限"
-                    type="number"
-                    min="1"
-                    max="50"
-                    required
-                  />
-                </div>
-                <v-select v-model="draft.devicePolicy" label="推送至" :items="policy" />
-                <template v-if="supported && !denied && !bound">
-                  <v-text-field v-model="label" label="本机名称" maxlength="60" />
-                  <v-btn
-                    color="primary"
-                    type="button"
-                    class="me-2 mb-2"
-                    :disabled="busy || !label.trim()"
-                    @click="run('subscribe')"
-                    >授权本机并开启推送</v-btn
-                  >
-                </template>
-                <v-btn
-                  v-if="state.enabled"
-                  type="submit"
-                  variant="tonal"
-                  :disabled="busy"
-                  class="mb-2"
-                  >保存设置</v-btn
-                >
-              </fieldset>
-            </form>
-          </details>
+          <v-expansion-panels v-if="state.publicKey" class="mt-2" flat>
+            <v-expansion-panel bg-color="background" title="推送内容与授权">
+              <v-expansion-panel-text>
+                <form @submit.prevent="run('save')">
+                  <fieldset :disabled="busy" class="border-0">
+                    <legend class="text-title-small">接收内容</legend>
+                    <div class="alerts-grid">
+                      <v-checkbox v-model="draft.new" label="新通知" hide-details />
+                      <v-checkbox v-model="draft.changes" label="变更与撤回" hide-details />
+                      <v-checkbox v-model="draft.deadlines" label="临近截止日" hide-details />
+                      <v-checkbox v-model="draft.digest" label="每日摘要" hide-details />
+                    </div>
+                    <p class="text-body-small mb-4">
+                      以下筛选同时生效，留空表示不限。只想接收汇总时，仅勾选每日摘要。
+                    </p>
+                    <v-autocomplete
+                      v-model="draft.sources"
+                      :items="sourceItems"
+                      item-title="name"
+                      item-value="id"
+                      multiple
+                      chips
+                      closable-chips
+                      label="来源"
+                    />
+                    <v-select
+                      v-model="draft.categories"
+                      :items="NOTICE_CATEGORY_DEFINITIONS"
+                      item-title="name"
+                      item-value="key"
+                      multiple
+                      chips
+                      closable-chips
+                      label="分类"
+                    />
+                    <v-text-field
+                      v-model="words"
+                      label="关键词（任一匹配）"
+                      hint="用逗号分隔，最多 30 个"
+                      persistent-hint
+                    />
+                    <p class="text-body-small my-3">
+                      均为北京时间。静默可跨午夜，起止相同表示不静默。
+                    </p>
+                    <div class="alerts-grid">
+                      <v-text-field
+                        v-model="draft.quietStart"
+                        label="静默开始"
+                        type="time"
+                        required
+                      />
+                      <v-text-field
+                        v-model="draft.quietEnd"
+                        label="静默结束"
+                        type="time"
+                        required
+                      />
+                      <v-text-field
+                        v-if="draft.digest"
+                        v-model="draft.digestAt"
+                        label="摘要时间"
+                        type="time"
+                        required
+                      />
+                      <v-text-field
+                        v-model.number="draft.dailyLimit"
+                        label="每日上限"
+                        type="number"
+                        min="1"
+                        max="50"
+                        required
+                      />
+                    </div>
+                    <v-select v-model="draft.devicePolicy" label="推送至" :items="policy" />
+                    <template v-if="supported && !denied && !bound">
+                      <v-text-field v-model="label" label="本机名称" maxlength="60" />
+                      <v-btn
+                        color="primary"
+                        type="button"
+                        class="me-2 mb-2"
+                        :disabled="busy || !label.trim()"
+                        @click="run('subscribe')"
+                        >授权本机并开启推送</v-btn
+                      >
+                    </template>
+                    <v-btn
+                      v-if="state.enabled"
+                      type="submit"
+                      variant="tonal"
+                      :disabled="busy"
+                      class="mb-2"
+                      >保存设置</v-btn
+                    >
+                  </fieldset>
+                </form>
+              </v-expansion-panel-text>
+            </v-expansion-panel>
+          </v-expansion-panels>
         </template>
         <p v-if="message" role="status" class="mt-2">{{ message }}</p>
         <div v-if="error" role="alert" class="mt-2 text-error">
@@ -276,10 +291,6 @@ onScopeDispose(() => {
 </template>
 
 <style scoped>
-summary {
-  cursor: pointer;
-  padding-block: 12px;
-}
 .device-label {
   overflow-wrap: anywhere;
 }

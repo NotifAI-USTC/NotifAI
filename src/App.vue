@@ -227,29 +227,38 @@ watch(
 
 <template>
   <v-app>
-    <!-- 桌面端：侧边导航栏（悬停展开显示文字） -->
+    <!-- 常驻图文导航不覆盖通知或搜索框。 -->
     <v-navigation-drawer
       v-if="!isMobile"
       permanent
-      rail
-      :expand-on-hover="!isDetailRoute"
-      rail-width="48"
+      :width="isDetailRoute ? 56 : 88"
+      :aria-label="isDetailRoute ? '通知操作' : '主导航'"
       class="app-nav"
     >
+      <template v-if="!isDetailRoute" #prepend>
+        <img
+          src="/icons/icon.svg"
+          alt="NotifAI"
+          width="44"
+          height="44"
+          class="app-logo d-block mx-auto my-2"
+        />
+        <v-divider class="mx-2" />
+      </template>
       <!-- 详情页：侧栏改为当前通知的操作按钮 -->
       <div v-if="isDetailRoute" ref="detailActionTarget" class="detail-rail" />
-      <v-list v-else nav density="compact">
+      <v-list v-else nav color="primary" class="text-center">
         <v-list-item
           v-for="tab in tabs"
           :key="tab.name"
-          :title="tab.label"
           :active="activeTab === tab.name"
+          :aria-current="router.currentRoute.value.path === tab.path ? 'page' : undefined"
+          class="py-3 px-1 mb-2"
           rounded="lg"
           @click="router.push(tab.path)"
         >
-          <template #prepend>
-            <v-icon :icon="tab.icon" size="20" />
-          </template>
+          <v-icon :icon="tab.icon" size="23" />
+          <v-list-item-title class="mt-1 text-label-medium">{{ tab.label }}</v-list-item-title>
         </v-list-item>
       </v-list>
     </v-navigation-drawer>
@@ -318,7 +327,13 @@ watch(
     />
 
     <!-- 移动端：底部导航栏；详情页改为当前通知的操作按钮 -->
-    <v-bottom-navigation v-if="isMobile" v-model="activeTab" :grow="!isDetailRoute">
+    <v-bottom-navigation
+      v-if="isMobile"
+      v-model="activeTab"
+      :grow="!isDetailRoute"
+      color="primary"
+      :aria-label="isDetailRoute ? '通知操作' : '主导航'"
+    >
       <div v-if="isDetailRoute" ref="detailActionTarget" class="detail-bottom-bar" />
       <template v-else>
         <v-btn v-for="tab in tabs" :key="tab.name" :to="tab.path" :value="tab.name">
@@ -340,6 +355,7 @@ watch(
         <a
           v-if="icpRecordNumber"
           href="https://beian.miit.gov.cn/"
+          class="text-on-surface-variant"
           target="_blank"
           rel="noopener noreferrer"
         >
@@ -350,7 +366,7 @@ watch(
           :href="policeRecordUrl"
           target="_blank"
           rel="noopener noreferrer"
-          class="d-inline-flex align-center ga-1"
+          class="d-inline-flex align-center ga-1 text-on-surface-variant"
         >
           <img src="/icons/police-record.png" alt="" width="20" height="20" />
           {{ policeRecordNumber }}
@@ -380,11 +396,8 @@ watch(
     transition: none;
   }
 
-  .app-nav.v-navigation-drawer--rail.v-navigation-drawer--expand-on-hover:not(
-      .v-navigation-drawer--is-hovering
-    )
-    .v-list-item {
-    padding-inline: 6px;
+  .v-theme--dark .app-logo {
+    filter: brightness(1.6) contrast(0.4) saturate(1.6);
   }
 
   .detail-rail {

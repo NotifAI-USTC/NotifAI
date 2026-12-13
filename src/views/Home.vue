@@ -772,27 +772,29 @@ function retryRequest(): void {
   }
 }
 
-function onSearch(): void {
+function onSearch(value: string | null): void {
   if (searchTimer) clearTimeout(searchTimer)
-  searchTimer = setTimeout(() => {
-    refresh()
-  }, 300)
+  searchQuery.value = value ?? ''
+  if (advancedFilters.value) advancedFilters.value.keyword = searchQuery.value
+  if (!searchQuery.value) void refresh()
+  else searchTimer = setTimeout(refresh, 300)
 }
 
-function onSearchClear(): void {
-  searchQuery.value = ''
-  refresh()
+function submitSearch(): void {
+  if (searchTimer) clearTimeout(searchTimer)
+  void refresh()
 }
 
 function handleAdvancedSearch(filters: SearchFilters): void {
   advancedFilters.value = filters
+  searchQuery.value = filters.keyword
   showAdvancedSearch.value = false
-  refresh()
+  submitSearch()
 }
 
 function clearAdvancedSearch(): void {
   advancedFilters.value = null
-  refresh()
+  onSearch('')
 }
 
 function selectFeed(all: boolean): void {
@@ -1220,50 +1222,75 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="home-page">
-    <h1 class="sr-only">通知看板</h1>
-    <!-- 搜索栏 -->
-    <v-toolbar density="compact" color="surface">
-      <v-text-field
-        v-model="searchQuery"
-        prepend-inner-icon="$magnify"
-        placeholder="搜索通知..."
-        aria-label="搜索通知"
-        hide-details
-        density="compact"
-        variant="outlined"
-        clearable
-        class="mx-2"
-        @update:model-value="onSearch"
-        @click:clear="onSearchClear"
-      />
-      <v-btn
-        icon
-        :color="showAdvancedSearch ? 'primary' : 'default'"
-        :aria-label="showAdvancedSearch ? '关闭高级搜索' : '打开高级搜索'"
-        title="高级搜索"
-        @click="showAdvancedSearch = !showAdvancedSearch"
+    <v-sheet class="feed-header px-3 px-sm-4 py-2" color="surface" border="b">
+      <h1 :class="isMobile ? 'sr-only' : 'text-title-large font-weight-bold'">通知看板</h1>
+      <form
+        class="feed-search d-flex align-center ga-2"
+        role="search"
+        @submit.prevent="submitSearch"
       >
-        <v-icon>$filterVariant</v-icon>
-      </v-btn>
-    </v-toolbar>
-
-    <nav aria-label="信息流范围" class="d-flex align-center ga-1 px-3 py-1">
-      <v-btn
-        size="small"
-        :aria-pressed="!allSources"
-        :variant="allSources ? 'text' : 'tonal'"
-        @click="selectFeed(false)"
-        >关注</v-btn
-      >
-      <v-btn
-        size="small"
-        :aria-pressed="allSources"
-        :variant="allSources ? 'tonal' : 'text'"
-        @click="selectFeed(true)"
-        >全部</v-btn
-      >
-      <v-btn size="small" variant="text" @click="router.push('/discover')">发现</v-btn>
-    </nav>
+        <v-text-field
+          :model-value="searchQuery"
+          prepend-inner-icon="$magnify"
+          placeholder="搜索通知..."
+          aria-label="搜索通知"
+          maxlength="200"
+          enterkeyhint="search"
+          hide-details
+          density="comfortable"
+          rounded="xl"
+          variant="solo-filled"
+          flat
+          clearable
+          @update:model-value="onSearch"
+        />
+        <v-btn
+          icon="$filterVariant"
+          :color="advancedFilters || showAdvancedSearch ? 'primary' : 'on-surface-variant'"
+          :variant="advancedFilters ? 'tonal' : 'text'"
+          aria-haspopup="dialog"
+          :aria-expanded="showAdvancedSearch"
+          aria-label="打开高级搜索"
+          title="高级搜索"
+          type="button"
+          @click="showAdvancedSearch = true"
+        />
+      </form>
+      <nav aria-label="信息流范围" class="d-flex align-center ga-2">
+        <v-btn-toggle
+          :model-value="allSources ? 'all' : 'following'"
+          color="primary"
+          variant="tonal"
+          rounded="xl"
+          mandatory
+          density="comfortable"
+          aria-label="来源范围"
+          @update:model-value="selectFeed($event === 'all')"
+        >
+          <v-btn value="following" :aria-pressed="!allSources">关注</v-btn>
+          <v-btn value="all" :aria-pressed="allSources">全部</v-btn>
+        </v-btn-toggle>
+        <v-spacer v-if="isMobile" />
+        <v-btn
+          variant="text"
+          color="primary"
+          prepend-icon="$compass"
+          @click="router.push('/discover')"
+          >发现</v-btn
+        >
+        <v-divider vertical inset />
+        <v-btn
+          icon="$refresh"
+          variant="text"
+          color="on-surface-variant"
+          aria-label="刷新通知"
+          title="刷新通知"
+          :loading="refreshing || backgroundRefreshing"
+          :disabled="initialLoading"
+          @click="submitSearch"
+        />
+      </nav>
+    </v-sheet>
 
     <!-- 紧急 DDL 提示条：由轻量截止日期端点独立加载 -->
     <DdlNoticeBar :notices="visibleUrgentDeadlines" />
@@ -1271,31 +1298,21 @@ onBeforeUnmount(() => {
     <!-- 已加载数据统计概览 -->
     <div
       v-if="!initialLoading && !requestError"
-      class="d-flex flex-wrap align-center ga-2 px-2 pt-2 pb-2"
+      class="d-flex flex-wrap align-center ga-2 px-4 pt-2 text-body-small text-on-surface-variant"
       role="status"
       aria-label="通知统计概览"
     >
-      <v-chip size="x-small" variant="tonal" class="stats-chip">
-        <v-icon start size="14">$fileDocumentOutline</v-icon>
-        当前列表已加载 {{ displayStats.loaded }} 条
-      </v-chip>
-      <v-chip size="x-small" variant="tonal" class="stats-chip">
-        <v-icon start size="14">$accountGroup</v-icon>
-        当前列表覆盖 {{ displayStats.sources }} 个来源
-      </v-chip>
-      <v-chip
-        size="x-small"
-        variant="tonal"
-        :color="displayStats.ddlSoon > 0 ? 'error' : 'default'"
-        class="stats-chip"
+      <span><span class="sr-only">当前列表</span>已加载 {{ displayStats.loaded }} 条</span>
+      <v-divider vertical inset />
+      <span><span class="sr-only">当前列表覆盖 </span>{{ displayStats.sources }} 个来源</span>
+      <v-divider vertical inset />
+      <span :class="{ 'text-error': displayStats.ddlSoon > 0 }">
+        <v-icon size="15" icon="$clockAlertOutline" />
+        <span class="sr-only">当前列表</span>近 7 天 DDL {{ displayStats.ddlSoon }} 个
+      </span>
+      <span v-if="serverStats" class="ml-auto d-none d-sm-inline"
+        >全站共 {{ serverStats.total }} 条通知</span
       >
-        <v-icon start size="14">$clockAlert</v-icon>
-        当前列表近 7 天 DDL {{ displayStats.ddlSoon }} 个
-      </v-chip>
-      <v-chip v-if="serverStats" size="x-small" variant="outlined" class="stats-chip">
-        <v-icon start size="14">$database</v-icon>
-        全站共 {{ serverStats.total }} 条通知
-      </v-chip>
     </div>
 
     <!-- 高级搜索提示 -->
@@ -1304,14 +1321,37 @@ onBeforeUnmount(() => {
       type="info"
       variant="tonal"
       density="compact"
-      class="ma-2"
-      rounded="0"
+      class="mx-3 mt-2 overflow-auto"
+      max-height="18vh"
+      rounded="lg"
       closable
+      close-label="清除高级搜索"
       @click:close="clearAdvancedSearch"
     >
       <span class="text-body-small">
         高级搜索已启用
         <span v-if="advancedFilters.keyword">· 关键词: {{ advancedFilters.keyword }}</span>
+        <span v-if="advancedFilters.source"> · 来源: {{ advancedFilters.source }}</span>
+        <span v-if="advancedFilters.synonyms"> · 含同义词</span>
+        <span v-if="advancedFilters.sort === 'deadline'"> · 即将截止</span>
+        <span v-if="advancedFilters.sort === 'relevance'"> · 相关度优先</span>
+        <span v-if="advancedFilters.allSources"> · 不限订阅</span>
+        <span v-if="advancedFilters.dateFrom || advancedFilters.dateTo">
+          · 发布: {{ advancedFilters.dateFrom || '不限' }} 至
+          {{ advancedFilters.dateTo || '不限' }}</span
+        >
+        <span v-if="advancedFilters.hasDeadline !== 'any'">
+          · {{ advancedFilters.hasDeadline === 'yes' ? '有截止日期' : '无截止日期' }}</span
+        >
+        <span v-if="advancedFilters.isRead !== 'any'">
+          · {{ advancedFilters.isRead === 'yes' ? '已读' : '未读' }}</span
+        >
+        <span v-if="advancedFilters.isStarred !== 'any'">
+          · {{ advancedFilters.isStarred === 'yes' ? '已收藏' : '未收藏' }}</span
+        >
+        <span v-if="advancedFilters.tags.length">
+          · 标签: {{ advancedFilters.tags.join('、') }}</span
+        >
         <span v-if="advancedFilters.contentType">
           · 类型: {{ getNoticeContentTypeName(advancedFilters.contentType) }}
         </span>
@@ -1448,14 +1488,13 @@ onBeforeUnmount(() => {
       </div>
       <v-row v-else>
         <v-col
-          v-for="(notice, index) in displayNotices"
+          v-for="notice in displayNotices"
           :key="notice.id"
           cols="12"
           :sm="isMobile ? 12 : 6"
           :md="isMobile ? 12 : 4"
           :lg="isMobile ? 12 : 3"
           class="notice-col d-flex"
-          :style="{ animationDelay: `${(index % 10) * 50}ms` }"
         >
           <NoticeCard
             :notice="notice"
@@ -1496,7 +1535,7 @@ onBeforeUnmount(() => {
         没有更多通知了
       </AppBanner>
 
-      <v-card
+      <v-empty-state
         v-if="
           finished &&
           displayNotices.length === 0 &&
@@ -1505,11 +1544,10 @@ onBeforeUnmount(() => {
           !scanPaused &&
           invalidItemCount === 0
         "
-        flat
-        class="text-center pa-8 bg-transparent"
+        icon="$inboxOutline"
+        title="暂无通知"
+        class="px-2 py-6"
       >
-        <v-icon size="64" color="grey">$inboxOutline</v-icon>
-        <v-card-title class="text-medium-emphasis">暂无通知</v-card-title>
         <p class="text-body-medium">
           {{ buildQueryContext().subscribedSources?.length ?? '全部' }} 个来源 ·
           {{ buildQueryContext().categories.length || '全部' }} 个分类 ·
@@ -1523,7 +1561,7 @@ onBeforeUnmount(() => {
           >清除筛选，查看全部来源</v-btn
         >
         <v-btn variant="text" @click="router.push('/user/subscription')">检查订阅与屏蔽</v-btn>
-      </v-card>
+      </v-empty-state>
     </div>
 
     <RecommendationDismissalDialog ref="dismissalDialog" :user-id="recommendationUserId" />
@@ -1532,6 +1570,7 @@ onBeforeUnmount(() => {
     <AdvancedSearch
       v-if="showAdvancedSearch"
       :initial-filters="advancedFilters ?? undefined"
+      :initial-keyword="searchQuery"
       @search="handleAdvancedSearch"
       @close="showAdvancedSearch = false"
     />
@@ -1597,20 +1636,31 @@ onBeforeUnmount(() => {
     transform: rotate(180deg);
   }
 
-  /* 卡片入场动画 */
-  @keyframes fadeInUp {
-    from {
-      opacity: 0;
-      transform: translateY(20px);
+  @media (max-width: 359px) {
+    .feed-header nav {
+      column-gap: 0;
+      justify-content: space-between;
     }
-    to {
-      opacity: 1;
-      transform: translateY(0);
+    .feed-header nav :deep(.v-btn:not(.v-btn--icon)) {
+      min-width: 54px;
+      padding-inline: 8px;
     }
   }
-
-  .notice-col {
-    animation: fadeInUp 0.4s ease-out both;
+  .feed-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 24px;
+  }
+  .feed-search {
+    flex: 1;
+    min-width: 0;
+  }
+  @media (max-width: 959px) {
+    .feed-search,
+    .feed-header nav {
+      flex-basis: 100%;
+    }
   }
 }
 </style>

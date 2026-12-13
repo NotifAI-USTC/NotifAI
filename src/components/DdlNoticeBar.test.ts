@@ -20,7 +20,8 @@ function mountBar(notices: DeadlineItem[]) {
         VBtn: {
           props: ['disabled'],
           emits: ['click'],
-          template: '<button type="button" :disabled="disabled" @click="$emit(\'click\')" />',
+          template:
+            '<button type="button" :disabled="disabled" @click="$emit(\'click\')"><slot /></button>',
         },
         VIcon: { template: '<span class="v-icon" />' },
       },

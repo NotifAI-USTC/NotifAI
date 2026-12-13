@@ -308,11 +308,11 @@ function handleContentKeydown(event: KeyboardEvent): void {
             当前显示较旧的本地详情，正在同步最新内容。
           </AppBanner>
 
-          <v-card class="mb-6" variant="flat">
+          <v-card class="mb-4 py-2" flat border rounded="lg">
             <v-card-title class="detail-title text-headline-small text-wrap">{{
               notice.title
             }}</v-card-title>
-            <v-card-subtitle class="pb-2">
+            <v-card-subtitle class="pb-2 text-wrap text-on-surface-variant opacity-100">
               {{ notice.source }} · {{ notice.publishDate ?? '未知' }}
               <span v-if="formatCrawlTime(notice.lastCrawl)" class="text-medium-emphasis">
                 · 最近抓取于 {{ formatCrawlTime(notice.lastCrawl) }}
@@ -334,7 +334,7 @@ function handleContentKeydown(event: KeyboardEvent): void {
               <v-chip
                 v-for="category in notice.categories"
                 :key="category"
-                color="secondary"
+                color="on-surface-variant"
                 variant="tonal"
                 size="small"
               >
@@ -351,7 +351,7 @@ function handleContentKeydown(event: KeyboardEvent): void {
 
           <!-- 原文渲染区 -->
           <v-card class="mb-6">
-            <v-card-title class="d-flex align-center">
+            <v-card-title class="d-flex align-center flex-wrap text-wrap text-title-medium">
               <v-icon class="mr-2">$fileDocumentOutline</v-icon>
               通知原文
               <v-spacer />
@@ -527,12 +527,9 @@ function handleContentKeydown(event: KeyboardEvent): void {
 
 <style scoped>
 @layer notifai-components {
-  .summary-text {
-    line-height: 1.8;
-  }
-
   .detail-title {
     line-height: 1.45;
+    overflow-wrap: anywhere;
   }
 
   .detail-page {
@@ -558,23 +555,8 @@ function handleContentKeydown(event: KeyboardEvent): void {
     gap: 4px;
   }
 
-  .ai-card {
-    animation: fadeIn 0.5s ease-out;
-  }
-
-  @keyframes fadeIn {
-    from {
-      opacity: 0;
-      transform: translateY(10px);
-    }
-    to {
-      opacity: 1;
-      transform: translateY(0);
-    }
-  }
-
   .clean-content {
-    font-size: 15px;
+    font-size: 1rem;
     line-height: 1.8;
     color: rgb(var(--v-theme-on-surface));
     overflow-wrap: break-word;
@@ -659,8 +641,8 @@ function handleContentKeydown(event: KeyboardEvent): void {
   .clean-content :deep(blockquote) {
     margin: 12px 0;
     padding: 4px 16px;
-    border-left: 4px solid rgb(var(--v-theme-primary));
-    background: rgba(var(--v-theme-primary), 0.06);
+    border-left: 4px solid rgb(var(--v-theme-on-surface-variant));
+    background: rgb(var(--v-theme-background));
     color: rgb(var(--v-theme-on-surface-variant));
   }
 

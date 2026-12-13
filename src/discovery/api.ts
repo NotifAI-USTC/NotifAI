@@ -62,14 +62,6 @@ export interface Related {
   patterns: string[]
   truncated: boolean
 }
-interface Place {
-  name: string
-  campus: string
-  aliases: string[]
-  x: number
-  y: number
-  notices: Hit[]
-}
 interface Service {
   sourceId: string
   name: string
@@ -78,8 +70,7 @@ interface Service {
   keywords: string[]
   notices: Hit[]
 }
-export type Directory =
-  { kind: 'places'; q: string; items: Place[] } | { kind: 'services'; q: string; items: Service[] }
+export type Directory = { q: string; items: Service[] }
 
 export function emptySearch(): Search {
   return {
@@ -196,18 +187,6 @@ export async function relatedNotices(id: string, signal: AbortSignal) {
   }
 }
 
-function parsePlace(value: unknown) {
-  const row = record(value)
-  return {
-    name: text(row.name),
-    campus: text(row.campus),
-    aliases: strings(row.aliases),
-    x: integer(row.x, 0, 100),
-    y: integer(row.y, 0, 100),
-    notices: hits(row.notices),
-  }
-}
-
 function parseService(value: unknown) {
   const row = record(value)
   return {
@@ -220,15 +199,9 @@ function parseService(value: unknown) {
   }
 }
 
-export async function directory(
-  kind: 'places' | 'services',
-  value: string,
-  signal: AbortSignal,
-): Promise<Directory> {
+export async function directory(value: string, signal: AbortSignal): Promise<Directory> {
   const q = filterText(value, 80)
   const params = new URLSearchParams({ q })
-  const data = record(await request('/discovery/' + kind, signal, { params }))
-  if (kind === 'places')
-    return { kind, q, items: list(data.items, 200, parsePlace, (item) => item.name) }
-  return { kind, q, items: list(data.items, 200, parseService, (item) => item.sourceId) }
+  const data = record(await request('/discovery/services', signal, { params }))
+  return { q, items: list(data.items, 200, parseService, (item) => item.sourceId) }
 }

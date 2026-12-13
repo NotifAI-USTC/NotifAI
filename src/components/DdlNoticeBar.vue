@@ -99,7 +99,8 @@ watch(width, () => {
     variant="tonal"
     density="compact"
     :icon="isMobile ? false : '$clockAlert'"
-    class="ddl-notice-bar ma-2"
+    class="ddl-notice-bar mx-3 mx-sm-4 mt-3"
+    rounded="lg"
   >
     <div v-if="!isMobile" class="d-flex align-center ga-2">
       <span class="ddl-notice-bar__label text-body-small font-weight-bold text-medium-emphasis">
@@ -112,7 +113,8 @@ watch(width, () => {
             class="ddl-notice-bar__chip ma-1"
             size="small"
             :color="isUrgent(notice.deadline, 0, today) ? 'error' : 'warning'"
-            variant="flat"
+            variant="tonal"
+            rounded="lg"
             :aria-label="`查看紧急通知：${deadlineItemTitle(notice)}，${formatRemaining(notice.deadline, today)}`"
             :title="deadlineItemTitle(notice)"
             @click="openNotice(notice.id)"
@@ -137,11 +139,13 @@ watch(width, () => {
         aria-label="紧急 DDL 列表"
         @scroll.passive="handleSlidesScroll"
       >
-        <button
+        <v-btn
           v-for="(notice, index) in urgentNotices"
+          variant="text"
+          height="44"
+          class="ddl-notice-bar__slide px-0"
           :key="deadlineItemKey(notice)"
           type="button"
-          class="ddl-notice-bar__slide"
           :aria-label="`查看紧急通知：${deadlineItemTitle(notice)}，${notice.source}，${formatRemaining(notice.deadline, today)}`"
           :title="deadlineItemTitle(notice)"
           :aria-current="index === activeIndex ? 'true' : undefined"
@@ -167,7 +171,7 @@ watch(width, () => {
               </span>
             </span>
           </span>
-        </button>
+        </v-btn>
       </div>
 
       <div
@@ -178,9 +182,8 @@ watch(width, () => {
       >
         <v-btn
           icon="$chevronLeft"
-          size="small"
+          size="40"
           variant="text"
-          density="compact"
           :disabled="activeIndex === 0"
           aria-label="上一条紧急 DDL"
           @click="showPrev"
@@ -193,9 +196,8 @@ watch(width, () => {
         </span>
         <v-btn
           icon="$chevronRight"
-          size="small"
+          size="40"
           variant="text"
-          density="compact"
           :disabled="activeIndex >= urgentNotices.length - 1"
           aria-label="下一条紧急 DDL"
           @click="showNext"
@@ -255,7 +257,7 @@ watch(width, () => {
   /* 移动端：单条展示 + 底部翻页，整体高度与桌面单行横幅接近 */
   .ddl-notice-bar__mobile {
     display: flex;
-    align-items: flex-end;
+    align-items: center;
     gap: 4px;
     width: 100%;
     min-width: 0;
@@ -279,20 +281,16 @@ watch(width, () => {
   .ddl-notice-bar__slide {
     display: flex;
     flex: 0 0 100%;
-    flex-direction: row;
-    align-items: center;
-    gap: 6px;
     min-width: 0;
-    margin: 0;
-    padding: 0;
-    border: 0;
-    background: none;
-    color: inherit;
-    font: inherit;
     text-align: start;
-    cursor: pointer;
     scroll-snap-align: start;
     scroll-snap-stop: always;
+  }
+
+  .ddl-notice-bar__slide :deep(.v-btn__content) {
+    width: 100%;
+    min-width: 0;
+    gap: 6px;
   }
 
   .ddl-notice-bar__slide:focus-visible {

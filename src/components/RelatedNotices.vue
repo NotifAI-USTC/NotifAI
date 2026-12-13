@@ -33,16 +33,22 @@ watch(
         按发布日期排列。相似通知可能是转载或补充，请对照官网原文。
       </p>
       <p v-if="data.truncated" role="status">已达到检索上限，可能有遗漏。</p>
-      <ol class="timeline">
-        <li v-for="hit in data.timeline" :key="hit.id">
+      <v-timeline side="end" density="compact" align="start" truncate-line="both" class="my-4">
+        <v-timeline-item
+          v-for="hit in data.timeline"
+          :key="hit.id"
+          size="x-small"
+          :dot-color="hit.id === data.notice.id ? 'primary' : 'secondary'"
+          width="100%"
+        >
           <EvidenceCard :hit="hit" :current="hit.id === data.notice.id" />
-        </li>
-      </ol>
+        </v-timeline-item>
+      </v-timeline>
       <p v-if="data.timeline.length === 1">没有找到其他相关发布。</p>
       <h3 class="text-title-medium mt-5 mb-2">年度时间对比</h3>
       <template v-if="data.history.length">
         <p>往年仅按标题相似度匹配，不代表同一政策，也不能预测下一次日期。</p>
-        <table class="my-3">
+        <v-table density="comfortable" class="my-3 rounded-lg">
           <thead>
             <tr>
               <th scope="col">通知</th>
@@ -62,12 +68,15 @@ watch(
               <td>{{ row.deadline ?? '未标注' }}</td>
             </tr>
           </tbody>
-        </table>
+        </v-table>
         <p v-for="(pattern, i) in data.patterns" :key="i">{{ pattern }}</p>
-        <details class="my-3">
-          <summary>往年原文与匹配依据</summary>
-          <EvidenceCard v-for="row in data.history" :key="row.id" :hit="row" class="mb-3" />
-        </details>
+        <v-expansion-panels flat class="my-3">
+          <v-expansion-panel title="往年原文与匹配依据">
+            <v-expansion-panel-text>
+              <EvidenceCard v-for="row in data.history" :key="row.id" :hit="row" class="mb-3" />
+            </v-expansion-panel-text>
+          </v-expansion-panel>
+        </v-expansion-panels>
       </template>
       <p v-else>暂无往年相似通知。</p>
       <h3 v-if="data.differences.length" class="text-title-medium my-2">差异线索</h3>
@@ -79,50 +88,11 @@ watch(
 .related {
   overflow-wrap: anywhere;
 }
-.timeline {
-  list-style: none;
-  border-inline-start: 2px solid rgb(var(--v-theme-outline));
-  margin-inline-start: 6px;
-  padding-inline-start: 16px;
-}
-.timeline li {
-  position: relative;
-  margin-block: 12px;
-}
-.timeline li::before {
-  content: '';
-  position: absolute;
-  inset-inline-start: -23px;
-  top: 22px;
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  background: rgb(var(--v-theme-primary));
-}
-table {
-  width: 100%;
-  border-collapse: collapse;
-}
-th,
-td {
-  text-align: left;
-  padding: 8px 4px;
-  border-bottom: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
-}
 td {
   font-variant-numeric: tabular-nums;
-  min-width: 6.5em;
+  white-space: nowrap;
 }
-summary {
-  cursor: pointer;
-  padding-block: 12px;
-}
-@media (max-width: 480px) {
-  table {
-    font-size: 0.85rem;
-  }
-  td {
-    min-width: 5em;
-  }
+th:first-child {
+  min-width: 7em;
 }
 </style>

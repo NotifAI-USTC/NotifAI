@@ -7,11 +7,11 @@ defineProps<{
 <template>
   <div class="skeleton-wrapper">
     <!-- 卡片骨架屏 -->
-    <template v-if="type === 'card'">
-      <v-card v-for="i in 5" :key="i" class="mb-3" rounded="lg">
-        <v-skeleton-loader type="card" :loading="true" />
-      </v-card>
-    </template>
+    <v-row v-if="type === 'card'">
+      <v-col v-for="i in 8" :key="i" cols="12" md="4" lg="3">
+        <v-skeleton-loader type="article, actions" rounded="lg" loading aria-label="正在加载通知" />
+      </v-col>
+    </v-row>
 
     <!-- 详情页骨架屏 -->
     <template v-else>
@@ -35,6 +35,7 @@ defineProps<{
 @layer notifai-components {
   .skeleton-wrapper {
     padding: 16px;
+    overflow: hidden;
   }
 }
 </style>

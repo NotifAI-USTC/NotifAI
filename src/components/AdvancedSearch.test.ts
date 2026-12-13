@@ -26,6 +26,7 @@ const stubs = {
   VDivider: true,
   VSpacer: true,
   VTextField: true,
+  VCheckbox: true,
   VBtn: { template: '<button><slot /></button>' },
   VIcon: true,
   VChip: true,
@@ -46,7 +47,7 @@ const stubs = {
   },
   VAutocomplete: {
     name: 'VAutocompleteStub',
-    props: ['items'],
+    props: { items: Array, label: String, modelValue: [String, Array], clearable: Boolean },
     emits: ['update:modelValue'],
     template: '<div class="v-autocomplete-stub" />',
   },
@@ -77,7 +78,7 @@ describe('AdvancedSearch source options', () => {
 
     expect(mocks.fetchSources).toHaveBeenCalledOnce()
     expect(mocks.fetchSources).toHaveBeenCalledWith(expect.any(AbortSignal))
-    const select = wrapper.findComponent({ name: 'VSelectStub' })
+    const select = wrapper.findComponent({ name: 'VAutocompleteStub' })
     expect(select.exists()).toBe(true)
     expect(select.props('items')).toEqual([
       { title: '教务处', value: '教务处', group: '校级部门' },
@@ -91,7 +92,7 @@ describe('AdvancedSearch source options', () => {
     const wrapper = mountDialog()
     await flushPromises()
 
-    const select = wrapper.findComponent({ name: 'VSelectStub' })
+    const select = wrapper.findComponent({ name: 'VAutocompleteStub' })
     expect(select.props('items')).toEqual(
       SOURCE_CATALOG_FALLBACK.map((source) => ({
         title: source.name,
@@ -123,7 +124,9 @@ describe('AdvancedSearch source options', () => {
 
     expect(mocks.fetchCategories).toHaveBeenCalledOnce()
     expect(mocks.fetchCategories).toHaveBeenCalledWith(expect.any(AbortSignal))
-    const autocomplete = wrapper.findComponent({ name: 'VAutocompleteStub' })
+    const autocomplete = wrapper
+      .findAllComponents({ name: 'VAutocompleteStub' })
+      .find((item) => item.props('label') === '通知分类')!
     expect(autocomplete.props('items')).toEqual([
       {
         title: '考试安排（17）',
@@ -145,7 +148,9 @@ describe('AdvancedSearch source options', () => {
     const wrapper = mountDialog()
     await flushPromises()
 
-    const autocomplete = wrapper.findComponent({ name: 'VAutocompleteStub' })
+    const autocomplete = wrapper
+      .findAllComponents({ name: 'VAutocompleteStub' })
+      .find((item) => item.props('label') === '通知分类')!
     expect(autocomplete.props('items')).toEqual(
       NOTICE_CATEGORY_DEFINITIONS.map((item) => ({
         title: item.name,
@@ -157,7 +162,7 @@ describe('AdvancedSearch source options', () => {
 
   it('offers the four independent single content types and submits the selected value', async () => {
     const wrapper = mountDialog()
-    const select = wrapper.findAllComponents({ name: 'VSelectStub' })[1]!
+    const select = wrapper.findComponent({ name: 'VSelectStub' })
 
     expect(select.props()).toMatchObject({
       modelValue: null,
@@ -176,7 +181,10 @@ describe('AdvancedSearch source options', () => {
     select.vm.$emit('update:modelValue', 'public_notice')
     await wrapper.vm.$nextTick()
     expect(wrapper.emitted('search')).toBeUndefined()
-    await wrapper.findAll('button').find((button) => button.text().includes('搜索'))!.trigger('click')
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text().includes('搜索'))!
+      .trigger('click')
     expect(wrapper.emitted('search')?.[0]?.[0]).toMatchObject({
       contentType: 'public_notice',
       categories: [],
@@ -197,32 +205,44 @@ describe('AdvancedSearch source options', () => {
       tags: [],
     }
     const wrapper = mountDialog(applied)
-    const select = wrapper.findAllComponents({ name: 'VSelectStub' })[1]!
+    const select = wrapper.findComponent({ name: 'VSelectStub' })
     expect(select.props('modelValue')).toBe('other')
     select.vm.$emit('update:modelValue', 'news')
-    await wrapper.findAll('button').find((button) => button.text() === '取消')!.trigger('click')
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text() === '取消')!
+      .trigger('click')
     expect(wrapper.emitted('close')).toHaveLength(1)
     expect(wrapper.emitted('search')).toBeUndefined()
     expect(applied.contentType).toBe('other')
     wrapper.unmount()
 
     const reopened = mountDialog(applied)
-    const reopenedSelect = reopened.findAllComponents({ name: 'VSelectStub' })[1]!
+    const reopenedSelect = reopened.findComponent({ name: 'VSelectStub' })
     expect(reopenedSelect.props('modelValue')).toBe('other')
     reopenedSelect.vm.$emit('update:modelValue', null)
     await reopened.vm.$nextTick()
     expect(reopened.emitted('search')).toBeUndefined()
-    await reopened.findAll('button').find((button) => button.text().includes('搜索'))!.trigger('click')
+    await reopened
+      .findAll('button')
+      .find((button) => button.text().includes('搜索'))!
+      .trigger('click')
     expect(reopened.emitted('search')?.[0]?.[0]).toMatchObject({
       contentType: null,
       categories: ['scholarship'],
     })
 
     reopenedSelect.vm.$emit('update:modelValue', 'notice')
-    await reopened.findAll('button').find((button) => button.text() === '重置')!.trigger('click')
+    await reopened
+      .findAll('button')
+      .find((button) => button.text() === '重置')!
+      .trigger('click')
     expect(reopenedSelect.props('modelValue')).toBeNull()
     expect(reopened.emitted('search')).toHaveLength(1)
-    await reopened.findAll('button').find((button) => button.text().includes('搜索'))!.trigger('click')
+    await reopened
+      .findAll('button')
+      .find((button) => button.text().includes('搜索'))!
+      .trigger('click')
     expect(reopened.emitted('search')?.[1]?.[0]).toMatchObject({
       keyword: '',
       contentType: null,
@@ -235,7 +255,7 @@ describe('AdvancedSearch source options', () => {
     const wrapper = mountDialog()
     await flushPromises()
 
-    const sourceSelect = wrapper.findAllComponents({ name: 'VSelectStub' })[0]!
+    const sourceSelect = wrapper.findComponent({ name: 'VAutocompleteStub' })
     expect(sourceSelect.props('label')).toBe('来源')
     expect(sourceSelect.props('modelValue')).toBeNull()
     expect(sourceSelect.props('clearable')).toBe(true)
@@ -257,20 +277,50 @@ describe('AdvancedSearch source options', () => {
     }
     const wrapper = mountDialog(applied)
     await flushPromises()
-    const sourceSelect = wrapper.findAllComponents({ name: 'VSelectStub' })[0]!
+    const sourceSelect = wrapper.findComponent({ name: 'VAutocompleteStub' })
     expect(sourceSelect.props('modelValue')).toBe('教务处')
 
     sourceSelect.vm.$emit('update:modelValue', '图书馆')
     await wrapper.vm.$nextTick()
     expect(sourceSelect.props('modelValue')).toBe('图书馆')
-    await wrapper.findAll('button').find((button) => button.text().includes('搜索'))!.trigger('click')
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text().includes('搜索'))!
+      .trigger('click')
     expect(wrapper.emitted('search')?.[0]?.[0]).toMatchObject({ source: '图书馆' })
 
     sourceSelect.vm.$emit('update:modelValue', null)
     await wrapper.vm.$nextTick()
     expect(sourceSelect.props('modelValue')).toBeNull()
-    await wrapper.findAll('button').find((button) => button.text().includes('搜索'))!.trigger('click')
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text().includes('搜索'))!
+      .trigger('click')
     expect(wrapper.emitted('search')?.[1]?.[0]).toMatchObject({ source: '' })
+  })
+
+  it('does not submit an inverted date range even from the keyboard', async () => {
+    const wrapper = mountDialog({
+      keyword: '选课',
+      source: '',
+      contentType: null,
+      categories: [],
+      dateFrom: '2027-01-02',
+      dateTo: '2027-01-01',
+      hasDeadline: 'any',
+      isRead: 'any',
+      isStarred: 'any',
+      tags: [],
+    })
+    await wrapper.get('[label="关键词"]').trigger('keyup.enter')
+    expect(wrapper.emitted('search')).toBeUndefined()
+    expect(
+      wrapper
+        .findAll('button')
+        .find((button) => button.text() === '搜索')!
+        .attributes('disabled'),
+    ).toBeDefined()
+    wrapper.unmount()
   })
 
   it('returns the source to unselected on 重置 without emitting search', async () => {
@@ -288,14 +338,20 @@ describe('AdvancedSearch source options', () => {
       tags: [],
     }
     const wrapper = mountDialog(applied)
-    const sourceSelect = wrapper.findAllComponents({ name: 'VSelectStub' })[0]!
+    const sourceSelect = wrapper.findComponent({ name: 'VAutocompleteStub' })
     expect(sourceSelect.props('modelValue')).toBe('教务处')
 
-    await wrapper.findAll('button').find((button) => button.text() === '重置')!.trigger('click')
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text() === '重置')!
+      .trigger('click')
     expect(sourceSelect.props('modelValue')).toBeNull()
     expect(wrapper.emitted('search')).toBeUndefined()
 
-    await wrapper.findAll('button').find((button) => button.text().includes('搜索'))!.trigger('click')
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text().includes('搜索'))!
+      .trigger('click')
     expect(wrapper.emitted('search')?.[0]?.[0]).toMatchObject({ source: '' })
   })
 
@@ -315,7 +371,7 @@ describe('AdvancedSearch source options', () => {
     }
     const wrapper = mountDialog(applied)
     await flushPromises()
-    const sourceSelect = wrapper.findAllComponents({ name: 'VSelectStub' })[0]!
+    const sourceSelect = wrapper.findComponent({ name: 'VAutocompleteStub' })
     expect(sourceSelect.props('modelValue')).toBeNull()
   })
 })
