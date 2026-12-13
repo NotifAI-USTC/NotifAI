@@ -3,7 +3,17 @@ name: CI
 on:
   pull_request:
   push:
-    branches-ignore: [main]
+  workflow_dispatch:
+    inputs:
+      backend_ref:
+        description: 'Public NotifAI-USTC/backend ref to compare and serve'
+        required: true
+        default: main
+
+# Identical to a same-origin deployment, not a deployment credential.
+env:
+  VITE_API_BASE_URL: /api
+  VITE_USE_MOCK: 'false'
 
 permissions:
   contents: read
@@ -40,6 +50,9 @@ jobs:
       - name: Unit tests
         run: pnpm run test
 
+      - name: Shared civil-day cases (US DST)
+        run: TZ=America/Los_Angeles pnpm exec vitest run tests/sharedBusiness.test.ts
+
       - name: Build
         run: pnpm run build
 
@@ -69,6 +82,8 @@ jobs:
 
   e2e-preview:
     runs-on: ubuntu-latest
+    env:
+      PLAYWRIGHT_MATRIX: 'true'
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -85,8 +100,55 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Install Chromium
-        run: pnpm exec playwright install --with-deps chromium
+      - name: Install preview browsers
+        run: pnpm exec playwright install --with-deps chromium webkit firefox
 
       - name: Production-preview end-to-end tests
         run: pnpm run test:e2e:preview
+
+  # No cross-repository credentials. Enable automatic comparisons by setting
+  # BACKEND_CONTRACT_REF to an accessible reviewed ref, or dispatch manually.
+  fastapi:
+    if: github.event_name == 'workflow_dispatch' || vars.BACKEND_CONTRACT_REF != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      NOTIFAI_BACKEND: ${{ github.workspace }}/backend
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: web
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: NotifAI-USTC/backend
+          ref: ${{ inputs.backend_ref || vars.BACKEND_CONTRACT_REF }}
+          path: backend
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --frozen
+        working-directory: backend
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: web/package.json
+      - name: Compare regenerated contract and test real production Web
+        working-directory: web
+        run: |
+          node scripts/contracts.mjs
+          pnpm install --frozen-lockfile
+          pnpm exec vitest run tests/contractExamples.test.ts
+          pnpm exec playwright install --with-deps chromium
+          pnpm exec vite build --outDir dist-e2e
+          PLAYWRIGHT_BACKEND=true PLAYWRIGHT_PREVIEW=true pnpm exec playwright test
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.9'
+          channel: stable
+      - name: Test Flutter against the same checkout
+        working-directory: web/mobile
+        run: |
+          flutter pub get
+          flutter test --no-pub test/contract_examples_test.dart test/fastapi_test.dart

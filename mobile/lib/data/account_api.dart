@@ -379,7 +379,11 @@ class AccountApi {
     bool enabled, {
     required String generation,
   }) => _recommendationSettings(
-    'PUT', token, userId, enabled: enabled, generation: generation,
+    'PUT',
+    token,
+    userId,
+    enabled: enabled,
+    generation: generation,
   );
 
   Future<RecommendationPreferences> _recommendationSettings(
@@ -449,7 +453,9 @@ class AccountApi {
       throw _invalidResponse;
     }
     final codes = headers['x-notifai-recommendation-reasons'];
-    final reasons = codes == null || codes.isEmpty ? const <String>[] : codes.split(',');
+    final reasons = codes == null || codes.isEmpty
+        ? const <String>[]
+        : codes.split(',');
     if (reasons.length != raw.length) throw _invalidResponse;
     final byId = <String, RecommendationReason>{};
     final items = <Notice>[];
@@ -457,8 +463,7 @@ class AccountApi {
       final notice = _parseRecommendationNotice(item);
       if (byId.containsKey(notice.id)) throw _invalidResponse;
       final code = reasons[items.length].trim();
-      byId[notice.id] = _reasonByName[code] ??
-          (throw _invalidResponse);
+      byId[notice.id] = _reasonByName[code] ?? (throw _invalidResponse);
       items.add(notice);
     }
     return (
@@ -652,7 +657,8 @@ class AccountApi {
     }
     // A settings PUT may advance consent. Every data response must echo
     // the exact generation that authorized the request.
-    if (generation != null && path != _recommendationSettingsPath &&
+    if (generation != null &&
+        path != _recommendationSettingsPath &&
         _readGeneration(response.headers) != generation) {
       throw const AccountApiException(_generationConflict);
     }
@@ -662,7 +668,9 @@ class AccountApi {
 
 String _readGeneration(Map<String, String> headers) {
   final value = headers[_generationHeader];
-  if (value == null || !_matches(_generationToken, value)) throw _invalidResponse;
+  if (value == null || !_matches(_generationToken, value)) {
+    throw _invalidResponse;
+  }
   return value;
 }
 
@@ -693,9 +701,27 @@ const _recommendationNoticeKeys = [
   'attachments',
 ];
 
+// Preserve the required light-card shape on older servers. Newer optional
+// metadata is validated by Notice.fromJson without opening the envelope.
+const _allowedRecommendationKeys = {
+  ..._recommendationNoticeKeys,
+  'canonicalId',
+  'sourceId',
+  'revision',
+  'metadataUpdatedAt',
+  'contentUpdatedAt',
+  'analysisUpdatedAt',
+  'analysisStatus',
+  'analysisDetails',
+  'attachmentAnalysis',
+  'matchField',
+  'matchSnippet',
+};
+
 Notice _parseRecommendationNotice(Object? value) {
   if (value is! Map<String, dynamic> ||
-      !_exactKeys(value, _recommendationNoticeKeys) ||
+      !_recommendationNoticeKeys.every(value.containsKey) ||
+      !value.keys.every(_allowedRecommendationKeys.contains) ||
       !_isId(value['id']) ||
       value['aiSummary'] is! String ||
       value['targetAudience'] is! String ||

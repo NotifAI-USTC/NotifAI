@@ -4,10 +4,14 @@ on:
   pull_request:
     paths:
       - 'mobile/**'
+      - 'tests/fixtures/**'
+      - 'scripts/native-gate.sh'
       - '.github/workflows/mobile-ci.yml'
   push:
     paths:
       - 'mobile/**'
+      - 'tests/fixtures/**'
+      - 'scripts/native-gate.sh'
       - '.github/workflows/mobile-ci.yml'
 
 permissions:
@@ -37,6 +41,7 @@ jobs:
       - run: flutter pub get
       - run: flutter analyze
       - run: flutter test --concurrency=1
+      - run: TZ=America/Los_Angeles flutter test --no-pub test/shared_business_test.dart
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -93,9 +98,74 @@ jobs:
             done;
             if [[ -z "$ready" ]]; then echo "Flutter startup UI was not visible in the Android accessibility tree." >&2; exit 1; fi;
             echo "Flutter startup UI is visible.";
+            adb shell am force-stop "$package";
+            adb shell settings put system font_scale 1.3;
+            adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n "$activity";
+            pid=$(adb shell pidof "$package");
             sleep 5;
             focus=$(adb shell dumpsys window displays | grep -F "mCurrentFocus=");
             printf "Foreground window: %s\n" "$focus";
             if [[ "$focus" != *" $package/"* || $(adb shell pidof "$package") != "$pid" ]]; then
             echo "The app did not stay alive and in the foreground after launch." >&2; exit 1; fi;
             '
+
+  native:
+    name: ${{ matrix.platform }} build (no distribution signing)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: android-release
+            runner: ubuntu-latest
+          - platform: ios-simulator
+            runner: macos-latest
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        if: matrix.platform == 'android-release'
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.9'
+          channel: stable
+          cache: true
+      - run: bash scripts/native-gate.sh ${{ matrix.platform }}
+
+  # Trusted manual runs only. Supply a runner label with the compatible
+  # Flutter-OHOS fork and DevEco CLI/SDK (API 17); never run PR code on it.
+  ohos:
+    if: github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch && vars.OHOS_RUNNER_LABEL != ''
+    runs-on: [self-hosted, '${{ vars.OHOS_RUNNER_LABEL }}']
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: bash scripts/native-gate.sh ohos
+
+  platform-matrix:
+    if: always()
+    needs: [test, native, ohos]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Report coverage and remaining device gates
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<'MATRIX'
+          | Capability | Web (separate CI) | Android | iOS | OHOS |
+          |---|---|---|---|---|
+          | Build | Vite preview | unsigned APK | simulator | HAP: ${{ needs.ohos.result }} |
+          | Feed, favorites, calendar | browser smoke | Flutter | Flutter | Flutter |
+          | Cold start and restart | browser reload | offline emulator | device needed | device needed |
+          | Offline detail | retry | Flutter cache | Flutter cache | Flutter cache |
+          | OS share, SSO return, HTTPS links | browser tests, not deployment | device needed | device needed | device needed |
+          | Reminders, permissions, text scaling | capability fallback | device needed | device needed | device needed |
+
+          Shared Flutter tests and Android emulator: ${{ needs.test.result }}. Android/iOS build matrix: ${{ needs.native.result }}.
+          A skipped gate is unverified. Flutter tests are not native OS, signing, domain association or delivery verification.
+          MATRIX

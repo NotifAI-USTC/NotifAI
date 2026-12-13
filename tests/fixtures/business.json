@@ -1,0 +1,158 @@
+{
+  "backup": {
+    "schemaVersion": 2,
+    "subscribedDepts": [
+      "招生办公室",
+      "本科招生网",
+      "计算机科学与技术学院"
+    ],
+    "starredIds": [
+      "course",
+      "course"
+    ],
+    "starredFolderMap": {
+      "course": "lost"
+    },
+    "readIds": [
+      "pending"
+    ],
+    "customTags": {
+      "course": [
+        "科研",
+        "奖学金"
+      ]
+    }
+  },
+  "normalized": {
+    "schemaVersion": 3,
+    "subscribedDepts": [
+      "本科招生网",
+      "计算机学院"
+    ],
+    "starredIds": [
+      "course"
+    ],
+    "starredFolderMap": {
+      "course": "default"
+    },
+    "readIds": [
+      "pending"
+    ],
+    "customTags": {
+      "course": [
+        "科研",
+        "奖学金"
+      ]
+    }
+  },
+  "calendar": [
+    {
+      "today": "2026-03-08",
+      "deadline": "2026-03-09",
+      "days": 1,
+      "end": "20260310"
+    },
+    {
+      "today": "2026-11-01",
+      "deadline": "2026-11-01",
+      "days": 0,
+      "end": "20261102"
+    },
+    {
+      "today": "2024-03-01",
+      "deadline": "2024-02-29",
+      "days": -1,
+      "end": "20240301"
+    },
+    {
+      "today": "2026-12-31",
+      "deadline": "2027-01-01",
+      "days": 1,
+      "end": "20270102"
+    }
+  ],
+  "feed": [
+    {
+      "name": "any tag",
+      "tags": [
+        "科研",
+        "竞赛"
+      ],
+      "ids": [
+        "course"
+      ]
+    },
+    {
+      "name": "no tag overlap",
+      "tags": [
+        "竞赛"
+      ],
+      "ids": []
+    },
+    {
+      "name": "any category",
+      "categories": [
+        "exam",
+        "graduation"
+      ],
+      "ids": [
+        "course",
+        "exam"
+      ]
+    },
+    {
+      "name": "missing AI is visible without explicit filters",
+      "ids": [
+        "course",
+        "exam",
+        "pending"
+      ]
+    },
+    {
+      "name": "read hidden by default",
+      "readIds": [
+        "exam"
+      ],
+      "ids": [
+        "course",
+        "pending"
+      ]
+    },
+    {
+      "name": "blacklist applies to summary",
+      "blacklist": [
+        "确认报名"
+      ],
+      "ids": [
+        "pending"
+      ]
+    },
+    {
+      "name": "deadline excludes unanalyzed",
+      "hasDeadline": true,
+      "ids": [
+        "course",
+        "exam"
+      ]
+    },
+    {
+      "name": "subscribed source intersection",
+      "subscriptions": [
+        "图书馆",
+        "教务处"
+      ],
+      "ids": [
+        "course",
+        "exam",
+        "pending"
+      ]
+    },
+    {
+      "name": "unavailable subscription never broadens feed",
+      "subscriptions": [
+        "图书馆"
+      ],
+      "ids": []
+    }
+  ]
+}

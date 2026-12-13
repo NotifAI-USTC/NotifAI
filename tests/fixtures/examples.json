@@ -1,0 +1,613 @@
+{
+  "accountChanged": {
+    "body": {
+      "detail": "ACCOUNT_CHANGED"
+    },
+    "headers": {},
+    "method": "GET",
+    "path": "/api/me/settings",
+    "status": 409
+  },
+  "batch": {
+    "body": {
+      "items": [
+        {
+          "aiSummary": "请及时确认报名。",
+          "analysisDetails": null,
+          "analysisStatus": "completed",
+          "analysisUpdatedAt": "2026-11-08T01:00:00Z",
+          "attachmentAnalysis": [],
+          "attachments": [
+            {
+              "name": "课表.pdf",
+              "url": "https://teach.ustc.edu.cn/table.pdf"
+            }
+          ],
+          "canonicalId": null,
+          "categories": [
+            "course_selection",
+            "exam"
+          ],
+          "cleanContent": "",
+          "contentType": "notice",
+          "contentUpdatedAt": "2026-11-08T01:00:00Z",
+          "coreAction": "",
+          "deadline": "2026-11-10",
+          "firstSeen": "2026-11-08T01:00:00Z",
+          "id": "course",
+          "lastCrawl": "2026-11-08T01:00:00Z",
+          "matchField": null,
+          "matchSnippet": null,
+          "metadataUpdatedAt": "2026-11-08T01:00:00Z",
+          "originUrl": "https://teach.ustc.edu.cn/course",
+          "publishDate": "2026-11-08",
+          "revision": 1,
+          "source": "教务处",
+          "sourceId": "teach",
+          "targetAudience": "",
+          "title": "跨院选课确认通知"
+        }
+      ],
+      "missing": [
+        "missing"
+      ]
+    },
+    "headers": {},
+    "method": "POST",
+    "path": "/api/notices/batch",
+    "status": 200
+  },
+  "calendar": {
+    "body": {
+      "items": [
+        {
+          "contentType": "notice",
+          "deadline": "2026-11-10",
+          "id": "course",
+          "publishDate": "2026-11-08",
+          "revision": 1,
+          "source": "教务处",
+          "sourceId": "teach",
+          "title": "跨院选课确认通知",
+          "updatedAt": "2026-11-08T01:00:00Z"
+        }
+      ],
+      "nextCursor": "eyJwIjoiMjAyNi0xMS0wOCIsIm0iOiJjb3Vyc2UiLCJzIjoiY2FsZW5kYXIifQ==",
+      "total": 2,
+      "truncated": true
+    },
+    "headers": {},
+    "method": "GET",
+    "path": "/api/notices/calendar",
+    "status": 200
+  },
+  "capabilities": {
+    "body": {
+      "password": true,
+      "ssoProviders": []
+    },
+    "headers": {},
+    "method": "GET",
+    "path": "/api/auth/capabilities",
+    "status": 200
+  },
+  "conflict": {
+    "body": {
+      "detail": "REVISION_CONFLICT"
+    },
+    "headers": {},
+    "method": "PUT",
+    "path": "/api/me/settings",
+    "status": 412
+  },
+  "consent": {
+    "body": {
+      "available": true,
+      "enabled": false
+    },
+    "headers": {
+      "x-notifai-recommendation-generation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "method": "GET",
+    "path": "/api/me/recommendation-settings",
+    "status": 200
+  },
+  "deadlines": {
+    "body": {
+      "items": [
+        {
+          "aiSummary": "请及时确认报名。",
+          "contentType": "notice",
+          "deadline": "2026-11-10",
+          "id": "course",
+          "publishDate": "2026-11-08",
+          "source": "教务处",
+          "sourceId": "teach",
+          "targetAudience": "",
+          "title": "跨院选课确认通知"
+        },
+        {
+          "aiSummary": "请及时确认报名。",
+          "contentType": "notice",
+          "deadline": "2026-11-10",
+          "id": "exam",
+          "publishDate": "2026-11-06",
+          "source": "教务处",
+          "sourceId": "teach",
+          "targetAudience": "",
+          "title": "跨院考试报名通知"
+        }
+      ],
+      "total": 2
+    },
+    "headers": {},
+    "method": "GET",
+    "path": "/api/notices/deadlines",
+    "status": 200
+  },
+  "detail": {
+    "body": {
+      "aiSummary": "请及时确认报名。",
+      "analysisDetails": null,
+      "analysisStatus": "completed",
+      "analysisUpdatedAt": "2026-11-08T01:00:00Z",
+      "attachmentAnalysis": [],
+      "attachments": [
+        {
+          "name": "课表.pdf",
+          "url": "https://teach.ustc.edu.cn/table.pdf"
+        }
+      ],
+      "canonicalId": null,
+      "categories": [
+        "course_selection",
+        "exam"
+      ],
+      "cleanContent": "# 跨院选课确认通知\n\n请携带学生证。",
+      "contentType": "notice",
+      "contentUpdatedAt": "2026-11-08T01:00:00Z",
+      "coreAction": "",
+      "deadline": "2026-11-10",
+      "firstSeen": "2026-11-08T01:00:00Z",
+      "id": "course",
+      "lastCrawl": "2026-11-08T01:00:00Z",
+      "matchField": null,
+      "matchSnippet": null,
+      "metadataUpdatedAt": "2026-11-08T01:00:00Z",
+      "originUrl": "https://teach.ustc.edu.cn/course",
+      "publishDate": "2026-11-08",
+      "revision": 1,
+      "source": "教务处",
+      "sourceId": "teach",
+      "targetAudience": "",
+      "title": "跨院选课确认通知"
+    },
+    "headers": {},
+    "method": "GET",
+    "path": "/api/notices/course",
+    "status": 200
+  },
+  "deviceOnly": {
+    "body": {
+      "detail": "INVALID_INPUT"
+    },
+    "headers": {},
+    "method": "PUT",
+    "path": "/api/me/settings",
+    "status": 422
+  },
+  "disabled": {
+    "body": {
+      "items": [],
+      "source": null
+    },
+    "headers": {
+      "x-notifai-recommendation-generation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "x-notifai-recommendation-reasons": ""
+    },
+    "method": "GET",
+    "path": "/api/me/recommendations",
+    "status": 200
+  },
+  "empty": {
+    "body": {
+      "revision": 0,
+      "schemaVersion": 1,
+      "settings": null
+    },
+    "headers": {
+      "etag": "\"0\""
+    },
+    "method": "GET",
+    "path": "/api/me/settings",
+    "status": 200
+  },
+  "enabled": {
+    "body": {
+      "available": true,
+      "enabled": true
+    },
+    "headers": {
+      "x-notifai-recommendation-generation": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    "method": "PUT",
+    "path": "/api/me/recommendation-settings",
+    "status": 200
+  },
+  "feedback": {
+    "body": {
+      "enabled": true,
+      "interest": "interested"
+    },
+    "headers": {
+      "x-notifai-recommendation-generation": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    "method": "PUT",
+    "path": "/api/me/recommendation-feedback/exam",
+    "status": 200
+  },
+  "interests": {
+    "body": {
+      "enabled": true,
+      "items": {
+        "exam": "interested"
+      }
+    },
+    "headers": {
+      "x-notifai-recommendation-generation": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    "method": "POST",
+    "path": "/api/me/recommendation-feedback/query",
+    "status": 200
+  },
+  "invalidVersion": {
+    "body": {
+      "detail": "INVALID_INPUT"
+    },
+    "headers": {},
+    "method": "PUT",
+    "path": "/api/me/settings",
+    "status": 422
+  },
+  "lightList": {
+    "body": {
+      "items": [
+        {
+          "aiSummary": "请及时确认报名。",
+          "analysisDetails": null,
+          "analysisStatus": "completed",
+          "analysisUpdatedAt": "2026-11-08T01:00:00Z",
+          "attachmentAnalysis": [],
+          "attachments": [
+            {
+              "name": "课表.pdf",
+              "url": "https://teach.ustc.edu.cn/table.pdf"
+            }
+          ],
+          "canonicalId": null,
+          "categories": [
+            "course_selection",
+            "exam"
+          ],
+          "cleanContent": "",
+          "contentType": "notice",
+          "contentUpdatedAt": "2026-11-08T01:00:00Z",
+          "coreAction": "",
+          "deadline": "2026-11-10",
+          "firstSeen": "2026-11-08T01:00:00Z",
+          "id": "course",
+          "lastCrawl": "2026-11-08T01:00:00Z",
+          "matchField": null,
+          "matchSnippet": null,
+          "metadataUpdatedAt": "2026-11-08T01:00:00Z",
+          "originUrl": "https://teach.ustc.edu.cn/course",
+          "publishDate": "2026-11-08",
+          "revision": 1,
+          "source": "教务处",
+          "sourceId": "teach",
+          "targetAudience": "",
+          "title": "跨院选课确认通知"
+        },
+        {
+          "aiSummary": "请及时确认报名。",
+          "analysisDetails": null,
+          "analysisStatus": "completed",
+          "analysisUpdatedAt": "2026-11-08T01:00:00Z",
+          "attachmentAnalysis": [],
+          "attachments": [],
+          "canonicalId": null,
+          "categories": [
+            "exam"
+          ],
+          "cleanContent": "",
+          "contentType": "notice",
+          "contentUpdatedAt": "2026-11-08T01:00:00Z",
+          "coreAction": "",
+          "deadline": "2026-11-10",
+          "firstSeen": "2026-11-08T01:00:00Z",
+          "id": "exam",
+          "lastCrawl": "2026-11-08T01:00:00Z",
+          "matchField": null,
+          "matchSnippet": null,
+          "metadataUpdatedAt": "2026-11-08T01:00:00Z",
+          "originUrl": "https://teach.ustc.edu.cn/exam",
+          "publishDate": "2026-11-06",
+          "revision": 1,
+          "source": "教务处",
+          "sourceId": "teach",
+          "targetAudience": "",
+          "title": "跨院考试报名通知"
+        },
+        {
+          "aiSummary": "",
+          "analysisDetails": null,
+          "analysisStatus": "pending",
+          "analysisUpdatedAt": null,
+          "attachmentAnalysis": [],
+          "attachments": [],
+          "canonicalId": null,
+          "categories": [],
+          "cleanContent": "",
+          "contentType": null,
+          "contentUpdatedAt": "2026-11-08T01:00:00Z",
+          "coreAction": "",
+          "deadline": null,
+          "firstSeen": "2026-11-08T01:00:00Z",
+          "id": "pending",
+          "lastCrawl": "2026-11-08T01:00:00Z",
+          "matchField": null,
+          "matchSnippet": null,
+          "metadataUpdatedAt": "2026-11-08T01:00:00Z",
+          "originUrl": "",
+          "publishDate": null,
+          "revision": 1,
+          "source": "教务处",
+          "sourceId": "teach",
+          "targetAudience": "",
+          "title": "自习室开放安排"
+        }
+      ],
+      "nextCursor": null,
+      "snapshot": null,
+      "total": 3
+    },
+    "headers": {},
+    "method": "GET",
+    "path": "/api/notices",
+    "status": 200
+  },
+  "notFound": {
+    "body": {
+      "detail": "Notice not found"
+    },
+    "headers": {},
+    "method": "GET",
+    "path": "/api/notices/missing",
+    "status": 404
+  },
+  "ranked": {
+    "body": {
+      "items": [
+        {
+          "aiSummary": "请及时确认报名。",
+          "analysisDetails": null,
+          "analysisStatus": "completed",
+          "analysisUpdatedAt": null,
+          "attachmentAnalysis": [],
+          "attachments": [],
+          "canonicalId": null,
+          "categories": [
+            "exam"
+          ],
+          "cleanContent": "",
+          "contentType": "notice",
+          "contentUpdatedAt": null,
+          "coreAction": "",
+          "deadline": "2026-11-10",
+          "firstSeen": "2026-11-08T01:00:00Z",
+          "id": "exam",
+          "lastCrawl": "2026-11-08T01:00:00Z",
+          "matchField": null,
+          "matchSnippet": null,
+          "metadataUpdatedAt": null,
+          "originUrl": "https://teach.ustc.edu.cn/exam",
+          "publishDate": "2026-11-06",
+          "revision": null,
+          "source": "教务处",
+          "sourceId": "teach",
+          "targetAudience": "",
+          "title": "跨院考试报名通知"
+        },
+        {
+          "aiSummary": "",
+          "analysisDetails": null,
+          "analysisStatus": "pending",
+          "analysisUpdatedAt": null,
+          "attachmentAnalysis": [],
+          "attachments": [],
+          "canonicalId": null,
+          "categories": [],
+          "cleanContent": "",
+          "contentType": null,
+          "contentUpdatedAt": null,
+          "coreAction": "",
+          "deadline": null,
+          "firstSeen": "2026-11-08T01:00:00Z",
+          "id": "pending",
+          "lastCrawl": "2026-11-08T01:00:00Z",
+          "matchField": null,
+          "matchSnippet": null,
+          "metadataUpdatedAt": null,
+          "originUrl": "",
+          "publishDate": null,
+          "revision": null,
+          "source": "教务处",
+          "sourceId": "teach",
+          "targetAudience": "",
+          "title": "自习室开放安排"
+        }
+      ],
+      "source": "fallback"
+    },
+    "headers": {
+      "x-notifai-recommendation-generation": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "x-notifai-recommendation-reasons": "deadline,recent"
+    },
+    "method": "GET",
+    "path": "/api/me/recommendations",
+    "status": 200
+  },
+  "restored": {
+    "body": {
+      "revision": 1,
+      "schemaVersion": 1,
+      "settings": {
+        "blacklistKeywords": [
+          "广告"
+        ],
+        "categoryMode": "all",
+        "customTags": {
+          "course": [
+            "科研",
+            "奖学金"
+          ]
+        },
+        "folders": [
+          {
+            "createdAt": 0,
+            "icon": "$star",
+            "id": "default",
+            "name": "收藏"
+          }
+        ],
+        "pinnedIds": [
+          "course"
+        ],
+        "starredFolderMap": {
+          "course": "default"
+        },
+        "starredIds": [
+          "course"
+        ],
+        "subscribedCategories": [],
+        "subscribedDepts": [],
+        "subscriptionMode": "all"
+      }
+    },
+    "headers": {
+      "etag": "\"1\""
+    },
+    "method": "GET",
+    "path": "/api/me/settings",
+    "status": 200
+  },
+  "revisionRequired": {
+    "body": {
+      "detail": "REVISION_REQUIRED"
+    },
+    "headers": {},
+    "method": "PUT",
+    "path": "/api/me/settings",
+    "status": 428
+  },
+  "saved": {
+    "body": {
+      "revision": 1,
+      "schemaVersion": 1,
+      "settings": {
+        "blacklistKeywords": [
+          "广告"
+        ],
+        "categoryMode": "all",
+        "customTags": {
+          "course": [
+            "科研",
+            "奖学金"
+          ]
+        },
+        "folders": [
+          {
+            "createdAt": 0,
+            "icon": "$star",
+            "id": "default",
+            "name": "收藏"
+          }
+        ],
+        "pinnedIds": [
+          "course"
+        ],
+        "starredFolderMap": {
+          "course": "default"
+        },
+        "starredIds": [
+          "course"
+        ],
+        "subscribedCategories": [],
+        "subscribedDepts": [],
+        "subscriptionMode": "all"
+      }
+    },
+    "headers": {
+      "etag": "\"1\""
+    },
+    "method": "PUT",
+    "path": "/api/me/settings",
+    "status": 200
+  },
+  "session": {
+    "body": {
+      "displayName": "reader",
+      "id": "00000000000000000000000000000001",
+      "username": "reader"
+    },
+    "headers": {},
+    "method": "GET",
+    "path": "/api/auth/session",
+    "status": 200
+  },
+  "sources": {
+    "body": [
+      {
+        "group": "校级部门",
+        "id": "teach",
+        "name": "教务处",
+        "noticeCount": 3
+      }
+    ],
+    "headers": {},
+    "method": "GET",
+    "path": "/api/sources",
+    "status": 200
+  },
+  "staleGeneration": {
+    "body": {
+      "detail": "RECOMMENDATION_GENERATION_CONFLICT"
+    },
+    "headers": {},
+    "method": "GET",
+    "path": "/api/me/recommendations",
+    "status": 412
+  },
+  "stats": {
+    "body": {
+      "last24hNew": 3,
+      "last7DaysDdl": 2,
+      "lastCrawlAt": "2026-11-08T01:00:00Z",
+      "sourceCount": 1,
+      "total": 3
+    },
+    "headers": {},
+    "method": "GET",
+    "path": "/api/stats",
+    "status": 200
+  },
+  "unauthorized": {
+    "body": {
+      "detail": "AUTH_REQUIRED"
+    },
+    "headers": {},
+    "method": "GET",
+    "path": "/api/me/settings",
+    "status": 401
+  }
+}
