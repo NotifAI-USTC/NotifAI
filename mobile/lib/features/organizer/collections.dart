@@ -40,6 +40,10 @@ class _SavedNoticesState extends State<SavedNotices> {
   int _sequence = 0;
   int? _profileVersion;
   Timer? _loadTimer;
+  final _search = TextEditingController();
+  final _selected = <String>{};
+  bool _organizing = false;
+  bool _busy = false;
 
   UserSettings get _settings => widget.services.settings;
 
@@ -75,6 +79,7 @@ class _SavedNoticesState extends State<SavedNotices> {
     _sequence++;
     _loadTimer?.cancel();
     _scroll.dispose();
+    _search.dispose();
     _settings.removeListener(_settingsChanged);
     super.dispose();
   }
@@ -93,7 +98,8 @@ class _SavedNoticesState extends State<SavedNotices> {
   }
 
   void _settingsChanged({bool debounce = true}) {
-    if (_profileVersion != _settings.profileVersion || !_settings.profileReady) {
+    if (_profileVersion != _settings.profileVersion ||
+        !_settings.profileReady) {
       _profileVersion = _settings.profileVersion;
       _sequence++;
       _loadTimer?.cancel();
@@ -102,6 +108,9 @@ class _SavedNoticesState extends State<SavedNotices> {
       _visibleIds = [];
       _allIds = [];
       _folder = null;
+      _search.clear();
+      _selected.clear();
+      _organizing = _busy = false;
       _unavailable = [];
       _loading = false;
       _error = _cacheMessage = null;
@@ -138,6 +147,7 @@ class _SavedNoticesState extends State<SavedNotices> {
       _loadedIds.remove(id);
     }
     _visibleIds = next;
+    _selected.retainAll(current);
     if (_loadedIds.isEmpty && next.isNotEmpty) {
       _loadedIds.addAll(next.take(_pageSize));
     } else {
@@ -159,6 +169,7 @@ class _SavedNoticesState extends State<SavedNotices> {
   void _selectFolder(String? folder) {
     setState(() {
       _folder = folder;
+      _selected.clear();
       _loadedIds.clear();
       _notices.clear();
       _unavailable = [];
@@ -204,7 +215,10 @@ class _SavedNoticesState extends State<SavedNotices> {
       return;
     }
     final request = ++_sequence;
-    bool current() => mounted && request == _sequence && _settings.profileReady &&
+    bool current() =>
+        mounted &&
+        request == _sequence &&
+        _settings.profileReady &&
         _profileVersion == _settings.profileVersion;
     final repository = widget.services.repository;
     final ids = _visibleIds.where(_loadedIds.contains).toList();
@@ -246,7 +260,10 @@ class _SavedNoticesState extends State<SavedNotices> {
     final limit = repository.batchSizeLimit;
     for (var start = 0; start < query.length; start += limit) {
       final end = start + limit;
-      final chunk = query.sublist(start, end > query.length ? query.length : end);
+      final chunk = query.sublist(
+        start,
+        end > query.length ? query.length : end,
+      );
       try {
         final result = await repository.batch(chunk, light: true);
         if (!current()) return;
@@ -278,7 +295,167 @@ class _SavedNoticesState extends State<SavedNotices> {
       .where(_loadedIds.contains)
       .map((id) => _notices[id])
       .whereType<Notice>()
+      .where(
+        (notice) => matchesSaved(
+          notice,
+          _search.text,
+          _settings.value.customTags[notice.id] ?? const [],
+        ),
+      )
       .toList();
+
+  Future<void> _batch(String action) async {
+    final workspace = PersonalWorkspace(widget.services.store, _settings);
+    final rows = _visible.where((n) => _selected.contains(n.id)).toList();
+    if (_busy || rows.isEmpty) return;
+    final ids = rows.map((n) => n.id).toSet();
+    setState(() => _busy = true);
+    try {
+      await perform(context, () async {
+        if (action == 'export') {
+          await _exportSelected(context, workspace, rows);
+          return;
+        }
+        if (action == 'download') {
+          final count = await workspace.download(
+            widget.services.repository,
+            ids,
+          );
+          if (mounted) {
+            showMessage(context, '已存入 $count 条正文，${ids.length - count} 条暂不可用。');
+          }
+          return;
+        }
+        final remove = action == 'remove';
+        if (!await _confirm(
+              context,
+              remove ? '取消 ${ids.length} 条收藏？' : '移动 ${ids.length} 条收藏？',
+              '账号模式下此操作会同步。不影响已保存的离线副本。',
+            ) ||
+            !mounted ||
+            !workspace.active) {
+          return;
+        }
+        final current = _settings.value;
+        final folders = {...current.starredFolderMap};
+        if (remove) {
+          folders.removeWhere((id, _) => ids.contains(id));
+        } else {
+          final folderId = action.substring('folder:'.length);
+          if (!current.folders.any((f) => f.id == folderId)) {
+            throw StateError('目录已删除');
+          }
+          for (final id in current.starredIds.where(ids.contains)) {
+            folders[id] = folderId;
+          }
+        }
+        await _settings.update(
+          current.copyWith(
+            starredFolderMap: folders,
+            starredIds: remove
+                ? current.starredIds.where((id) => !ids.contains(id)).toList()
+                : current.starredIds,
+          ),
+        );
+        if (mounted && workspace.active) {
+          setState(() {
+            _selected.clear();
+            _organizing = false;
+          });
+        }
+      });
+    } finally {
+      if (mounted && workspace.active) setState(() => _busy = false);
+    }
+  }
+
+  Widget _tools() => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      TextField(
+        controller: _search,
+        enabled: !_busy,
+        onChanged: (_) => setState(() => _selected.clear()),
+        decoration: InputDecoration(
+          labelText: '搜索已加载收藏',
+          prefixIcon: const Icon(Icons.search),
+          suffixIcon: _search.text.isEmpty
+              ? null
+              : IconButton(
+                  tooltip: '清空搜索',
+                  icon: const Icon(Icons.close),
+                  onPressed: () => setState(() {
+                    _search.clear();
+                    _selected.clear();
+                  }),
+                ),
+        ),
+      ),
+      Wrap(
+        spacing: 8,
+        children: [
+          TextButton.icon(
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => _OfflineScreen(widget.services),
+              ),
+            ),
+            icon: const Icon(Icons.offline_pin_outlined),
+            label: const Text('离线收藏包'),
+          ),
+          TextButton(
+            onPressed: _busy
+                ? null
+                : () => setState(() {
+                    _organizing = !_organizing;
+                    _selected.clear();
+                  }),
+            child: Text(_organizing ? '结束整理' : '批量整理'),
+          ),
+          if (_organizing) ...[
+            TextButton(
+              onPressed: _busy
+                  ? null
+                  : () => setState(() {
+                      final ids = _visible.map((notice) => notice.id);
+                      if (_selected.length == ids.length) {
+                        _selected.clear();
+                      } else {
+                        _selected.addAll(ids);
+                      }
+                    }),
+              child: Text(
+                _selected.isNotEmpty && _selected.length == _visible.length
+                    ? '取消全选'
+                    : '全选结果',
+              ),
+            ),
+            PopupMenuButton<String>(
+              enabled: !_busy && _selected.isNotEmpty,
+              onSelected: _batch,
+              itemBuilder: (_) => [
+                const PopupMenuItem(value: 'download', child: Text('保存到离线包')),
+                const PopupMenuItem(value: 'export', child: Text('导出所选')),
+                if (!_settings.readOnly) ...[
+                  for (final folder in _settings.value.folders)
+                    PopupMenuItem(
+                      value: 'folder:${folder.id}',
+                      child: Text('移至 ${folder.name}'),
+                    ),
+                  const PopupMenuItem(value: 'remove', child: Text('取消收藏')),
+                ],
+              ],
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 14),
+                child: Text('操作（${_selected.length}）'),
+              ),
+            ),
+          ],
+        ],
+      ),
+      if (_busy) const LinearProgressIndicator(),
+    ],
+  );
 
   Widget _header() {
     final preferences = _settings.value;
@@ -291,6 +468,7 @@ class _SavedNoticesState extends State<SavedNotices> {
             child: Text('${_allIds.length} 条已读记录 · 本机缓存可离线查看'),
           ),
         if (!widget.important && !widget.readHistory) ...[
+          _tools(),
           Wrap(
             spacing: 8,
             runSpacing: 8,
@@ -355,6 +533,8 @@ class _SavedNoticesState extends State<SavedNotices> {
                 ? '打开通知详情后会记录已读状态。'
                 : '收藏感兴趣的通知，方便之后查找；已加载的详情可离线阅读。',
           )
+        else if (_search.text.isNotEmpty && _visible.isEmpty && !_loading)
+          const Text('已加载收藏中没有匹配结果。')
         else if (_visible.isEmpty && !_loading)
           EmptyNotice(
             icon: Icons.folder_open_outlined,
@@ -383,10 +563,7 @@ class _SavedNoticesState extends State<SavedNotices> {
         children: [
           _header(),
           for (final notice in visible)
-            NoticeCard(
-              notice: notice,
-              services: widget.services,
-            ),
+            NoticeCard(notice: notice, services: widget.services),
           if (hasMore)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 12),
@@ -426,13 +603,25 @@ class _SavedNoticesState extends State<SavedNotices> {
             );
           }
           final notice = visible[index - 1];
-          return NoticeCard(
-            notice: notice,
-            services: widget.services,
-          );
+          if (_organizing) {
+            return CheckboxListTile(
+              value: _selected.contains(notice.id),
+              title: Text(notice.title),
+              subtitle: Text(notice.source),
+              onChanged: _busy
+                  ? null
+                  : (value) => setState(() {
+                      if (value == true) {
+                        _selected.add(notice.id);
+                      } else {
+                        _selected.remove(notice.id);
+                      }
+                    }),
+            );
+          }
+          return NoticeCard(notice: notice, services: widget.services);
         },
       ),
     );
   }
 }
-

@@ -39,7 +39,10 @@ class FakeRepository extends NoticeRepository {
       : CachedValue(summaries[id]!, DateTime.now());
 
   @override
-  Future<NoticeBatchResult> batch(List<String> ids, {bool light = false}) async {
+  Future<NoticeBatchResult> batch(
+    List<String> ids, {
+    bool light = false,
+  }) async {
     requests.add([...ids]);
     if (failBatch) throw const ApiException('当前处于离线状态');
     return NoticeBatchResult(
@@ -119,6 +122,39 @@ void main() {
     );
     await pump(tester);
   }
+
+  testWidgets('搜索后批量整理只移动匹配收藏并保留已有标签', (tester) async {
+    await seed(tester, 3);
+    await mutate(tester, () async {
+      await settings.createFolder('考试');
+      await settings.addTag('n1', '期末');
+    });
+    final folder = settings.value.folders.firstWhere((f) => f.name == '考试');
+    await tester.enterText(find.byType(TextField), '期末');
+    await tester.pumpAndSettle();
+    expect(find.text('通知 0'), findsNothing);
+    expect(find.text('通知 1'), findsOneWidget);
+    await tester.tap(find.text('批量整理'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('全选结果'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('操作（1）'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('移至 考试'));
+    // The progress indicator stays active until the dialog is resolved.
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tap(find.text('确认'));
+    await tester.pump();
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 300)),
+    );
+    await tester.pumpAndSettle();
+    expect(settings.value.starredFolderMap['n1'], folder.id);
+    expect(settings.value.starredFolderMap['n0'], isNot(folder.id));
+    expect(settings.value.customTags['n1'], ['期末']);
+    expect(settings.value.starredIds, ['n0', 'n1', 'n2']);
+  });
 
   testWidgets('一万条收藏首屏只请求前 50 条', (tester) async {
     await seed(tester, 10000);
@@ -208,13 +244,19 @@ void main() {
 
   for (final kind in ['收藏', '重要', '已读']) {
     testWidgets('$kind主动刷新核对已有摘要，失败仍保留缓存', (tester) async {
-      await mutate(tester, () => settings.update(settings.value.copyWith(
-        starredIds: ['n1'],
-        importantIds: ['n1'],
-        readIds: ['n1'],
-      )));
+      await mutate(
+        tester,
+        () => settings.update(
+          settings.value.copyWith(
+            starredIds: ['n1'],
+            importantIds: ['n1'],
+            readIds: ['n1'],
+          ),
+        ),
+      );
       repository.summaries['n1'] = Notice.fromJson({
-        ...FakeRepository.noticeFor('n1').toJson(), 'title': '旧标题',
+        ...FakeRepository.noticeFor('n1').toJson(),
+        'title': '旧标题',
       });
       await pump(tester, important: kind == '重要', readHistory: kind == '已读');
       expect(repository.requests, isEmpty);
@@ -223,7 +265,9 @@ void main() {
       if (kind == '重要') {
         await tester.tap(find.text('刷新重要事项'));
       } else {
-        await tester.widget<RefreshIndicator>(find.byType(RefreshIndicator)).onRefresh();
+        await tester
+            .widget<RefreshIndicator>(find.byType(RefreshIndicator))
+            .onRefresh();
       }
       await tester.pumpAndSettle();
       expect(repository.requests.single, ['n1']);
@@ -258,10 +302,15 @@ void main() {
         await tester.pumpAndSettle();
       }
     }
-    expect(repository.requests.expand((ids) => ids), List.generate(550, (i) => 'n$i'));
+    expect(
+      repository.requests.expand((ids) => ids),
+      List.generate(550, (i) => 'n$i'),
+    );
     repository.requests.clear();
     repository.failBatch = false;
-    await tester.widget<RefreshIndicator>(find.byType(RefreshIndicator)).onRefresh();
+    await tester
+        .widget<RefreshIndicator>(find.byType(RefreshIndicator))
+        .onRefresh();
     await tester.pumpAndSettle();
     expect(repository.requests.map((ids) => ids.length), [500, 50]);
     expect(find.text('通知 0'), findsOneWidget);

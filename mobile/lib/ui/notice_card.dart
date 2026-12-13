@@ -3,7 +3,7 @@ import 'package:flutter/services.dart';
 
 import '../app.dart';
 import '../data/models.dart';
-import '../features/detail.dart';
+import '../data/notice_analysis.dart';
 import 'common.dart';
 
 class NoticeCard extends StatelessWidget {
@@ -28,6 +28,7 @@ class NoticeCard extends StatelessWidget {
     listenable: services.settings,
     builder: (context, _) {
       final preferences = services.settings.value;
+      final analysis = NoticeAnalysis(notice);
       final important = preferences.importantIds.contains(notice.id);
       final starred = preferences.starredIds.contains(notice.id);
       final read = preferences.readIds.contains(notice.id);
@@ -45,15 +46,11 @@ class NoticeCard extends StatelessWidget {
             InkWell(
               onTap:
                   onOpen ??
-                  () => Navigator.push(
+                  () => openNoticeDetail(
                     context,
-                    MaterialPageRoute<void>(
-                      builder: (_) => DetailScreen(
-                        services: services,
-                        id: notice.id,
-                        preview: notice,
-                      ),
-                    ),
+                    services,
+                    notice.id,
+                    preview: notice,
                   ),
               child: Padding(
                 padding: EdgeInsets.fromLTRB(16, 16, 16, showActions ? 8 : 16),
@@ -97,9 +94,9 @@ class NoticeCard extends StatelessWidget {
                     ),
                     const SizedBox(height: 8),
                     Text(
-                      notice.aiSummary.isEmpty
+                      analysis.summary.isEmpty
                           ? '暂无 AI 摘要，点击阅读原文'
-                          : notice.aiSummary,
+                          : analysis.summary,
                       maxLines: 3,
                       overflow: TextOverflow.ellipsis,
                       style: Theme.of(context).textTheme.bodyMedium?.copyWith(
@@ -118,6 +115,9 @@ class NoticeCard extends StatelessWidget {
                               case final reason?)
                             _Badge(text: reason.label),
                         ],
+                        _Badge(text: analysis.status),
+                        if (analysis.deadlines.length > 1)
+                          _Badge(text: '${analysis.deadlines.length} 项截止事项'),
                         if (notice.contentType != null)
                           _Badge(
                             text:

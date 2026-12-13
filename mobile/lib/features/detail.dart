@@ -6,6 +6,11 @@ import 'package:flutter_widget_from_html_core/flutter_widget_from_html_core.dart
 import '../app.dart';
 import '../data/models.dart';
 import '../data/notice_repository.dart';
+import '../data/notice_analysis.dart';
+import '../data/personal_workspace.dart';
+import '../services/reminder_rules.dart';
+import 'personal_tasks.dart';
+import 'notice_evidence.dart';
 import '../services/notice_content.dart';
 import '../ui/common.dart';
 import '../ui/harmony_design.dart';
@@ -124,14 +129,18 @@ class _DetailScreenState extends State<DetailScreen> {
             final metadata = cached.metadata.value;
             // A preview has no disk timestamp. Keep a newer server revision
             // (or a live undated preview) while still reading the cached body.
-            final preferPreview = preview != null &&
+            final preferPreview =
+                preview != null &&
                 (compareNoticeFreshness(preview, metadata) > 0 ||
-                 preview.lastCrawl == null && metadata.lastCrawl == null);
+                    preview.lastCrawl == null && metadata.lastCrawl == null);
             final stamp = cached.detail ?? cached.metadata;
             final time = stamp.savedAt.toLocal().toString().substring(0, 16);
             final label = cached.detail == null ? '摘要' : '详情';
             setState(() {
-              _show(preferPreview ? preview : metadata, detail: cached.detail?.value);
+              _show(
+                preferPreview ? preview : metadata,
+                detail: cached.detail?.value,
+              );
               _cacheMessage = '${stamp.stale ? '较旧的' : '本地'}$label缓存 · $time';
             });
           }
@@ -146,10 +155,14 @@ class _DetailScreenState extends State<DetailScreen> {
       setState(() {
         final shown = _notice;
         final body = _bodySource;
-        final older = shown != null && compareNoticeFreshness(notice, shown) < 0;
-        _show(older ? shown : notice,
+        final older =
+            shown != null && compareNoticeFreshness(notice, shown) < 0;
+        _show(
+          older ? shown : notice,
           detail: body != null && compareNoticeFreshness(notice, body) < 0
-              ? body : notice);
+              ? body
+              : notice,
+        );
         _cacheMessage = older ? '在线详情版本较旧，保留较新的通知信息。' : repository.cacheWarning;
       });
       unawaited(widget.services.reminders.reconcile());
@@ -179,13 +192,12 @@ class _DetailScreenState extends State<DetailScreen> {
     final services = widget.services;
     final now = DateTime.now();
     final deadline = parseDateOnly(notice.deadline!);
-    final limit = DateTime(deadline.year, deadline.month, deadline.day, 23, 59);
-    if (!limit.isAfter(now)) {
+    if (deadline.isBefore(DateUtils.dateOnly(now))) {
       showMessage(context, '此通知的截止日期已过，无法安排提醒。', error: true);
       return;
     }
-    final sixtyDays = now.add(const Duration(days: 60));
-    final end = limit.isBefore(sixtyDays) ? limit : sixtyDays;
+    final horizon = now.add(reminderHorizon);
+    final end = deadline.isBefore(horizon) ? deadline : horizon;
     final suggested = deadline.subtract(const Duration(days: 1));
     final initial = suggested.isBefore(now)
         ? now
@@ -213,8 +225,13 @@ class _DetailScreenState extends State<DetailScreen> {
       time.hour,
       time.minute,
     );
-    if (!when.isAfter(DateTime.now()) || when.isAfter(end)) {
-      showMessage(context, '提醒时间须在未来、60 天内且不晚于截止日期。', error: true);
+    final rejection = reminderTimeRejection(
+      deadline: notice.deadline,
+      when: when,
+      now: DateTime.now(),
+    );
+    if (rejection != null) {
+      showMessage(context, rejection, error: true);
       return;
     }
     final confirmed = await showDialog<bool>(
@@ -222,7 +239,7 @@ class _DetailScreenState extends State<DetailScreen> {
       builder: (context) => AlertDialog(
         title: const Text('安排本地提醒'),
         content: Text(
-          '将在 ${dateOnly(when)} ${time.format(context)}（设备当前时区）提醒，并将此通知标为重要。\n\n截止字段仅包含日期，不代表精确截止时刻。系统省电和通知权限可能影响提醒；这不是新通知后台推送。',
+          '将在 ${dateOnly(when)} ${time.format(context)}（设备当前时区）提醒，并将此通知标为重要。\n\n提醒关联主截止日 ${notice.deadline}，不代表精确截止时刻。请核对具体事项。系统省电和通知权限可能影响提醒；这不是新通知后台推送。',
         ),
         actions: [
           TextButton(
@@ -370,6 +387,7 @@ class _DetailScreenState extends State<DetailScreen> {
   );
   List<Widget> _body(BuildContext context, Notice notice) {
     final theme = Theme.of(context);
+    final analysis = NoticeAnalysis(notice);
     return [
       const SizedBox(height: 12),
       SelectableText(
@@ -426,11 +444,42 @@ class _DetailScreenState extends State<DetailScreen> {
                     () => widget.services.settings.toggleImportant(notice.id),
                   ),
                 ),
+                FilledButton.tonalIcon(
+                  icon: const Icon(Icons.add_task),
+                  label: const Text('转为个人待办'),
+                  onPressed: !widget.services.settings.profileReady
+                      ? null
+                      : () => createPersonalTask(
+                          context,
+                          widget.services,
+                          notice,
+                        ),
+                ),
+                if (_bodySource case final detail?
+                    when detail.cleanContent.trim().isNotEmpty)
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.offline_pin_outlined),
+                    label: const Text('存入离线包'),
+                    onPressed: !widget.services.settings.profileReady
+                        ? null
+                        : () => perform(context, () async {
+                            final workspace = PersonalWorkspace(
+                              widget.services.store,
+                              widget.services.settings,
+                            );
+                            await workspace.saveOffline([detail]);
+                            if (context.mounted) {
+                              showMessage(context, '已保存正文副本，可在“收藏 → 离线收藏包”阅读');
+                            }
+                          }),
+                  ),
                 if (notice.deadline != null)
                   OutlinedButton.icon(
                     icon: const Icon(Icons.notifications_outlined),
                     label: const Text('提醒我'),
-                    onPressed: widget.services.settings.readOnly ? null : () => _remind(notice),
+                    onPressed: widget.services.settings.readOnly
+                        ? null
+                        : () => _remind(notice),
                   ),
                 OutlinedButton.icon(
                   icon: const Icon(Icons.sell_outlined),
@@ -447,7 +496,11 @@ class _DetailScreenState extends State<DetailScreen> {
       ))
         Card.filled(
           child: ListTile(
-            leading: Icon(plan.needsRetry ? Icons.notification_important_outlined : Icons.notifications_active_outlined),
+            leading: Icon(
+              plan.needsRetry
+                  ? Icons.notification_important_outlined
+                  : Icons.notifications_active_outlined,
+            ),
             title: Semantics(liveRegion: true, child: Text(plan.statusLabel)),
             subtitle: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -487,32 +540,73 @@ class _DetailScreenState extends State<DetailScreen> {
                   ),
                 ],
               ),
-              const SizedBox(height: 16),
-              _Fact(
-                '截止日期',
-                notice.deadline == null
-                    ? '未提及'
-                    : '${notice.deadline} · ${deadlineLabel(notice.deadline!)}',
-                icon: Icons.event,
-                color: notice.deadline == null ? null : theme.colorScheme.error,
+              const SizedBox(height: 12),
+              Semantics(
+                liveRegion: true,
+                child: Text(
+                  analysis.status,
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    color: theme.colorScheme.primary,
+                  ),
+                ),
               ),
-              _Fact(
-                '面向对象',
-                notice.targetAudience.isEmpty ? '未提及' : notice.targetAudience,
-                icon: Icons.people_outline,
-              ),
-              _Fact(
-                '核心行动 / 地点',
-                notice.coreAction.isEmpty ? '未提及' : notice.coreAction,
-                icon: Icons.place_outlined,
-              ),
-              const Divider(height: 24),
-              SelectableText(
-                notice.aiSummary.isEmpty
-                    ? '暂无 AI 摘要，请以通知原文为准。'
-                    : notice.aiSummary,
-                style: theme.textTheme.bodyLarge?.copyWith(height: 1.7),
-              ),
+              if (analysis.summary.isNotEmpty) ...[
+                const Divider(height: 24),
+                SelectableText(
+                  analysis.summary,
+                  style: theme.textTheme.bodyLarge?.copyWith(height: 1.7),
+                ),
+              ] else
+                const Text('暂无 AI 摘要，请以通知原文为准。'),
+              if (notice.deadline case final day?
+                  when analysis.deadlines.every((item) => item.due.date != day))
+                _Fact(
+                  '截止日期',
+                  '$day · ${deadlineLabel(day)}（未注明时刻）',
+                  icon: Icons.event,
+                ),
+              if (analysis.available) ...[
+                if (notice.targetAudience.isNotEmpty)
+                  _Fact(
+                    '面向对象',
+                    notice.targetAudience,
+                    icon: Icons.people_outline,
+                  ),
+                for (final item in analysis.deadlines)
+                  _occurrence(notice, item, deadline: true),
+                for (final item in analysis.events)
+                  _occurrence(notice, item, deadline: false),
+                if (analysis.actions.isNotEmpty)
+                  _Fact(
+                    '行动',
+                    analysis.actions.join('\n'),
+                    icon: Icons.checklist,
+                  )
+                else if (notice.coreAction.isNotEmpty)
+                  _Fact('核心行动 / 地点', notice.coreAction, icon: Icons.task_alt),
+                if (analysis.location.isNotEmpty)
+                  _Fact('地点', analysis.location, icon: Icons.place_outlined),
+                if (analysis.materials.isNotEmpty)
+                  _Fact(
+                    '所需材料',
+                    analysis.materials.join('\n'),
+                    icon: Icons.inventory_2_outlined,
+                  ),
+                if (analysis.requirements.isNotEmpty)
+                  _Fact(
+                    '申请条件',
+                    analysis.requirements.join('\n'),
+                    icon: Icons.rule,
+                  ),
+                if (analysis.benefits.isNotEmpty)
+                  _Fact(
+                    '权益与支持',
+                    analysis.benefits.join('\n'),
+                    icon: Icons.redeem,
+                  ),
+                for (final quote in analysis.evidence)
+                  EvidenceLink(quote: quote, content: _content),
+              ],
               const SizedBox(height: 12),
               Text('AI 提炼仅供参考，请以官网原文为准。', style: theme.textTheme.bodySmall),
             ],
@@ -541,6 +635,40 @@ class _DetailScreenState extends State<DetailScreen> {
     ];
   }
 
+  Widget _occurrence(
+    Notice notice,
+    CampusOccurrence occurrence, {
+    required bool deadline,
+  }) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      const Divider(),
+      _Fact(
+        deadline ? '截止事项' : '活动时间',
+        [
+          occurrence.label,
+          '${occurrence.due.label} · 北京时间',
+          if (occurrence.audience.isNotEmpty) '适用对象：${occurrence.audience}',
+        ].join('\n'),
+        icon: deadline ? Icons.event_busy : Icons.event_available,
+      ),
+      if (occurrence.evidence.isNotEmpty)
+        EvidenceLink(quote: occurrence.evidence, content: _content),
+      if (deadline)
+        TextButton.icon(
+          onPressed: !widget.services.settings.profileReady
+              ? null
+              : () => createPersonalTask(
+                  context,
+                  widget.services,
+                  notice,
+                  occurrence: occurrence,
+                ),
+          icon: const Icon(Icons.add_task),
+          label: const Text('添加此项待办'),
+        ),
+    ],
+  );
   List<Widget> _fullBody(
     BuildContext context,
     Notice notice,
@@ -608,10 +736,9 @@ class _DetailScreenState extends State<DetailScreen> {
 }
 
 class _Fact extends StatelessWidget {
-  const _Fact(this.label, this.value, {required this.icon, this.color});
+  const _Fact(this.label, this.value, {required this.icon});
   final String label, value;
   final IconData icon;
-  final Color? color;
   @override
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.symmetric(vertical: 7),
@@ -632,8 +759,7 @@ class _Fact extends StatelessWidget {
               const SizedBox(height: 4),
               SelectableText(
                 value,
-                style: Theme.of(context).textTheme.bodyLarge
-                    ?.copyWith(color: color),
+                style: Theme.of(context).textTheme.bodyLarge,
               ),
             ],
           ),

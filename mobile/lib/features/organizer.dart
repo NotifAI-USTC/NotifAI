@@ -2,9 +2,15 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
+import 'package:html/parser.dart' as html;
 
 import '../app.dart';
 import '../data/models.dart';
+import '../data/discovery_api.dart';
+import '../data/notice_repository.dart' show ApiException;
+import '../data/personal_workspace.dart';
+import '../services/collection_export.dart';
+import '../services/notice_content.dart';
 import '../services/platform_actions.dart';
 import '../state/user_settings.dart';
 import '../ui/common.dart';
@@ -12,12 +18,14 @@ import '../ui/harmony_design.dart';
 import '../ui/notice_card.dart';
 import '../ui/recommendations.dart';
 import 'account.dart';
-import 'detail.dart';
+import 'personal_tasks.dart';
 
 part 'organizer/preferences.dart';
 part 'organizer/collections.dart';
 part 'organizer/calendar.dart';
 part 'organizer/user.dart';
+part 'organizer/discovery.dart';
+part 'organizer/offline.dart';
 
 class _PageBody extends StatelessWidget {
   const _PageBody({required this.child});
@@ -87,11 +95,7 @@ Future<bool> _confirm(
     false;
 
 void _openNotice(BuildContext context, AppServices services, String id) {
-  Navigator.of(context).push(
-    MaterialPageRoute<void>(
-      builder: (_) => DetailScreen(services: services, id: id),
-    ),
-  );
+  openNoticeDetail(context, services, id);
 }
 
 String _localTimestamp(DateTime date) =>

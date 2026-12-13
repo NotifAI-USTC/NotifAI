@@ -202,20 +202,65 @@ class _UserScreenState extends State<UserScreen> {
             if (!_settings.profileReady)
               const Text('偏好尚未就绪，暂时无法修改或导出。可在下方重新连接，或仅退出本机以使用游客偏好。')
             else
-            Wrap(
-              spacing: 20,
-              runSpacing: 12,
-              children: [
-                Text('收藏 ${value.starredIds.length}'),
-                Text('重要 ${value.importantIds.length}'),
-                Text('已读 ${value.readIds.length}'),
-              ],
-            ),
+              Wrap(
+                spacing: 20,
+                runSpacing: 12,
+                children: [
+                  Text('收藏 ${value.starredIds.length}'),
+                  Text('重要 ${value.importantIds.length}'),
+                  Text('已读 ${value.readIds.length}'),
+                ],
+              ),
           ],
         ),
       ),
     );
   }
+
+  Widget _workspace() => _Section(
+    '日常工作区',
+    child: Card(
+      child: Column(
+        children: [
+          ListTile(
+            leading: const Icon(Icons.task_alt),
+            title: const Text('个人待办'),
+            subtitle: const Text('查看到期事项，标记完成或返回通知'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: !_settings.profileReady
+                ? null
+                : () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) =>
+                          PersonalTasksScreen(services: widget.services),
+                    ),
+                  ),
+          ),
+          ListTile(
+            leading: const Icon(Icons.travel_explore),
+            title: const Text('校园发现'),
+            subtitle: const Text('检索公开通知、关联时间线、地点与办事服务'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => DiscoveryScreen(services: widget.services),
+              ),
+            ),
+          ),
+          const ExpansionTile(
+            leading: Icon(Icons.privacy_tip_outlined),
+            title: Text('隐私与数据边界'),
+            childrenPadding: EdgeInsets.fromLTRB(20, 0, 20, 16),
+            children: [
+              Text(
+                '待办和离线收藏包按账号与游客分开保存在本机，不进入偏好备份或账号同步。退出不会删除副本，取消收藏也不会移除离线包中的通知，请在对应页面删除。公开通知的普通缓存可在本机共用。\n\n登录后订阅、屏蔽词、收藏、置顶和标签会同步到账号。校园发现会向服务器发送检索词或公开通知编号，不附带账号凭据；请勿输入隐私信息。\n\n导出文件可被持有者读取。打开官网、附件或调用系统分享时，相关内容交由外部应用处理。',
+              ),
+            ],
+          ),
+        ],
+      ),
+    ),
+  );
 
   Widget _subscriptions() {
     final value = _settings.value;
@@ -353,9 +398,11 @@ class _UserScreenState extends State<UserScreen> {
           ListTile(
             leading: const Icon(Icons.file_upload_outlined),
             title: const Text('导出偏好备份'),
-            subtitle: Text(_settings.profileReady
-                ? '通过系统文件选择器保存 JSON 文件'
-                : '偏好尚未就绪，暂时无法导出备份'),
+            subtitle: Text(
+              _settings.profileReady
+                  ? '通过系统文件选择器保存 JSON 文件'
+                  : '偏好尚未就绪，暂时无法导出备份',
+            ),
             onTap: _busy || !_settings.profileReady
                 ? null
                 : () => _run(
@@ -458,11 +505,15 @@ class _UserScreenState extends State<UserScreen> {
                 subtitle: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('${_localTimestamp(plan.when)} 提醒\n截止 ${plan.deadline}'),
+                    Text(
+                      '${_localTimestamp(plan.when)} 提醒\n截止 ${plan.deadline}',
+                    ),
                     Text(plan.statusLabel),
                     if (plan.needsRetry)
                       TextButton.icon(
-                        onPressed: _busy ? null : () => _run(reminders.initialize),
+                        onPressed: _busy
+                            ? null
+                            : () => _run(reminders.initialize),
                         icon: const Icon(Icons.refresh),
                         label: const Text('重试安排提醒'),
                       ),
@@ -515,7 +566,8 @@ class _UserScreenState extends State<UserScreen> {
                 value: _settings.value.dynamicColor,
                 onChanged: _busy || _settings.readOnly
                     ? null
-                    : (enabled) => _run(() => _settings.setDynamicColor(enabled)),
+                    : (enabled) =>
+                          _run(() => _settings.setDynamicColor(enabled)),
               ),
           ],
         ),
@@ -546,7 +598,8 @@ class _UserScreenState extends State<UserScreen> {
           if (widget.services.account case final account?)
             _Section(
               '账号与同步',
-              description: '登录可同步订阅、屏蔽词、收藏、置顶和标签。重要标记、已读记录、外观和提醒仅保存在本机，账号与游客互不影响。',
+              description:
+                  '登录可同步订阅、屏蔽词、收藏、置顶和标签。重要标记、已读记录、外观和提醒仅保存在本机，账号与游客互不影响。',
               child: AccountPanel(
                 account: account,
                 disabled: _operationBusy,
@@ -556,6 +609,7 @@ class _UserScreenState extends State<UserScreen> {
           if (widget.services.recommendations case final recommendations?)
             RecommendationSettingsSection(controller: recommendations),
           _Section('订阅与身份', child: _subscriptions()),
+          _workspace(),
           _Section(
             '重要 DDL',
             description: '你标记的重要通知；网络异常时保留已经缓存的内容。',

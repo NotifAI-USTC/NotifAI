@@ -480,6 +480,52 @@ class _PreferenceEditorState extends State<_PreferenceEditor> {
     );
   }
 
+  Widget _stagePresets() {
+    const presets = {
+      '开学选课': ['course_selection', 'course_info', 'logistics'],
+      '期末备考': ['exam', 'course_info', 'library'],
+      '奖助申请': ['scholarship', 'competition'],
+      '毕业求职': ['graduation', 'internship_job'],
+      '科研交流': ['research', 'academic_lecture', 'abroad'],
+    };
+    return _Section(
+      '阶段性主题预设',
+      description: '点选后替换本次草稿的关注分类，不改变来源和屏蔽词。保存后生效，阶段结束可切回全部分类。',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              for (final entry in presets.entries)
+                ChoiceChip(
+                  label: Text(entry.key),
+                  selected:
+                      !_allCategories &&
+                      listEquals(_selectedCategories, entry.value),
+                  onSelected: _saving
+                      ? null
+                      : (selected) => setState(() {
+                          _allCategories = !selected;
+                          _selectedCategories = [...entry.value];
+                        }),
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            _allCategories || _selectedCategories.isEmpty
+                ? '全部分类'
+                : _selectedCategories
+                      .map((key) => categoryNames[key] ?? key)
+                      .join(' · '),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _categoriesSection() {
     final known = _categories.map((item) => item.key).toSet();
     return _Section(
@@ -631,6 +677,7 @@ class _PreferenceEditorState extends State<_PreferenceEditor> {
               if (_step == 1) _sourcesSection(),
               if (_step == 2) ...[
                 _sourcesSection(collegeOnly: true),
+                _stagePresets(),
                 _categoriesSection(),
               ],
               if (_step == 3) ...[
@@ -640,7 +687,7 @@ class _PreferenceEditorState extends State<_PreferenceEditor> {
                   child: Text(
                     '${_allSources || _selectedSources.isEmpty ? '全部来源' : '已选 ${_selectedSources.length} 个来源'} · '
                     '${_allCategories || _selectedCategories.isEmpty ? '全部分类' : '已选 ${_selectedCategories.length} 个分类'}\n'
-                    '订阅只用于本机筛选，可随时在“我的”中调整。',
+                    '游客偏好保存在本机，筛选条件可能随查询发送。可随时在“我的”中调整。',
                   ),
                 ),
               ],
@@ -658,6 +705,7 @@ class _PreferenceEditorState extends State<_PreferenceEditor> {
                 ),
               ),
               _sourcesSection(),
+              _stagePresets(),
               _categoriesSection(),
               _keywordsSection(),
             ],

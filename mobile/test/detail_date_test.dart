@@ -89,6 +89,70 @@ void main() {
     await store.close();
   });
 
+  testWidgets('等待分析不把未知字段写成未提及', (tester) async {
+    final notice = Notice.fromJson({
+      ...FakeDetailRepository.notice.toJson(),
+      'analysisStatus': 'pending',
+      'aiSummary': '陈旧摘要',
+    });
+    repository.fetch = (_) async => notice;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: DetailScreen(services: services, id: notice.id),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('等待分析'), findsOneWidget);
+    expect(find.textContaining('未提及'), findsNothing);
+    expect(find.text('陈旧摘要'), findsNothing);
+  });
+
+  testWidgets('多截止事项可核对证据并按单项创建待办', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(480, 1400));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final notice = Notice.fromJson({
+      ...FakeDetailRepository.notice.toJson(),
+      'analysisStatus': 'needs_review',
+      'cleanContent': '请先登记，随后提交材料。',
+      'analysisDetails': {
+        'deadlines': [
+          {'label': '登记', 'date': '2026-03-01', 'evidence': '请先登记'},
+          {
+            'label': '提交',
+            'date': '2026-03-02',
+            'time': '11:00',
+            'evidence': '提交材料',
+          },
+        ],
+        'materials': ['申请表'],
+        'location': '教务处',
+        'actions': ['登记报名'],
+      },
+    });
+    repository.fetch = (_) async => notice;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: DetailScreen(services: services, id: notice.id),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('截止事项'), findsNWidgets(2));
+    expect(find.text('分析结果待核实'), findsOneWidget);
+    expect(find.textContaining('23:59'), findsNothing);
+    expect(find.textContaining('11:00'), findsOneWidget);
+    expect(find.text('申请表'), findsOneWidget);
+    await tester.tap(find.text('定位原文：请先登记'));
+    await tester.pumpAndSettle();
+    expect(find.text('原文证据'), findsOneWidget);
+    await tester.tap(find.text('关闭'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('添加此项待办').last);
+    await tester.pumpAndSettle();
+    expect(find.text('11:00'), findsOneWidget);
+    expect(find.text('2026-03-02'), findsOneWidget);
+    expect(find.textContaining('提交 · '), findsOneWidget);
+  });
+
   testWidgets('空发布日期详情显示未知且隐藏空官网入口', (tester) async {
     await tester.pumpWidget(
       MaterialApp(
@@ -159,7 +223,11 @@ void main() {
 
     await tester.pumpWidget(
       MaterialApp(
-        home: DetailScreen(services: services, id: preview.id, preview: preview),
+        home: DetailScreen(
+          services: services,
+          id: preview.id,
+          preview: preview,
+        ),
       ),
     );
     expect(find.text(preview.title), findsOneWidget);
@@ -208,15 +276,22 @@ void main() {
   testWidgets('新摘要提供最新标题和截止日期，仍使用离线完整正文', (tester) async {
     final full = FakeDetailRepository.notice;
     repository.detailCache = CachedValue(full, DateTime.utc(2026, 11, 8));
-    repository.summaryCache = CachedValue(Notice.fromJson({
-      ...full.toJson(),
-      'title': '新标题',
-      'cleanContent': '',
-      'deadline': '2026-11-30',
-      'lastCrawl': '2026-11-09T00:00:00Z',
-    }), DateTime.utc(2026, 11, 9));
+    repository.summaryCache = CachedValue(
+      Notice.fromJson({
+        ...full.toJson(),
+        'title': '新标题',
+        'cleanContent': '',
+        'deadline': '2026-11-30',
+        'lastCrawl': '2026-11-09T00:00:00Z',
+      }),
+      DateTime.utc(2026, 11, 9),
+    );
     repository.fetch = (_) async => throw const ApiException('离线');
-    await tester.pumpWidget(MaterialApp(home: DetailScreen(services: services, id: full.id)));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: DetailScreen(services: services, id: full.id),
+      ),
+    );
     await tester.pumpAndSettle();
     expect(find.text('新标题'), findsOneWidget);
     expect(find.text('提醒我'), findsOneWidget);
