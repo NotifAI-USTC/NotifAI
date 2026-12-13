@@ -506,7 +506,7 @@ class _UserScreenState extends State<UserScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      '${_localTimestamp(plan.when)} 提醒\n截止 ${plan.deadline}',
+                      '${_localTimestamp(plan.when)} 提醒\n截止 ${plan.deadlineDescription}',
                     ),
                     Text(plan.statusLabel),
                     if (plan.needsRetry)
@@ -521,11 +521,14 @@ class _UserScreenState extends State<UserScreen> {
                 ),
                 onTap: () => _openNotice(context, widget.services, plan.id),
                 trailing: IconButton(
-                  tooltip: '取消${plan.title}的提醒',
+                  tooltip: '取消${plan.title} · ${plan.deadlineDescription}的提醒',
                   onPressed: _busy
                       ? null
                       : () => _run(
-                          () => reminders.cancel(plan.id),
+                          () => reminders.cancel(
+                            plan.id,
+                            occurrenceId: plan.occurrenceId,
+                          ),
                           success: '提醒已取消',
                         ),
                   icon: const Icon(Icons.alarm_off_outlined),

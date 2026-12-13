@@ -705,6 +705,7 @@ const _recommendationNoticeKeys = [
 // metadata is validated by Notice.fromJson without opening the envelope.
 const _allowedRecommendationKeys = {
   ..._recommendationNoticeKeys,
+  'deadlineOccurrences',
   'canonicalId',
   'sourceId',
   'revision',

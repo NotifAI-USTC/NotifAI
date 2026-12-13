@@ -1,7 +1,8 @@
 import { computed, onBeforeUnmount, ref, shallowReactive, watch, type Ref } from 'vue'
 import type { NoticeItem } from '../types/notice'
 import { useUserSettingsStore } from '../stores/userSettings'
-import { calculateRemainingDays } from '../utils/date'
+import { isUrgent } from '../utils/date'
+import { comparePoints, deadlinePoints, type DeadlinePoint } from '../utils/deadlines'
 import { useToday } from './useToday'
 import { loadBatchNotices } from './useBatchNoticeLoader'
 import { FAVORITE_PAGE_SIZE } from './useFavoritePack'
@@ -23,12 +24,14 @@ export function useFavoriteSearch(ids: Ref<string[]>, notes: Ref<Record<string, 
 
   const matches = computed(() => {
     const result: NoticeItem[] = []
+    const due: { card: NoticeItem; point: DeadlinePoint }[] = []
     for (const id of ids.value) {
       const card = index.get(id)
       if (!card) continue
       if (mode.value === 'due') {
-        const days = calculateRemainingDays(card.deadline, today.value)
-        if (days === null || days < 0 || days > 7) continue
+        const point = deadlinePoints(card).find((item) => isUrgent(item.date, 7, today.value))
+        if (point) due.push({ card, point })
+        continue
       } else if (mode.value === 'search' && query.value) {
         const tags =
           store.customTags && Object.hasOwn(store.customTags, id) ? store.customTags[id] : []
@@ -44,7 +47,8 @@ export function useFavoriteSearch(ids: Ref<string[]>, notes: Ref<Record<string, 
       }
       result.push(card)
     }
-    if (mode.value === 'due') result.sort((a, b) => a.deadline!.localeCompare(b.deadline!))
+    if (mode.value === 'due')
+      return due.sort((a, b) => comparePoints(a.point, b.point)).map(({ card }) => card)
     return result
   })
 

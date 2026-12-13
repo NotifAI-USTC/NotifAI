@@ -153,6 +153,60 @@ void main() {
     expect(find.textContaining('提交 · '), findsOneWidget);
   });
 
+  testWidgets('轻量截止投影可选第二阶段创建待办和设置提醒', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(375, 820));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final day = dateOnly(DateTime.now().add(const Duration(days: 6)));
+    final n = Notice.fromJson({
+      ...FakeDetailRepository.notice.toJson(),
+      'deadlineOccurrences': [
+        for (final label in ['登记', '提交材料'])
+          {
+            'occurrenceId': (label == '登记' ? 'a' : 'b') * 32,
+            'label': label,
+            'date': day,
+            'time': label == '登记' ? null : '15:30',
+            'audience': '研究生',
+          },
+      ],
+    });
+    repository.fetch = (_) async => n;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: appTheme(Brightness.dark),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(
+            disableAnimations: true,
+            textScaler: const TextScaler.linear(1.5),
+          ),
+          child: child!,
+        ),
+        home: DetailScreen(services: services, id: n.id),
+      ),
+    );
+    await tester.pumpAndSettle();
+    Future<void> choose(String action) async {
+      await tester.ensureVisible(find.text(action));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(action));
+      await tester.pumpAndSettle();
+      expect(find.text('选择截止事项'), findsOneWidget);
+      await tester.ensureVisible(find.text('提交材料'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('提交材料'));
+      await tester.pumpAndSettle();
+    }
+
+    await choose('转为个人待办');
+    expect(find.text('15:30'), findsOneWidget);
+    expect(find.textContaining('提交材料 · 研究生 · '), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    await tester.binding.setSurfaceSize(const Size(820, 375));
+    await tester.pumpAndSettle();
+    await choose('提醒我');
+    expect(find.byType(DatePickerDialog), findsOneWidget);
+  });
   testWidgets('空发布日期详情显示未知且隐藏空官网入口', (tester) async {
     await tester.pumpWidget(
       MaterialApp(

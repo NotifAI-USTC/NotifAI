@@ -95,6 +95,30 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('1/2'), findsOneWidget);
   });
+  testWidgets('同一通知不同截止阶段均可打开，打开目标始终为原通知', (tester) async {
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final opened = <String>[];
+    await render(tester, [
+      for (final id in ['a', 'b'])
+        DeadlineEntry(
+          id: 'notice',
+          title: '考试',
+          source: '学院',
+          publishDate: null,
+          deadline: '2026-10-31',
+          occurrenceId: id * 32,
+          deadlineLabel: id == 'a' ? '报名' : '缴费',
+          deadlineTime: id == 'a' ? '15:00' : '17:00',
+        ),
+    ], onOpen: opened.add);
+    await tester.tap(find.textContaining('报名 · 15:00'));
+    await tester.tap(find.byTooltip('下一条紧急 DDL'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('缴费 · 17:00'));
+    expect(opened, ['notice', 'notice']);
+  });
+
   testWidgets('手势翻页同步页码，缩减列表后不保留越界页', (tester) async {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);

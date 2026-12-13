@@ -125,17 +125,83 @@ void main() {
     expect(postponed, contains('UID:same-publish@notifai'));
     int revision(String ics) =>
         int.parse(RegExp(r'SEQUENCE:(\d+)').firstMatch(ics)![1]!);
-    final initial = DateTime.utc(2026, 10, 29).difference(DateTime.utc(2000)).inSeconds;
+    final initial = DateTime.utc(
+      2026,
+      10,
+      29,
+    ).difference(DateTime.utc(2000)).inSeconds;
     expect(revision(result), initial);
     expect(revision(postponed), initial + 18 * 3600);
     expect(postponed, contains('LAST-MODIFIED:20261029T180000Z'));
-    final repeated = buildCalendarIcs(const [entry], rangeStart: '2026-10-30',
-      rangeEnd: '2026-10-30', generatedAt: DateTime.utc(2026, 11));
+    final repeated = buildCalendarIcs(
+      const [entry],
+      rangeStart: '2026-10-30',
+      rangeEnd: '2026-10-30',
+      generatedAt: DateTime.utc(2026, 11),
+    );
     expect(revision(repeated), initial);
-    final noTimestamp = CalendarEntry.fromJson({...entry.toJson(), 'updatedAt': null});
-    expect(revision(buildCalendarIcs([noTimestamp], rangeStart: '2026-10-30',
-        rangeEnd: '2026-10-30')), 12);
+    final noTimestamp = CalendarEntry.fromJson({
+      ...entry.toJson(),
+      'updatedAt': null,
+    });
+    expect(
+      revision(
+        buildCalendarIcs(
+          [noTimestamp],
+          rangeStart: '2026-10-30',
+          rangeEnd: '2026-10-30',
+        ),
+      ),
+      12,
+    );
     expect(repeated, contains('LAST-MODIFIED:20261029T000000Z'));
+  });
+
+  test('同日多阶段保留独立 UID，按北京时间筛选，明确时刻转 UTC 跨年', () {
+    final a = 'a' * 32, b = 'b' * 32;
+    String export(String day) {
+      final entry = CalendarEntry(
+        id: 'n',
+        title: '入学',
+        source: '学院',
+        publishDate: day,
+        deadline: day,
+        deadlineOccurrences: [
+          DeadlineOccurrence(occurrenceId: a, label: '登记', date: day),
+          DeadlineOccurrence(
+            occurrenceId: b,
+            label: '复试',
+            date: day,
+            time: '07:59',
+            audience: '研究生',
+          ),
+          DeadlineOccurrence(
+            occurrenceId: 'c' * 32,
+            label: '范围外',
+            date: '2029-07-01',
+          ),
+        ],
+      );
+      return unfold(
+        buildCalendarIcs([entry, entry], rangeStart: day, rangeEnd: day),
+      );
+    }
+
+    final result = export('2028-01-01');
+    expect('BEGIN:VEVENT'.allMatches(result), hasLength(2));
+    expect(result, contains('UID:n-deadline-$a@notifai'));
+    expect(result, contains('UID:n-deadline-$b@notifai'));
+    expect(
+      result,
+      contains('DTSTART;VALUE=DATE:20280101\r\nDTEND;VALUE=DATE:20280102'),
+    );
+    expect(
+      result,
+      contains('DTSTART:20271231T235900Z\r\nDTEND:20280101T000000Z'),
+    );
+    expect(result, contains('复试 · 研究生 · 2028-01-01 · 07:59 北京时间'));
+    expect(result, isNot(contains('范围外')));
+    expect(export('2028-03-01'), contains('UID:n-deadline-$b@notifai'));
   });
 
   test('escapes injection, folds UTF-8 octets and emits CRLF only', () {

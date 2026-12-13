@@ -3,6 +3,7 @@ import type {
   CalendarListResponse,
   DeadlineItem,
   DeadlineListResponse,
+  DeadlineOccurrence,
   NoticeCategoryItem,
   NoticeBatchResponse,
   NoticeContentType,
@@ -17,6 +18,8 @@ import {
   normalizeNoticeSource,
   NOTICE_CATEGORY_DEFINITIONS,
 } from '../types/notice'
+
+import { deadlineItemKey, isDeadlineTime, isOccurrenceId } from './deadlines'
 
 const LIMITS = {
   id: 128,
@@ -347,6 +350,49 @@ function parseNoticeMetadata(record: Record<string, unknown>, path: string): Par
   return fields
 }
 
+function occurrenceId(value: unknown, path: string): string {
+  if (!isOccurrenceId(value)) throw new DataValidationError(`${path} 不是有效截止事项 ID`)
+  return value
+}
+
+function deadlineTime(value: unknown, path: string): string | null {
+  if (value === null) return null
+  if (!isDeadlineTime(value)) throw new DataValidationError(`${path} 必须为 HH:MM 或 null`)
+  return value
+}
+
+function deadlineLabel(value: unknown, path: string): string {
+  const label = expectString(value, path, LIMITS.detail).trim()
+  if (!label) throw new DataValidationError(`${path} 不能为空`)
+  return label
+}
+
+function parseOccurrences(record: Record<string, unknown>, path: string) {
+  const raw = record.deadlineOccurrences
+  if (raw === undefined) return {}
+  if (!Array.isArray(raw) || raw.length > 20) {
+    throw new DataValidationError(`${path}.deadlineOccurrences 必须是至多 20 项的数组`)
+  }
+  const seen = new Set<string>()
+  const deadlineOccurrences = raw.map((value, index): DeadlineOccurrence => {
+    const key = `${path}.deadlineOccurrences[${index}]`
+    const item = expectRecord(value, key)
+    const id = occurrenceId(item.occurrenceId, `${key}.occurrenceId`)
+    if (seen.has(id)) throw new DataValidationError(`${key} 存在重复截止事项 ID`)
+    seen.add(id)
+    const date = expectDate(item.date, `${key}.date`)
+    if (date !== item.date) throw new DataValidationError(`${key}.date 必须为 YYYY-MM-DD`)
+    return {
+      occurrenceId: id,
+      date,
+      label: deadlineLabel(item.label, `${key}.label`),
+      time: deadlineTime(item.time, `${key}.time`),
+      audience: item.audience === null ? null : deadlineLabel(item.audience, `${key}.audience`),
+    }
+  })
+  return { deadlineOccurrences }
+}
+
 function parseNoticeFields(
   record: Record<string, unknown>,
   path: string,
@@ -361,6 +407,7 @@ function parseNoticeFields(
     contentType: parseNoticeContentType(record.contentType, `${path}.contentType`),
     publishDate: optionalDate(record.publishDate, `${path}.publishDate`),
     aiSummary: optionalString(record.aiSummary, LIMITS.summary),
+    ...parseOccurrences(record, path),
     deadline: record.deadline == null ? null : expectDate(record.deadline, `${path}.deadline`),
     targetAudience: optionalString(record.targetAudience, LIMITS.detail),
     coreAction: optionalString(record.coreAction, LIMITS.detail),
@@ -510,6 +557,7 @@ export function parseCalendarItem(value: unknown, path = 'calendarItem'): Calend
     source: normalizeNoticeSource(expectString(record.source, `${path}.source`, LIMITS.source)),
     contentType: parseNoticeContentType(record.contentType, `${path}.contentType`),
     publishDate: optionalDate(record.publishDate, `${path}.publishDate`),
+    ...parseOccurrences(record, path),
     deadline: record.deadline == null ? null : expectDate(record.deadline, `${path}.deadline`),
   }
 }
@@ -582,12 +630,27 @@ export function parseDeadlineItem(value: unknown, path = 'deadlineItem'): Deadli
     contentType: parseNoticeContentType(record.contentType, `${path}.contentType`),
     publishDate: optionalDate(record.publishDate, `${path}.publishDate`),
     deadline: expectDate(record.deadline, `${path}.deadline`),
+    ...(record.occurrenceId !== undefined && {
+      occurrenceId:
+        record.occurrenceId === null
+          ? null
+          : occurrenceId(record.occurrenceId, `${path}.occurrenceId`),
+    }),
+    ...(record.deadlineLabel !== undefined && {
+      deadlineLabel:
+        record.deadlineLabel === null
+          ? null
+          : deadlineLabel(record.deadlineLabel, `${path}.deadlineLabel`),
+    }),
+    ...(record.deadlineTime !== undefined && {
+      deadlineTime: deadlineTime(record.deadlineTime, `${path}.deadlineTime`),
+    }),
     aiSummary: optionalString(record.aiSummary, LIMITS.summary),
     targetAudience: optionalString(record.targetAudience, LIMITS.detail),
   }
 }
 
-/** 解析即将截止列表响应；跳过单条脏数据，但拒绝重复 ID 和无效分页元数据。 */
+/** 每个阶段独立一行；只有同一通知的同一阶段才重复。 */
 export function parseDeadlineListResponse(value: unknown): DeadlineListResponse {
   const record = expectRecord(value, 'response')
   if (!Array.isArray(record.items)) {
@@ -610,10 +673,11 @@ export function parseDeadlineListResponse(value: unknown): DeadlineListResponse 
       )
       return
     }
-    if (seenIds.has(parsed.id)) {
-      throw new DataValidationError(`response.items[${index}] 存在重复通知 ID: ${parsed.id}`)
+    const key = deadlineItemKey(parsed)
+    if (seenIds.has(key)) {
+      throw new DataValidationError(`response.items[${index}] 存在重复截止事项: ${key}`)
     }
-    seenIds.add(parsed.id)
+    seenIds.add(key)
     items.push(parsed)
   })
 

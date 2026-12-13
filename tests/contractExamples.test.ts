@@ -59,6 +59,22 @@ it('keeps all light, unknown-date and multi-category records, not just the envel
   ])
 })
 
+it('an expired registration does not hide the two remaining actions', () => {
+  const page = parseDeadlineListResponse(examples.stages.body)
+  expect(page.items.map((item) => item.id)).toEqual(['course', 'course'])
+  expect(page.items.map((item) => item.deadlineTime)).toEqual(['17:00', null])
+  const calendar = parseCalendarListResponse(examples.stageCalendar.body)
+  const notice = calendar.items[0]!
+  expect(notice.deadline).toBe('2026-11-09')
+  expect(notice.deadlineOccurrences?.map((point) => point.label)).toEqual([
+    '报名',
+    '材料提交',
+    '院系审核',
+  ])
+  expect(notice.deadlineOccurrences?.slice(1).map((point) => point.occurrenceId)).toEqual(
+    page.items.map((item) => item.occurrenceId),
+  )
+})
 // Replay the wire capture through the production Axios client, including response headers.
 const original = axios.defaults.adapter
 let next: keyof typeof examples

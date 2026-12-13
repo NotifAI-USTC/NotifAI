@@ -23,10 +23,16 @@ class _DeadlineNoticeBarState extends State<DeadlineNoticeBar> {
   int _index = 0;
   double? _lastWidth;
 
+  int _days(DeadlineEntry notice) => remainingDays(
+    notice.deadline,
+    now: widget.now,
+    beijing: notice.occurrenceId != null,
+  );
+
   List<DeadlineEntry> get _urgent => widget.notices.where((notice) {
-    final days = remainingDays(notice.deadline, now: widget.now);
+    final days = _days(notice);
     return days >= 0 && days <= 3;
-  }).toList()..sort((a, b) => a.deadline.compareTo(b.deadline));
+  }).toList()..sort(DeadlineEntry.compare);
 
   @override
   void didUpdateWidget(DeadlineNoticeBar oldWidget) {
@@ -56,19 +62,26 @@ class _DeadlineNoticeBarState extends State<DeadlineNoticeBar> {
   }
 
   String _remaining(DeadlineEntry notice) {
-    final days = remainingDays(notice.deadline, now: widget.now);
+    final days = _days(notice);
     return days == 0 ? '今天截止' : '剩 $days 天';
   }
 
   Widget _entry(BuildContext context, DeadlineEntry notice) {
     final colors = Theme.of(context).colorScheme;
+    final title = [
+      ?notice.deadlineLabel,
+      if (notice.deadlineTime != null) '${notice.deadlineTime} 北京时间',
+      if (notice.occurrenceId != null && notice.targetAudience.isNotEmpty)
+        notice.targetAudience,
+      notice.title,
+    ].join(' · ');
     return Semantics(
       button: true,
       onTap: () => widget.onOpen(notice.id),
-      label: '查看紧急通知：${notice.title}，${notice.source}，${_remaining(notice)}',
+      label: '查看紧急通知：$title，${notice.source}，${_remaining(notice)}',
       excludeSemantics: true,
       child: Tooltip(
-        message: '${notice.title}\n${notice.source} · ${notice.deadline}',
+        message: '$title\n${notice.source} · ${notice.deadline}',
         child: InkWell(
           onTap: () => widget.onOpen(notice.id),
           borderRadius: BorderRadius.circular(8),
@@ -84,7 +97,7 @@ class _DeadlineNoticeBarState extends State<DeadlineNoticeBar> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        notice.title,
+                        title,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: Theme.of(context).textTheme.bodyMedium
@@ -107,12 +120,7 @@ class _DeadlineNoticeBarState extends State<DeadlineNoticeBar> {
                             style: Theme.of(context).textTheme.bodySmall
                                 ?.copyWith(
                                   fontWeight: FontWeight.w600,
-                                  color:
-                                      remainingDays(
-                                            notice.deadline,
-                                            now: widget.now,
-                                          ) ==
-                                          0
+                                  color: _days(notice) == 0
                                       ? colors.error
                                       : colors.onSecondaryContainer,
                                 ),

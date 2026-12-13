@@ -147,6 +147,33 @@ describe('Detail request lifecycle', () => {
     expect(wrapper.find('[aria-label="内容类型：通知/公告"]').text()).toBe('通知/公告')
   })
 
+  it('shows verified phases instead of duplicate compatibility and analysis dates', async () => {
+    const point = {
+      occurrenceId: 'a'.repeat(32),
+      label: '预登记',
+      date: '2028-03-01',
+      time: '09:30',
+      audience: '研究生',
+    }
+    mocks.fetchNoticeById.mockResolvedValue({
+      ...createNotice('course'),
+      deadline: '2028-02-28',
+      analysisDetails: { deadlines: [{ date: '2028-02-28', label: '旧记录' }] },
+      deadlineOccurrences: [
+        { ...point, label: '提交', occurrenceId: 'b'.repeat(32), time: '18:00' },
+        point,
+      ],
+    })
+    const router = createTestRouter()
+    await router.push('/detail/course')
+    const wrapper = shallowMount(Detail, { global: { plugins: [router], stubs: componentStubs } })
+    wrappers.push(wrapper)
+    await flushPromises()
+    const text = wrapper.text()
+    expect(text).toContain('预登记 2028-03-01 09:30（北京时间） 研究生')
+    expect(text.indexOf('提交')).toBeGreaterThan(text.indexOf('预登记'))
+    expect(text).not.toContain('2028-02-28')
+  })
   it('aborts and ignores a pending detail response after unmount', async () => {
     const pending = createDeferred<NoticeItem>()
     let signal: AbortSignal | undefined

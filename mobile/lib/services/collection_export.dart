@@ -24,6 +24,10 @@ Uint8List collectionBytes(Iterable<Notice> notices) {
           'publishDate': n.publishDate,
           'originUrl': n.originUrl,
           'deadline': n.deadline,
+          if (n.hasDeadlineProjection)
+            'deadlineOccurrences': n.deadlineOccurrences
+                .map((item) => item.toJson())
+                .toList(),
           'aiSummary': n.aiSummary,
           'analysisStatus': n.analysisStatus,
           'analysisDetails': n.analysisDetails,

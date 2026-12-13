@@ -11,7 +11,10 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('../stores/userSettings', () => ({
-  useUserSettingsStore: () => ({ subscriptionMode: 'custom', effectiveSubscribedDepts: ['教务处'] }),
+  useUserSettingsStore: () => ({
+    subscriptionMode: 'custom',
+    effectiveSubscribedDepts: ['教务处'],
+  }),
 }))
 
 vi.mock('../utils/request', () => ({
@@ -104,25 +107,78 @@ describe('Calendar events', () => {
     const wrapper = mountCalendar()
     await flushPromises()
     const events = wrapper.findAll('.event-chip')
-    expect(events.slice(0, 2).map((e) => e.text()).sort()).toEqual(['同日截止', '无发布日期但有截止'])
+    expect(
+      events
+        .slice(0, 2)
+        .map((e) => e.text())
+        .sort(),
+    ).toEqual(['同日截止', '无发布日期但有截止'])
     expect(events[2].text()).toBe('有发布日期但无截止')
     expect(wrapper.text()).not.toContain('日期均未知')
     await wrapper.get('[aria-label="导出当月日历"]').trigger('click')
     const [name, data] = mocks.downloadIcs.mock.calls[0]
     expect(name).toBe('notifai-calendar-2026-10-01.ics')
     expect(data.match(/^UID:.+$/gm).sort()).toEqual([
-      'UID:no-deadline-publish@notifai', 'UID:no-publish-deadline@notifai', 'UID:same-deadline@notifai',
+      'UID:no-deadline-publish@notifai',
+      'UID:no-publish-deadline@notifai',
+      'UID:same-deadline@notifai',
     ])
     expect(data).toContain('SUMMARY:截止 · 同日截止')
   })
 
+  it('keeps same-day phases in range, suppresses publication and opens the notice, not the phase', async () => {
+    const date = getLocalToday()
+    const point = {
+      occurrenceId: 'a'.repeat(32),
+      label: '登记',
+      date,
+      time: '09:00',
+      audience: '本科生',
+    }
+    const later = { ...point, occurrenceId: 'b'.repeat(32), time: '16:00', label: '确认' }
+    const outside = { ...point, occurrenceId: 'c'.repeat(32), date: '2026-11-01', label: '补交' }
+    const item = makeItem({
+      deadline: outside.date,
+      publishDate: date,
+      deadlineOccurrences: [outside, later, point],
+    })
+    mocks.fetchCalendarNotices.mockResolvedValue({ items: [item], total: 1, truncated: false })
+    const wrapper = mountCalendar()
+    await flushPromises()
+    expect(wrapper.findAll('.event-chip').map((chip) => chip.text())).toEqual([
+      '09:00 · 登记 · 本科生 · 测试通知',
+      '16:00 · 确认 · 本科生 · 测试通知',
+    ])
+    await wrapper.get('[aria-current="date"]').trigger('click')
+    expect(wrapper.get('.selected-panel').text()).toContain('1 条通知 · 2 项截止')
+    await wrapper.findAll('.event-chip')[1].trigger('click')
+    expect(mocks.push).toHaveBeenCalledWith({ name: 'Detail', params: { id: item.id } })
+    await wrapper.get('[aria-label="导出当月日历"]').trigger('click')
+    const data = mocks.downloadIcs.mock.calls[0][1].replaceAll('\r\n ', '')
+    expect(data.match(/^UID:.+$/gm)).toEqual(
+      [point, later].map((p) => `UID:notice-1-deadline-${p.occurrenceId}@notifai`),
+    )
+    expect(data).toContain('DTSTART:20261031T010000Z\r\nDTEND:20261031T010100Z')
+    expect(data).toContain('确认 2026-10-31 16:00（北京时间）')
+    expect(data).not.toContain('补交')
+    wrapper.getComponent({ name: 'Toggle' }).vm.$emit('update:modelValue', 'week')
+    await flushPromises()
+    expect(wrapper.text()).toContain('补交')
+  })
   it('blocks export until the matching week loads and ignores a superseded response', async () => {
-    const snapshot = { items: [makeItem({ deadline: getLocalToday() })], total: 1000, truncated: true }
+    const snapshot = {
+      items: [makeItem({ deadline: getLocalToday() })],
+      total: 1000,
+      truncated: true,
+    }
     const pending = Promise.withResolvers<typeof snapshot>()
-    mocks.fetchCalendarNotices.mockResolvedValueOnce(snapshot)
+    mocks.fetchCalendarNotices
+      .mockResolvedValueOnce(snapshot)
       .mockReturnValueOnce(pending.promise)
       .mockResolvedValueOnce({
-        items: [makeItem({ title: '下周', deadline: '2026-11-06' })], total: 1, truncated: false,
+        items: [makeItem({ title: '下周', deadline: '2026-11-06' })],
+        total: 1,
+        truncated: false,
       })
     const wrapper = mountCalendar()
     await flushPromises()
@@ -142,7 +198,8 @@ describe('Calendar events', () => {
     await flushPromises()
     await wrapper.get('[aria-label="导出当周日历"]').trigger('click')
     expect(mocks.downloadIcs).toHaveBeenCalledWith(
-      'notifai-calendar-2026-11-02.ics', expect.stringContaining('SUMMARY:截止 · 下周'),
+      'notifai-calendar-2026-11-02.ics',
+      expect.stringContaining('SUMMARY:截止 · 下周'),
     )
     expect(wrapper.text()).not.toContain('仅包含已加载')
   })
@@ -154,7 +211,12 @@ describe('Calendar events', () => {
     const last = makeItem({ id: 'three', deadline: '2026-10-02' })
     mocks.fetchCalendarNotices
       .mockResolvedValueOnce({ items: [first], total: 3, truncated: true, nextCursor: 'one' })
-      .mockResolvedValueOnce({ items: [first, second], total: 2, truncated: false, nextCursor: null })
+      .mockResolvedValueOnce({
+        items: [first, second],
+        total: 2,
+        truncated: false,
+        nextCursor: null,
+      })
       .mockResolvedValueOnce({ items: [second], total: 3, truncated: true, nextCursor: 'two' })
       .mockResolvedValueOnce({ items: [last], total: 3, truncated: false, nextCursor: null })
     const wrapper = mountCalendar()
@@ -167,10 +229,15 @@ describe('Calendar events', () => {
     expect(wrapper.get('.selected-panel').text()).toContain('2 条通知 · 1 项截止')
     await wrapper.get('[aria-label="导出当月日历"]').trigger('click')
     await flushPromises()
-    expect(mocks.fetchCalendarNotices.mock.calls.slice(2).map(([arg]) => arg.cursor)).toEqual(['one', 'two'])
+    expect(mocks.fetchCalendarNotices.mock.calls.slice(2).map(([arg]) => arg.cursor)).toEqual([
+      'one',
+      'two',
+    ])
     const data = mocks.downloadIcs.mock.calls[0][1]
     expect(data.match(/^UID:.+$/gm).sort()).toEqual([
-      'UID:one-publish@notifai', 'UID:three-deadline@notifai', 'UID:two-deadline@notifai',
+      'UID:one-publish@notifai',
+      'UID:three-deadline@notifai',
+      'UID:two-deadline@notifai',
     ])
     expect(data).toContain('LAST-MODIFIED:20260901T100000Z')
   })
@@ -196,22 +263,30 @@ describe('Calendar events', () => {
     await flushPromises()
     expect(mocks.downloadIcs).toHaveBeenCalledOnce()
     expect(wrapper.findAll('.event-chip')).toHaveLength(2)
-    expect(mocks.fetchCalendarNotices.mock.calls.slice(1).every(([arg]) => arg.cursor === 'more')).toBe(true)
+    expect(
+      mocks.fetchCalendarNotices.mock.calls.slice(1).every(([arg]) => arg.cursor === 'more'),
+    ).toBe(true)
   })
 
   it('limits subscribed deadlines to their deadline event without extra per-day requests', async () => {
     const today = getLocalToday()
     mocks.fetchCalendarNotices.mockResolvedValue({
-      items: [makeItem({ deadline: today, publishDate: '2026-10-01' })], total: 1, truncated: false,
+      items: [makeItem({ deadline: today, publishDate: '2026-10-01' })],
+      total: 1,
+      truncated: false,
     })
     const wrapper = mountCalendar()
     await flushPromises()
     for (const label of ['仅看截止', '仅看订阅']) {
-      await wrapper.findAll('button').find((button) => button.text() === label)!.trigger('click')
+      await wrapper
+        .findAll('button')
+        .find((button) => button.text() === label)!
+        .trigger('click')
       await flushPromises()
     }
     expect(mocks.fetchCalendarNotices.mock.calls.at(-1)?.[0]).toMatchObject({
-      sources: ['教务处'], deadlineOnly: true,
+      sources: ['教务处'],
+      deadlineOnly: true,
     })
     expect(wrapper.findAll('.event-chip')).toHaveLength(1)
     await wrapper.get('[aria-current="date"]').trigger('click')

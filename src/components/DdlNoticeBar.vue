@@ -2,6 +2,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import type { DeadlineItem } from '../types/notice'
+import { compareDeadlineItems, deadlineItemKey, deadlineItemTitle } from '../utils/deadlines'
 import { formatRemaining, isUrgent } from '../utils/date'
 import AppBanner from './AppBanner.vue'
 import { useWindowSize } from '../composables/useWindowSize'
@@ -22,7 +23,7 @@ const slidesRef = ref<HTMLElement | null>(null)
 const urgentNotices = computed(() =>
   props.notices
     .filter((notice) => isUrgent(notice.deadline, 3, today.value))
-    .sort((a, b) => (a.deadline ?? '').localeCompare(b.deadline ?? '')),
+    .sort(compareDeadlineItems),
 )
 
 function openNotice(id: string): void {
@@ -106,19 +107,19 @@ watch(width, () => {
       </span>
 
       <v-slide-group class="ddl-notice-bar__slider" :show-arrows="!isMobile" mandatory>
-        <v-slide-group-item v-for="notice in urgentNotices" :key="notice.id">
+        <v-slide-group-item v-for="notice in urgentNotices" :key="deadlineItemKey(notice)">
           <v-chip
             class="ddl-notice-bar__chip ma-1"
             size="small"
             :color="isUrgent(notice.deadline, 0, today) ? 'error' : 'warning'"
             variant="flat"
-            :aria-label="`查看紧急通知：${notice.title}，${formatRemaining(notice.deadline, today)}`"
-            :title="notice.title"
+            :aria-label="`查看紧急通知：${deadlineItemTitle(notice)}，${formatRemaining(notice.deadline, today)}`"
+            :title="deadlineItemTitle(notice)"
             @click="openNotice(notice.id)"
           >
             <v-icon start size="small">$clockAlert</v-icon>
             <span class="ddl-notice-bar__chip-title">
-              {{ notice.source }} · {{ notice.title }}
+              {{ notice.source }} · {{ deadlineItemTitle(notice) }}
             </span>
             <span class="ddl-notice-bar__chip-deadline">
               {{ formatRemaining(notice.deadline, today) }}
@@ -138,11 +139,11 @@ watch(width, () => {
       >
         <button
           v-for="(notice, index) in urgentNotices"
-          :key="notice.id"
+          :key="deadlineItemKey(notice)"
           type="button"
           class="ddl-notice-bar__slide"
-          :aria-label="`查看紧急通知：${notice.title}，${notice.source}，${formatRemaining(notice.deadline, today)}`"
-          :title="notice.title"
+          :aria-label="`查看紧急通知：${deadlineItemTitle(notice)}，${notice.source}，${formatRemaining(notice.deadline, today)}`"
+          :title="deadlineItemTitle(notice)"
           :aria-current="index === activeIndex ? 'true' : undefined"
           @click="openNotice(notice.id)"
         >
@@ -151,7 +152,7 @@ watch(width, () => {
           </v-icon>
           <span class="ddl-notice-bar__slide-body">
             <span class="ddl-notice-bar__slide-title text-body-small font-weight-medium">
-              {{ notice.title }}
+              {{ deadlineItemTitle(notice) }}
             </span>
             <span class="ddl-notice-bar__slide-meta text-body-small">
               <span class="ddl-notice-bar__slide-source text-medium-emphasis">

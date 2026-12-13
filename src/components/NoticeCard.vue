@@ -4,6 +4,7 @@ import { useUserSettingsStore } from '../stores/userSettings'
 import { getNoticeCategoryName, getNoticeContentTypeName } from '../types/notice'
 import type { NoticeItem } from '../types/notice'
 import type { RecommendationReason } from '../utils/accountApi'
+import { deadlinePoints, deadlineText } from '../utils/deadlines'
 import { isUrgent, formatRemaining } from '../utils/date'
 import { useToday } from '../composables/useToday'
 import { hapticStar, hapticRead, hapticMedium } from '../utils/haptics'
@@ -39,8 +40,7 @@ const reasonLabels: Record<RecommendationReason, string> = {
 const store = useUserSettingsStore()
 
 const today = useToday()
-const urgent = computed(() => isUrgent(props.notice.deadline, 3, today.value))
-const remainingText = computed(() => formatRemaining(props.notice.deadline, today.value))
+const deadlines = computed(() => deadlinePoints(props.notice))
 
 const showShare = ref(false)
 const showFolder = ref(false)
@@ -155,13 +155,20 @@ function removeTag(tag: string) {
         </v-chip>
 
         <v-chip
-          v-if="notice.deadline"
+          v-for="point in deadlines"
+          :key="point.occurrenceId ?? point.date"
+          :title="deadlineText(point)"
+          class="deadline-chip"
           size="small"
-          :color="urgent ? 'error' : 'default'"
-          :variant="urgent ? 'flat' : 'outlined'"
+          :color="isUrgent(point.date, 3, today) ? 'error' : 'default'"
+          :variant="isUrgent(point.date, 3, today) ? 'flat' : 'outlined'"
         >
           <v-icon start size="small">$clockOutline</v-icon>
-          {{ remainingText }}
+          {{
+            [point.label, point.time, formatRemaining(point.date, today)]
+              .filter(Boolean)
+              .join(' · ')
+          }}
         </v-chip>
 
         <v-chip v-if="isRead" size="small" color="on-surface-variant" variant="outlined">
@@ -286,6 +293,14 @@ function removeTag(tag: string) {
     position: relative;
   }
 
+  .deadline-chip {
+    max-width: 100%;
+  }
+  .deadline-chip :deep(.v-chip__content) {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
   .notice-summary {
     opacity: 1;
   }

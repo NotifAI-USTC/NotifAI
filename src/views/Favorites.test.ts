@@ -45,6 +45,7 @@ vi.mock('vue-router', () => ({
   useRouter: () => ({ push: mocks.push }),
 }))
 
+import { getLocalToday, shiftLocalDays } from '../utils/date'
 import NoticeCard from '../components/NoticeCard.vue'
 import FolderDialog from '../components/FolderDialog.vue'
 import Favorites from './Favorites.vue'
@@ -213,6 +214,47 @@ describe('Favorites', () => {
     expect(wrapper.findAllComponents(NoticeCard)).toHaveLength(50)
   })
 
+  it('sorts favorites by next matching stage and exports all stages without negative skip counts', async () => {
+    mocks.store.starredIds = ['one', 'two', 'empty']
+    const { wrapper, click } = await workspace()
+    const date = getLocalToday()
+    const point = {
+      occurrenceId: 'a'.repeat(32),
+      label: '登记',
+      date,
+      time: '09:00',
+      audience: null,
+    }
+    const later = { ...point, time: '16:30', occurrenceId: 'b'.repeat(32), label: '确认' }
+    const old = { ...point, date: shiftLocalDays(date, -5)! }
+    mocks.loadBatchNotices.mockResolvedValue({
+      items: [
+        { ...makeNotice('one', null), deadline: old.date, deadlineOccurrences: [old, later] },
+        { ...makeNotice('two', null), deadlineOccurrences: [later, point] },
+        makeNotice('empty', null),
+      ],
+    })
+    await click('未来 7 天截止')
+    expect(wrapper.findAllComponents(NoticeCard).map((card) => card.props('notice').id)).toEqual([
+      'two',
+      'one',
+    ])
+    const blobs: Blob[] = []
+    vi.spyOn(URL, 'createObjectURL').mockImplementation((value) => {
+      blobs.push(value as Blob)
+      return 'blob:https://localhost/download'
+    })
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    await click('导出收藏夹')
+    await click('导出 ICS')
+    expect(wrapper.text()).toContain('4 项日历，跳过 1 条无日期通知')
+    const data = (await blobs[0].text()).replaceAll('\r\n ', '')
+    expect(data.match(/^UID:.+$/gm)?.sort()).toEqual(
+      ['one', 'two'].flatMap((id) =>
+        [point, later].map((p) => `UID:${id}-deadline-${p.occurrenceId}@notifai`),
+      ),
+    )
+  })
   it('exports across pages but never includes private notes, raw HTML or other folders', async () => {
     mocks.store.starredIds = Array.from({ length: 54 }, (_, i) => `n${i}`)
     mocks.store.folders = [{ id: 'f', name: '课程' }]

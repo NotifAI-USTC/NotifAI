@@ -1,9 +1,10 @@
-/** 仅在应用打开期间检查近期截止的通知，同一账号、通知、截止日只提醒一次。 */
+/** 同一账号、通知、阶段和截止时刻只提醒一次。 */
 import { onBeforeUnmount, onMounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAccountStore } from '../stores/account'
 import { useUserSettingsStore } from '../stores/userSettings'
 import { normalizeNoticeSource, type DeadlineItem } from '../types/notice'
+import { compareDeadlineItems, deadlineItemKey, deadlineItemTitle } from '../utils/deadlines'
 import { calculateRemainingDays, getLocalToday } from '../utils/date'
 import { isNotificationSupported, sendNotification } from '../utils/notification'
 import { fetchDeadlineNotices } from '../utils/request'
@@ -88,19 +89,21 @@ export function useForegroundDdlReminder(): void {
       const previousSize = tracked.size
       const allowed = subscribedSources()
       const blocked = store.blacklistKeywords.map((kw) => kw.toLocaleLowerCase())
-      for (const notice of items) {
+      for (const notice of items.slice().sort(compareDeadlineItems)) {
         if (signal.aborted || !canSend(accountId)) break
         const source = normalizeNoticeSource(notice.source)
         if (allowed && !allowed.includes(source)) continue
         const days = calculateRemainingDays(notice.deadline)
         if (days === null || days < 0 || days > REMINDER_WINDOW_DAYS) continue
-        const key = `${notice.id}:${notice.deadline}`
+        // Keep the date suffix for expiry and the exact legacy key for untimed records.
+        const time = notice.deadlineTime ? `:${notice.deadlineTime}` : ''
+        const key = `${deadlineItemKey(notice)}${time}:${notice.deadline}`
         if (tracked.has(key)) continue
         const text = `${notice.title} ${source} ${notice.aiSummary}`.toLocaleLowerCase()
         if (blocked.some((kw) => text.includes(kw))) continue
 
         const notification = sendNotification('NotifAI · DDL 提醒', {
-          body: `${notice.title}\n截止日期：${notice.deadline}`,
+          body: `${deadlineItemTitle(notice)}\n截止日期：${notice.deadline}${notice.deadlineTime ? '（北京时间）' : ''}`,
           tag: `${storageKey}:${key}`,
           onClick() {
             if (account.transitioning || (account.user?.id ?? null) !== accountId) return

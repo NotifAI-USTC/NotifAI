@@ -11,18 +11,27 @@ class PersonalTask {
     required this.noticeId,
     required this.title,
     this.due,
+    this.occurrenceId,
     this.done = false,
   });
   final String noticeId, title;
+  final String? occurrenceId;
   final CampusDue? due;
   final bool done;
 
-  String get key => jsonEncode([noticeId, title, due?.date, due?.time]);
+  String get key =>
+      jsonEncode([noticeId, title, due?.date, due?.time, ?occurrenceId]);
   String status(DateTime now) => done ? '已完成' : due?.stateAt(now) ?? '未设日期';
-  PersonalTask toggle() =>
-      PersonalTask(noticeId: noticeId, title: title, due: due, done: !done);
+  PersonalTask toggle() => PersonalTask(
+    noticeId: noticeId,
+    occurrenceId: occurrenceId,
+    title: title,
+    due: due,
+    done: !done,
+  );
   Map<String, Object?> toJson() => {
     'noticeId': noticeId,
+    'occurrenceId': ?occurrenceId,
     'title': title,
     'done': done,
     if (due != null) 'date': due!.date,
@@ -32,6 +41,9 @@ class PersonalTask {
     final r = validatedRecord(value);
     return PersonalTask(
       noticeId: validatedNoticeId(r['noticeId']),
+      occurrenceId: r['occurrenceId'] == null
+          ? null
+          : validatedOccurrenceId(r['occurrenceId']),
       title: r['title'] as String,
       done: r['done'] as bool,
       due: r['date'] == null
@@ -50,6 +62,7 @@ bool matchesSaved(Notice notice, String keyword, Iterable<String> tags) {
     notice.aiSummary,
     notice.targetAudience,
     notice.coreAction,
+    ...notice.deadlineOccurrences.map((stage) => stage.description),
     ...tags,
     ...notice.categories.map((c) => categoryNames[c] ?? c),
     ...notice.attachments.map((a) => a.name),

@@ -13,6 +13,11 @@ class ReminderPlan {
     required this.deadline,
     required this.notificationId,
     this.lastCrawl,
+    this.revision,
+    this.occurrenceId,
+    this.deadlineTime,
+    this.deadlineLabel,
+    this.audience,
     this.registration = ReminderRegistration.pending,
     this.failure,
     this.deadlineUnchecked = false,
@@ -24,6 +29,30 @@ class ReminderPlan {
   final String deadline;
   final int notificationId;
   final String? lastCrawl;
+  final int? revision;
+  final String? occurrenceId, deadlineTime, deadlineLabel, audience;
+  (String, String?) get key => (id, occurrenceId);
+  String get deadlineDescription => [
+    ?deadlineLabel,
+    ?audience,
+    deadline,
+    if (deadlineTime != null) '$deadlineTime 北京时间',
+  ].join(' · ');
+
+  ReminderPlan verified(Notice notice, DeadlineOccurrence? stage) =>
+      ReminderPlan(
+        id: id,
+        title: notice.title,
+        when: when,
+        deadline: deadline,
+        notificationId: notificationId,
+        lastCrawl: notice.lastCrawl ?? lastCrawl,
+        revision: notice.revision ?? revision,
+        occurrenceId: stage?.occurrenceId,
+        deadlineTime: stage?.time,
+        deadlineLabel: stage?.label,
+        audience: stage?.audience,
+      );
 
   // Registration is an observation of this device, never restored from disk.
   final ReminderRegistration registration;
@@ -49,6 +78,11 @@ class ReminderPlan {
     deadline: deadline,
     notificationId: notificationId,
     lastCrawl: lastCrawl,
+    revision: revision,
+    occurrenceId: occurrenceId,
+    deadlineTime: deadlineTime,
+    deadlineLabel: deadlineLabel,
+    audience: audience,
     registration: status,
     failure: error?.toString(),
     deadlineUnchecked: deadlineUnchecked,
@@ -75,7 +109,28 @@ class ReminderPlan {
     }
     final deadline = value['deadline'] as String;
     parseDateOnly(deadline);
+    final occurrenceId = value['occurrenceId'] == null
+        ? null
+        : validatedOccurrenceId(value['occurrenceId']);
+    final deadlineTime = validatedDeadlineTime(value['deadlineTime']);
+    final label = value['deadlineLabel'] == null
+        ? null
+        : validatedDeadlineText(value['deadlineLabel']);
+    final audience = value['audience'] == null
+        ? null
+        : validatedDeadlineText(value['audience']);
+    if (occurrenceId == null &&
+        (deadlineTime != null || label != null || audience != null)) {
+      throw const FormatException('本地提醒截止事项缺少 ID');
+    }
     return ReminderPlan(
+      occurrenceId: occurrenceId,
+      deadlineTime: deadlineTime,
+      deadlineLabel: label,
+      audience: audience,
+      revision: value['revision'] == null
+          ? null
+          : validatedCount(value['revision']),
       id: value['id'] as String,
       title: value['title'] as String,
       when: when.toLocal(),
@@ -92,27 +147,55 @@ class ReminderPlan {
     'deadline': deadline,
     'notificationId': notificationId,
     'lastCrawl': ?lastCrawl,
+    'revision': ?revision,
+    'occurrenceId': ?occurrenceId,
+    'deadlineTime': ?deadlineTime,
+    'deadlineLabel': ?deadlineLabel,
+    'audience': ?audience,
   };
 }
 
-/// Null means the time is eligible. Date-only deadlines end at local midnight
-/// following that date, regardless of UTC offset or daylight-saving changes.
+/// Last eligible instant; an unspecified time stays a civil day. Legacy plans
+/// use the device's local day. Structured dates and minutes are Beijing time.
+DateTime reminderLimit(
+  String deadline, {
+  String? time,
+  bool structured = false,
+}) {
+  final day = parseDateOnly(deadline);
+  if (time != null) {
+    validatedDeadlineTime(time);
+    return DateTime.parse('${deadline}T$time:00+08:00');
+  }
+  final next = structured
+      ? DateTime.utc(
+          day.year,
+          day.month,
+          day.day + 1,
+        ).subtract(const Duration(hours: 8))
+      : DateTime(day.year, day.month, day.day + 1);
+  return next.subtract(const Duration(microseconds: 1));
+}
+
 String? reminderTimeRejection({
   required String? deadline,
+  String? deadlineTime,
+  bool structured = false,
   required DateTime when,
   required DateTime now,
 }) {
   if (deadline == null) return '该通知没有已知截止日期，不能安排截止提醒';
   DateTime date;
   try {
-    date = parseDateOnly(deadline);
+    date = reminderLimit(deadline, time: deadlineTime, structured: structured);
   } on DataValidationException {
     return '通知截止日期无效';
   }
   if (!when.isAfter(now)) return '提醒时间必须晚于当前时间';
   if (when.isAfter(now.add(reminderHorizon))) return '仅支持安排未来 60 天内的本地提醒';
-  final end = DateTime(date.year, date.month, date.day + 1);
-  if (!when.isBefore(end)) return '提醒时间不能晚于截止日期';
+  if (when.isAfter(date)) {
+    return deadlineTime == null ? '提醒时间不能晚于截止日期' : '提醒时间不能晚于截止时刻（北京时间）';
+  }
   return null;
 }
 
@@ -128,7 +211,13 @@ bool shouldKeepLocalReminder(
     notificationEnabled &&
     permissionGranted &&
     importantIds.contains(plan.id) &&
-    reminderTimeRejection(deadline: plan.deadline, when: plan.when, now: now) ==
+    reminderTimeRejection(
+          deadline: plan.deadline,
+          deadlineTime: plan.deadlineTime,
+          structured: plan.occurrenceId != null,
+          when: plan.when,
+          now: now,
+        ) ==
         null;
 
 bool shouldKeepReminder(

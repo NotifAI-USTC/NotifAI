@@ -3,7 +3,8 @@
  */
 
 import type { NoticeItem } from '../types/notice'
-import { calculateRemainingDays } from './date'
+import { isUrgent } from './date'
+import { deadlinePoints } from './deadlines'
 
 // 标签关键词映射
 const TAG_KEYWORDS: Record<string, string[]> = {
@@ -83,13 +84,8 @@ export function recommendTags(notice: NoticeItem): string[] {
   }
 
   // 基于截止时间推荐紧急标签
-  if (notice.deadline) {
-    const diffDays = calculateRemainingDays(notice.deadline)
-    if (diffDays !== null && diffDays >= 0 && diffDays <= 3) {
-      if (!tags.includes('紧急')) {
-        tags.push('紧急')
-      }
-    }
+  if (!tags.includes('紧急') && deadlinePoints(notice).some((point) => isUrgent(point.date))) {
+    tags.push('紧急')
   }
 
   return tags

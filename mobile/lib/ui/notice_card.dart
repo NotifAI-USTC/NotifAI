@@ -29,6 +29,15 @@ class NoticeCard extends StatelessWidget {
     builder: (context, _) {
       final preferences = services.settings.value;
       final analysis = NoticeAnalysis(notice);
+      final stages = notice.deadlineOccurrences;
+      final stage = stages.isEmpty
+          ? null
+          : stages.where((item) => item.date == notice.deadline).firstOrNull ??
+                stages.first;
+      final deadline = stage?.date ?? notice.deadline;
+      final days = deadline == null
+          ? null
+          : remainingDays(deadline, beijing: stage != null);
       final important = preferences.importantIds.contains(notice.id);
       final starred = preferences.starredIds.contains(notice.id);
       final read = preferences.readIds.contains(notice.id);
@@ -125,13 +134,15 @@ class NoticeCard extends StatelessWidget {
                           ),
                         for (final category in notice.categories)
                           _Badge(text: categoryNames[category] ?? category),
-                        if (notice.deadline != null)
+                        if (deadline != null && days != null)
                           _Badge(
-                            text: deadlineLabel(notice.deadline!),
-                            urgent:
-                                remainingDays(notice.deadline!) >= 0 &&
-                                remainingDays(notice.deadline!) <= 3,
+                            text: deadlineLabel(
+                              deadline,
+                              beijing: stage != null,
+                            ),
+                            urgent: days >= 0 && days <= 3,
                           ),
+                        if (stage != null) _Badge(text: stage.description),
                         for (final tag
                             in preferences.customTags[notice.id] ?? <String>[])
                           _Badge(text: '#$tag'),

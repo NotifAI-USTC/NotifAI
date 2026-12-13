@@ -146,7 +146,11 @@ function remove() {
           <h3 class="text-title-medium">{{ draft.source }} · 通知安排</h3>
           <p v-for="action in draft.actions" :key="action">{{ action }}</p>
           <p v-if="!draft.deadlines.length">暂无明确截止日期，可手动设置个人截止。</p>
-          <div v-for="(point, index) in draft.deadlines" :key="index" class="mt-2">
+          <div
+            v-for="(point, index) in draft.deadlines"
+            :key="point.occurrenceId ?? index"
+            class="mt-2"
+          >
             <strong>{{ point.date }} {{ point.time }} · {{ point.label }}</strong>
             <p v-if="point.audience">适用：{{ point.audience }}</p>
             <details v-if="point.evidence">

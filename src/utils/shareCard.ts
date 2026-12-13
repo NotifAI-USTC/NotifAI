@@ -1,6 +1,7 @@
 import QRCode from 'qrcode'
 import type { NoticeItem } from '../types/notice'
 import { buildNoticeUrl } from './appUrl'
+import { deadlinePoints, deadlineText } from './deadlines'
 import { singleLine } from './noticeExport'
 import { assertNoticeId } from './validation'
 
@@ -13,7 +14,9 @@ export async function createShareCard(notice: NoticeItem): Promise<string> {
   })
   const canvas = document.createElement('canvas')
   canvas.width = 1080
-  canvas.height = 1080
+  const deadlines = deadlinePoints(notice)
+  const extra = Math.max(0, deadlines.length - 1) * 64
+  canvas.height = 1080 + extra
   const ctx = canvas.getContext('2d')
   if (!ctx) throw new Error('无法生成图片')
   const ink = '#142346'
@@ -45,17 +48,15 @@ export async function createShareCard(notice: NoticeItem): Promise<string> {
   paragraph(notice.coreAction || notice.aiSummary, 510, 56, 3)
   ctx.fillStyle = blue
   ctx.font = 'bold 46px sans-serif'
-  ctx.fillText(
-    notice.deadline ? `截止  ${singleLine(notice.deadline)}` : '请以原文为准',
-    72,
-    736,
-    936,
-  )
+  if (!deadlines.length) ctx.fillText('请以原文为准', 72, 736, 936)
+  deadlines.forEach((point, index) => {
+    ctx.fillText(`截止  ${singleLine(deadlineText(point))}`, 72, 736 + index * 64, 936)
+  })
   ctx.fillStyle = ink
   ctx.font = '34px sans-serif'
-  ctx.fillText(singleLine(notice.source, 18), 72, 882, 650)
+  ctx.fillText(singleLine(notice.source, 18), 72, 882 + extra, 650)
   ctx.font = '30px sans-serif'
-  ctx.fillText(`${notice.publishDate ?? ''}   扫码查看最新通知与原文`, 72, 962, 650)
-  ctx.drawImage(qr, 764, 780)
+  ctx.fillText(`${notice.publishDate ?? ''}   扫码查看最新通知与原文`, 72, 962 + extra, 650)
+  ctx.drawImage(qr, 764, 780 + extra)
   return canvas.toDataURL('image/png')
 }

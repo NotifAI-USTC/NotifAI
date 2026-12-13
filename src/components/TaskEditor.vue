@@ -10,11 +10,7 @@ const props = defineProps<{ notice: NoticeItem }>()
 const agenda = useAgenda()
 const snackbar = useSnackbar()
 const editor = ref<InstanceType<typeof AgendaEditor>>()
-const task = computed(() =>
-  agenda.snapshot.tasks.find(
-    (item) => item.noticeId === (props.notice.canonicalId ?? props.notice.id),
-  ),
-)
+const task = computed(() => agenda.snapshot.tasks.find((item) => item.noticeId === props.notice.id))
 watch(
   () => props.notice.id,
   () => editor.value?.close(),

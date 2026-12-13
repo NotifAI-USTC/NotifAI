@@ -1,6 +1,7 @@
 import { computed, onMounted, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { useUserSettingsStore } from '../stores/userSettings'
 import type { NoticeItem } from '../types/notice'
+import { comparePoints, deadlinePoints, deadlineUid } from '../utils/deadlines'
 import { formatLocalDate, shiftLocalDays } from '../utils/date'
 import { getAgendaChanges } from '../utils/agendaChanges'
 import { noticeDates, sameDates } from '../utils/agenda'
@@ -31,12 +32,40 @@ export function useAgendaBrief() {
     agenda.snapshot.tasks.filter((task) => !task.hidden && !task.completedAt),
   )
   const due = computed(() =>
-    active.value.filter((task) => {
-      const end = shiftLocalDays(today.value, 1)!
-      return (
-        (task.personalDate && task.personalDate <= end) || task.deadlines.some((d) => d.date <= end)
-      )
-    }),
+    active.value
+      .flatMap((task) => {
+        const end = shiftLocalDays(today.value, 1)!
+        const rows = task.deadlines.flatMap((point, index) =>
+          point.date <= end
+            ? [
+                {
+                  task,
+                  key: `${task.id}:due:${point.occurrenceId ?? index}`,
+                  point,
+                },
+              ]
+            : [],
+        )
+        if (task.personalDate && task.personalDate <= end)
+          rows.push({
+            task,
+            key: `${task.id}:personal`,
+            point: {
+              date: task.personalDate,
+              label: '个人截止',
+              time: '',
+              audience: '',
+              evidence: '',
+            },
+          })
+        return rows
+      })
+      .sort(
+        (a, b) =>
+          a.point.date.localeCompare(b.point.date) ||
+          (a.point.time || '24:00').localeCompare(b.point.time || '24:00') ||
+          a.key.localeCompare(b.key),
+      ),
   )
   const changed = computed(() => active.value.filter((task) => task.proposed))
   const followed = computed(() => {
@@ -50,7 +79,7 @@ export function useAgendaBrief() {
       linked.value,
     ]) {
       for (const notice of list) {
-        const id = notice.canonicalId ?? notice.id
+        const id = notice.id
         if (tasks.has(id)) continue
         if (
           !settings.isStarred(notice.id) &&
@@ -74,9 +103,18 @@ export function useAgendaBrief() {
   )
   const upcoming = computed(() => {
     const end = shiftLocalDays(today.value, 1)!
-    return followed.value.filter(
-      (n) => n.deadline && n.deadline >= today.value && n.deadline <= end,
-    )
+    return followed.value
+      .flatMap((notice) =>
+        deadlinePoints(notice)
+          .filter((point) => point.date >= today.value && point.date <= end)
+          .map((point) => ({
+            id: notice.id,
+            title: notice.title,
+            point,
+            key: deadlineUid(notice.id, point.occurrenceId),
+          })),
+      )
+      .sort((a, b) => comparePoints(a.point, b.point) || a.id.localeCompare(b.id))
   })
   const updates = computed(() => {
     const stored = agenda.snapshot.updates
@@ -88,12 +126,12 @@ export function useAgendaBrief() {
           (time) => localDay(time) === today.value,
         )
       ) {
-        ids.add(notice.canonicalId ?? notice.id)
+        ids.add(notice.id)
       }
     }
     const items = new Map<string, string>()
     for (const notice of followed.value) {
-      const id = notice.canonicalId ?? notice.id
+      const id = notice.id
       if (ids.has(id)) items.set(id, notice.title)
     }
     for (const task of active.value) {
@@ -122,9 +160,7 @@ export function useAgendaBrief() {
     const latest = new Map<string, NoticeItem>()
     const unverified = new Set<string>()
     const sourceFilters =
-      settings.subscriptionMode === 'custom'
-        ? { sources: settings.effectiveSubscribedDepts }
-        : {}
+      settings.subscriptionMode === 'custom' ? { sources: settings.effectiveSubscribedDepts } : {}
     const filters = {
       ...sourceFilters,
       light: true,
@@ -223,10 +259,17 @@ export function useAgendaBrief() {
         const { dates, reliable } = noticeDates(notice)
         const confirmedEmpty =
           notice.analysisStatus === 'completed' &&
-          Array.isArray(notice.analysisDetails?.deadlines) &&
-          notice.analysisDetails.deadlines.length === 0
+          (notice.deadlineOccurrences?.length === 0 ||
+            (Array.isArray(notice.analysisDetails?.deadlines) &&
+              notice.analysisDetails.deadlines.length === 0))
+        // Older light responses cannot prove the removal of any known phase.
+        const missingStages =
+          notice.deadlineOccurrences === undefined &&
+          (task.deadlines.some((point) => point.occurrenceId) ||
+            task.proposed?.some((point) => point.occurrenceId))
         if (
           !reliable ||
+          missingStages ||
           (!dates.length && !confirmedEmpty && (task.deadlines.length || task.proposed))
         ) {
           unverified.add(task.noticeId)

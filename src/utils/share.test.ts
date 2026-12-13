@@ -9,7 +9,7 @@ import {
   generateGroupText,
   shareNotice,
 } from './share'
-import { favoritesMarkdown, noticeEvent } from './noticeExport'
+import { favoritesMarkdown, noticeEvents } from './noticeExport'
 import { buildMonthIcs } from './ics'
 
 const notice: NoticeItem = {
@@ -81,15 +81,15 @@ describe('public notice formats', () => {
   })
 
   it('uses calendar-compatible UIDs, preferring a valid deadline, then publication, never today', () => {
-    const entry = noticeEvent({ ...event, title: '公告\r\nEND:VEVENT' })!
+    const entry = noticeEvents({ ...event, title: '公告\r\nEND:VEVENT' })[0]!
     const ics = buildMonthIcs([entry, entry]).replaceAll('\r\n ', '')
     expect(ics).toContain('UID:notice-1-deadline@notifai')
     expect(ics).toContain('DTSTART;VALUE=DATE:20260910')
     expect(ics).toContain(event.originUrl)
     expect(ics.match(/\r\nEND:VEVENT/g)).toHaveLength(1)
     expect(ics).not.toMatch(/私密备注|不导出正文|隐私数据/)
-    expect(noticeEvent(notice)?.start).toBe(notice.publishDate)
-    expect(noticeEvent({ ...notice, deadline: '2026-02-30', publishDate: null })).toBeNull()
+    expect(noticeEvents(notice)[0]?.start).toBe(notice.publishDate)
+    expect(noticeEvents({ ...notice, deadline: '2026-02-30', publishDate: null })).toEqual([])
   })
 })
 

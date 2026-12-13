@@ -118,6 +118,40 @@ describe('useForegroundDdlReminder', () => {
     expect(BrowserNotification.created).toHaveLength(1)
   })
 
+  it('notifies once per stage and time, including same-day rescheduling across reloads', async () => {
+    vi.spyOn(window, 'focus').mockImplementation(() => {})
+    const morning = deadline({
+      occurrenceId: 'a'.repeat(32),
+      deadlineLabel: '登记',
+      deadlineTime: '09:30',
+    })
+    const afternoon = deadline({
+      occurrenceId: 'b'.repeat(32),
+      deadlineLabel: '交表',
+      deadlineTime: '16:30',
+    })
+    mocks.fetchDeadlineNotices.mockResolvedValue({ items: [afternoon, morning], total: 2 })
+    const wrapper = mount(Harness)
+    await flushPromises()
+    expect(BrowserNotification.created.map((n) => n.options.body)).toEqual([
+      expect.stringContaining('09:30 · 登记'),
+      expect.stringContaining('16:30 · 交表'),
+    ])
+    wrapper.unmount()
+    mocks.fetchDeadlineNotices.mockResolvedValue({
+      items: [morning, { ...afternoon, deadlineTime: '17:30' }],
+      total: 2,
+    })
+    mount(Harness)
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(interval)
+    expect(BrowserNotification.created).toHaveLength(3)
+    const latest = BrowserNotification.created[2]
+    expect(latest.options.body).toContain('17:30 · 交表')
+    expect(new Set(BrowserNotification.created.map((n) => n.options.tag)).size).toBe(3)
+    latest.onclick?.()
+    expect(mocks.push).toHaveBeenCalledWith({ name: 'Detail', params: { id: 'notice-1' } })
+  })
   it('treats empty custom as all but never widens unavailable subscriptions', async () => {
     store.effectiveSubscribedDepts = []
     mount(Harness)

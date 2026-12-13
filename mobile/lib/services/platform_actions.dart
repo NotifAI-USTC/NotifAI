@@ -12,6 +12,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../data/models.dart';
 import '../state/user_settings.dart';
+import '../ui/deadline_picker.dart';
 import 'ics.dart';
 import 'runtime_platform.dart';
 
@@ -82,7 +83,10 @@ class PlatformActions {
     '【摘要】${notice.aiSummary}',
     '【来源】${notice.source}',
     '【发布时间】${publishDateLabel(notice.publishDate)}',
-    if (notice.deadline != null) '【截止】${notice.deadline}',
+    if (notice.deadlineOccurrences.isNotEmpty)
+      for (final stage in notice.deadlineOccurrences) '【截止】${stage.description}'
+    else if (notice.deadline != null)
+      '【截止】${notice.deadline}',
     '',
     '【链接】${_noticeUrl(notice)}',
   ].join('\n');
@@ -151,7 +155,7 @@ class PlatformActions {
                 (_ShareAction.content, Icons.content_copy, '复制通知内容'),
                 (_ShareAction.text, Icons.text_snippet_outlined, '复制分享文本'),
                 (_ShareAction.qr, Icons.qr_code_2, '显示二维码'),
-                if (notice.deadline != null || notice.publishDate != null)
+                if (notice.hasDeadline || notice.publishDate != null)
                   (
                     _ShareAction.calendar,
                     Icons.event_available_outlined,
@@ -172,6 +176,11 @@ class PlatformActions {
     if (action == null || !context.mounted) return;
     switch (action) {
       case _ShareAction.calendar:
+        final stages = notice.deadlineOccurrences;
+        final stage = stages.length > 1
+            ? await pickDeadline(context, stages)
+            : stages.firstOrNull;
+        if (stage == null && stages.isNotEmpty) return;
         await addCalendarEvent(
           CalendarEntry(
             id: notice.id,
@@ -179,8 +188,11 @@ class PlatformActions {
             source: notice.source,
             publishDate: notice.publishDate,
             deadline: notice.deadline,
+            deadlineOccurrences: stages,
+            revision: notice.revision,
           ),
-          date: notice.deadline ?? notice.publishDate!,
+          date: stage?.date ?? notice.deadline ?? notice.publishDate!,
+          occurrenceId: stage?.occurrenceId,
         );
         return;
       case _ShareAction.system:
@@ -198,7 +210,11 @@ class PlatformActions {
             '',
             '来源: ${notice.source}',
             '发布时间: ${publishDateLabel(notice.publishDate)}',
-            if (notice.deadline != null) '截止日期: ${notice.deadline}',
+            if (notice.deadlineOccurrences.isNotEmpty)
+              for (final stage in notice.deadlineOccurrences)
+                '截止事项: ${stage.description}'
+            else if (notice.deadline != null)
+              '截止日期: ${notice.deadline}',
           ].join('\n'),
         );
       case _ShareAction.text:
@@ -367,19 +383,39 @@ class PlatformActions {
     return bytes.takeBytes();
   }
 
-  /// Opens an editable all-day draft. Never reports a save on dismissal.
+  /// Native drafts only support all-day events. Preserve explicit instants via
+  /// single-event ICS rather than silently dropping the minute or a sibling.
   Future<void> addCalendarEvent(
     CalendarEntry entry, {
     required String date,
+    String? occurrenceId,
   }) async {
+    final matches = entry.events().where(
+      (event) =>
+          event.date == date &&
+          (occurrenceId == null ||
+              event.occurrence?.occurrenceId == occurrenceId),
+    );
     if (!isValidNoticeId(entry.id) ||
         entry.title.trim().isEmpty ||
-        (date != entry.deadline && date != entry.publishDate)) {
-      throw const PlatformActionException('日历事项无效');
+        matches.length != 1) {
+      throw const PlatformActionException('日历事项无效或未指定截止阶段');
     }
+    final event = matches.single;
+    final stage = event.occurrence;
     final day = parseDateOnly(date);
-    final deadline = date == entry.deadline;
-    final title = '${deadline ? '截止' : '发布'} · ${entry.title.trim()}';
+    final title = [
+      event.deadline ? '截止' : '发布',
+      ?stage?.label,
+      ?stage?.audience,
+      entry.title.trim(),
+    ].join(' · ');
+    Future<void> exportOne() => exportCalendar(
+      [stage == null ? entry : entry.deadlinesOnly(selected: stage)],
+      rangeStart: date,
+      rangeEnd: date,
+    );
+    if (stage?.time != null) return exportOne();
     try {
       await const MethodChannel('notifai/desktop').invokeMethod<void>(
         'calendar',
@@ -391,12 +427,12 @@ class PlatformActions {
         },
       );
     } on MissingPluginException {
-      await exportCalendar([entry], rangeStart: date, rangeEnd: date);
+      await exportOne();
     } on PlatformException catch (error) {
       if (error.code != 'unavailable') {
         throw const PlatformActionException('无法打开系统日历，请检查设备日历设置');
       }
-      await exportCalendar([entry], rangeStart: date, rangeEnd: date);
+      await exportOne();
     }
   }
 

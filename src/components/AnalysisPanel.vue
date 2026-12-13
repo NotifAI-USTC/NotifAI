@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { NoticeItem } from '../types/notice'
+import { deadlinePoints, deadlineText } from '../utils/deadlines'
 import { parseLocalDate } from '../utils/date'
 
 const props = defineProps<{ notice: NoticeItem }>()
@@ -56,7 +57,16 @@ function events(value: unknown) {
     ]
   })
 }
-const deadlines = computed(() => events(details.value?.deadlines))
+const deadlines = computed(() =>
+  props.notice.deadlineOccurrences?.length
+    ? deadlinePoints(props.notice).map((point) => ({
+        key: point.occurrenceId ?? point.date,
+        text: deadlineText(point),
+      }))
+    : events(props.notice.deadlineOccurrences ? undefined : details.value?.deadlines).map(
+        (text) => ({ key: text, text }),
+      ),
+)
 const schedule = computed(() => events(details.value?.eventTimes))
 const evidence = computed(() =>
   strings(details.value?.evidence).filter((text) => props.notice.cleanContent.includes(text)),
@@ -73,8 +83,8 @@ const evidence = computed(() =>
         {{ notice.aiSummary }}
       </p>
       <template v-if="deadlines.length">
-        <p v-for="line in deadlines" :key="line" class="text-error font-weight-bold">
-          截止 · {{ line }}
+        <p v-for="line in deadlines" :key="line.key" class="text-error font-weight-bold">
+          截止 · {{ line.text }}
         </p>
       </template>
       <p v-else-if="notice.deadline" class="text-error font-weight-bold">

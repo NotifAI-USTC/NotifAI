@@ -121,6 +121,26 @@ void main() {
     expect(calendar.truncated, isTrue);
     expect(calendar.nextCursor, isNotEmpty);
     expect(calendar.total, 2);
+    final stages = (_body('stages')['items'] as List)
+        .map(DeadlineEntry.fromJson)
+        .toList();
+    final multi = CalendarResult.fromJson(_body('stageCalendar'))
+        .entries
+        .single;
+    expect(stages.map((item) => item.id), ['course', 'course']);
+    expect(stages.map((item) => item.key).toSet(), hasLength(2));
+    expect(stages.map((item) => item.deadlineTime), ['17:00', null]);
+    expect(DeadlineEntry.compare(stages.first, stages.last), lessThan(0));
+    expect(multi.deadline, '2026-11-09');
+    expect(multi.deadlineOccurrences.map((item) => item.label), [
+      '报名',
+      '材料提交',
+      '院系审核',
+    ]);
+    expect(
+      multi.deadlineOccurrences.skip(1).map((item) => item.occurrenceId),
+      stages.map((item) => item.occurrenceId),
+    );
     expect(
       (_body('deadlines')['items'] as List)
           .map(DeadlineEntry.fromJson)

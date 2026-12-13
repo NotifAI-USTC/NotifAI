@@ -3,8 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DeadlineItem } from '../types/notice'
 import DdlNoticeBar from './DdlNoticeBar.vue'
 
+const push = vi.hoisted(() => vi.fn())
 vi.mock('vue-router', () => ({
-  useRouter: () => ({ push: vi.fn() }),
+  useRouter: () => ({ push }),
 }))
 
 function mountBar(notices: DeadlineItem[]) {
@@ -81,6 +82,21 @@ describe('DdlNoticeBar', () => {
     expect(titles.join()).not.toContain('远期通知')
   })
 
+  it('orders the same notice by stage time and opens its original ID on mobile', async () => {
+    setViewport(390)
+    const wrapper = mountBar([
+      makeNotice({ occurrenceId: 'a'.repeat(32), deadlineTime: '17:00', deadlineLabel: '交表' }),
+      makeNotice({ occurrenceId: 'b'.repeat(32), deadlineTime: '09:00', deadlineLabel: '登记' }),
+    ])
+    const slides = wrapper.findAll('.ddl-notice-bar__slide')
+    expect(slides.map((slide) => slide.text())).toEqual([
+      expect.stringContaining('09:00 · 登记'),
+      expect.stringContaining('17:00 · 交表'),
+    ])
+    await slides[1].trigger('click')
+    expect(push).toHaveBeenCalledWith({ name: 'Detail', params: { id: 'notice-1' } })
+    wrapper.unmount()
+  })
   it('keeps the desktop label and slide group', () => {
     const wrapper = mountBar([
       makeNotice({ id: 'today', title: '今天截止', deadline: '2026-08-05' }),

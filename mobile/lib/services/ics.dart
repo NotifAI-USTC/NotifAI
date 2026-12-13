@@ -55,7 +55,6 @@ String buildCalendarIcs(
   ];
   final emitted = <String>{};
   for (final entry in entries) {
-    final publishDate = entry.publishDate;
     final modified = entry.updatedAt == null
         ? null
         : DateTime.parse(entry.updatedAt!).toUtc();
@@ -65,29 +64,46 @@ String buildCalendarIcs(
                 entry.revision ??
                 snapshot.difference(DateTime.utc(2000)).inSeconds)
             .clamp(0, 2147483647);
-    final dates = <(String, String)>[
-      if (publishDate != null && publishDate != entry.deadline)
-        ('publish', publishDate),
-      if (entry.deadline != null) ('deadline', entry.deadline!),
-    ];
-    for (final (kind, value) in dates) {
+    for (final event in entry.events()) {
+      final value = event.date;
       final date = parseDateOnly(value);
       if (date.isBefore(start) || date.isAfter(end)) continue;
+      final stage = event.occurrence;
+      final kind = !event.deadline
+          ? 'publish'
+          : stage == null
+          ? 'deadline'
+          : 'deadline-${stage.occurrenceId}';
       final uid = '${entry.id}-$kind@notifai';
       if (!emitted.add(uid)) continue;
-      // Construct the following civil date instead of adding 24 hours across DST.
-      final nextDate = DateTime(date.year, date.month, date.day + 1);
-      final deadline = kind == 'deadline';
+      final instant = stage?.instant;
+      final summary = [
+        event.deadline ? '截止' : '发布',
+        ?stage?.label,
+        entry.title,
+      ].join(' · ');
+      final description = [
+        '来源: ${entry.source}',
+        if (stage != null)
+          '截止事项: ${stage.description}'
+        else
+          '${event.deadline ? '截止日期' : '发布日期'}: $value',
+      ].join('\n');
       lines.addAll([
         'BEGIN:VEVENT',
         'UID:${_escape(uid)}',
         'DTSTAMP:$stamp',
         'LAST-MODIFIED:${utcStamp(modified ?? snapshot)}',
         'SEQUENCE:$sequence',
-        'DTSTART;VALUE=DATE:${value.replaceAll('-', '')}',
-        'DTEND;VALUE=DATE:${dateOnly(nextDate).replaceAll('-', '')}',
-        'SUMMARY:${_escape('${deadline ? '截止' : '发布'} · ${entry.title}')}',
-        'DESCRIPTION:${_escape('来源: ${entry.source}\n${deadline ? '截止日期' : '发布日期'}: $value')}',
+        if (instant != null) ...[
+          'DTSTART:${utcStamp(instant)}',
+          'DTEND:${utcStamp(instant.add(const Duration(minutes: 1)))}',
+        ] else ...[
+          'DTSTART;VALUE=DATE:${value.replaceAll('-', '')}',
+          'DTEND;VALUE=DATE:${dateOnly(DateTime(date.year, date.month, date.day + 1)).replaceAll('-', '')}',
+        ],
+        'SUMMARY:${_escape(summary)}',
+        'DESCRIPTION:${_escape(description)}',
         'TRANSP:TRANSPARENT',
         'END:VEVENT',
       ]);

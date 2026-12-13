@@ -242,6 +242,73 @@ function mountBrief() {
   })
 }
 describe('current notice reconciliation', () => {
+  const morning = {
+    occurrenceId: '1'.repeat(32),
+    date: day,
+    time: '09:00',
+    label: '登记',
+    audience: null,
+  }
+  const evening = { ...morning, occurrenceId: '2'.repeat(32), time: '19:00', label: '确认' }
+  const staged = notice({
+    canonicalId: 'not-a-route',
+    deadline: '2026-01-01',
+    deadlineOccurrences: [evening, morning],
+  })
+
+  it('orders each followed phase, then counts only the linked task stages in the brief', async () => {
+    api.list.mockResolvedValue({ items: [staged] })
+    api.batch.mockResolvedValue({ items: [staged], missing: [] })
+    const wrapper = mountBrief()
+    await flushPromises()
+    expect(wrapper.vm.upcoming.map((n) => [n.id, n.point.time])).toEqual([
+      ['entry', '09:00'],
+      ['entry', '19:00'],
+    ])
+    const agenda = useAgenda()
+    const task = newTask(staged)
+    agenda.save(task, agenda.scope)
+    await wrapper.vm.refresh()
+    expect(wrapper.vm.upcoming).toEqual([])
+    expect(wrapper.vm.due.map((row) => [row.task.noticeId, row.point.time])).toEqual([
+      ['entry', '09:00'],
+      ['entry', '19:00'],
+    ])
+    expect(wrapper.vm.changed).toEqual([])
+    expect(wrapper.vm.updates).toEqual([{ id: 'entry', title: '选课' }])
+  })
+
+  it('preserves the old arrangement until a same-day time change is accepted, even when the next response is legacy', async () => {
+    const agenda = useAgenda()
+    const task = newTask(staged)
+    agenda.save(task, agenda.scope)
+    const moved = { ...evening, time: '20:00' }
+    api.batch.mockResolvedValueOnce({
+      items: [{ ...staged, deadlineOccurrences: [morning, moved] }],
+      missing: [],
+    })
+    const wrapper = mountBrief()
+    await flushPromises()
+    expect(wrapper.vm.changed[0]).toMatchObject({
+      deadlines: [{ time: '09:00' }, { time: '19:00' }],
+      proposed: [{ time: '09:00' }, { time: '20:00', occurrenceId: evening.occurrenceId }],
+    })
+    await wrapper.vm.refresh()
+    expect(wrapper.vm.pendingChecks.has('entry')).toBe(true)
+    expect(wrapper.vm.changed[0].proposed?.[1].time).toBe('20:00')
+  })
+
+  it('reports a single phase audience change with unchanged dates', async () => {
+    const agenda = useAgenda()
+    agenda.save(newTask(notice({ deadlineOccurrences: [morning] })), agenda.scope)
+    api.batch.mockResolvedValue({
+      items: [notice({ deadlineOccurrences: [{ ...morning, audience: '研究生' }] })],
+      missing: [],
+    })
+    const wrapper = mountBrief()
+    await flushPromises()
+    expect(wrapper.vm.changed[0].proposed?.[0].audience).toBe('研究生')
+  })
   it('follows numeric pages but proposes only the latest batch date, retaining edits made while in flight', async () => {
     const agenda = useAgenda()
     const task = newTask(notice())

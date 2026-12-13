@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:notifai_mobile/data/models.dart';
@@ -99,6 +101,44 @@ void main() {
     repo.empty = true;
     await bridge.refreshWidget();
     expect(updates, ['2028-02-29', '']);
+  });
+
+  test('系统日历不把指定时刻变成全天，也不偷带同日的其他阶段', () async {
+    final actions = PlatformActions.forHarmonyOS(webBaseUrl: web);
+    final id = 'd' * 32;
+    const date = '2028-02-29';
+    final entry = CalendarEntry(
+      id: 'exam',
+      title: '考试',
+      source: '教务处',
+      publishDate: date,
+      deadline: date,
+      deadlineOccurrences: [
+        DeadlineOccurrence(occurrenceId: 'e' * 32, label: '笔试', date: date),
+        DeadlineOccurrence(
+          occurrenceId: id,
+          label: '面试',
+          date: date,
+          time: '15:10',
+        ),
+      ],
+    );
+    const files = MethodChannel('notifai/platform_actions');
+    addTearDown(() => messenger.setMockMethodCallHandler(files, null));
+    late String ics;
+    messenger.setMockMethodCallHandler(files, (call) async {
+      ics = utf8.decode((call.arguments as Map)['bytes'] as List<int>);
+      return null;
+    });
+    await expectLater(
+      actions.addCalendarEvent(entry, date: date),
+      throwsA(isA<PlatformActionException>()),
+    );
+    await actions.addCalendarEvent(entry, date: date, occurrenceId: id);
+    expect(ics, contains('UID:exam-deadline-$id@notifai'));
+    expect(ics, contains('DTSTART:20280229T071000Z'));
+    expect(ics, isNot(contains('笔试')));
+    expect('BEGIN:VEVENT'.allMatches(ics), hasLength(1));
   });
 
   test('日历只传选中的全天事项及排他结束日，无法打开时备选单项 ICS', () async {

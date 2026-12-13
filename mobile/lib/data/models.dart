@@ -140,9 +140,12 @@ String? _optionalDate(Object? value) {
   return _date(trimmed);
 }
 
-int remainingDays(String deadline, {DateTime? now}) {
+int remainingDays(String deadline, {DateTime? now, bool beijing = false}) {
   final end = parseDateOnly(deadline);
-  final today = (now ?? DateTime.now()).toLocal();
+  final instant = now ?? DateTime.now();
+  final today = beijing
+      ? instant.toUtc().add(const Duration(hours: 8))
+      : instant.toLocal();
   return DateTime.utc(
     end.year,
     end.month,
@@ -150,8 +153,8 @@ int remainingDays(String deadline, {DateTime? now}) {
   ).difference(DateTime.utc(today.year, today.month, today.day)).inDays;
 }
 
-String deadlineLabel(String deadline) {
-  final days = remainingDays(deadline);
+String deadlineLabel(String deadline, {bool beijing = false}) {
+  final days = remainingDays(deadline, beijing: beijing);
   return days < 0
       ? '已过期'
       : days == 0
@@ -298,6 +301,93 @@ const noticeSortNames = {
   'deadline': '截止日期',
 };
 
+String validatedOccurrenceId(Object? value) {
+  if (value is! String || !RegExp(r'^[0-9a-f]{32}$').hasMatch(value)) {
+    throw const DataValidationException('截止事项 ID 无效');
+  }
+  return value;
+}
+
+String? validatedDeadlineTime(Object? value) {
+  if (value == null) return null;
+  if (value is! String ||
+      !RegExp(r'^(?:[01]\d|2[0-3]):[0-5]\d$').hasMatch(value)) {
+    throw const DataValidationException('截止时刻必须是 HH:mm');
+  }
+  return value;
+}
+
+String validatedDeadlineText(Object? value) {
+  if (value is! String || value.trim().isEmpty || value.runes.length > 320) {
+    throw const DataValidationException('截止事项名称或对象无效');
+  }
+  return value;
+}
+
+/// A Beijing civil date is not an instant unless the source supplies a time.
+class DeadlineOccurrence {
+  const DeadlineOccurrence({
+    required this.occurrenceId,
+    required this.label,
+    required this.date,
+    this.time,
+    this.audience,
+  });
+  final String occurrenceId, label, date;
+  final String? time, audience;
+  String get description =>
+      [label, ?audience, date, if (time != null) '$time 北京时间'].join(' · ');
+  DateTime? get instant =>
+      time == null ? null : DateTime.parse('${date}T$time:00+08:00');
+
+  factory DeadlineOccurrence.fromJson(Object? value) {
+    final r = validatedRecord(value);
+    const keys = {'occurrenceId', 'label', 'date', 'time', 'audience'};
+    if (r.length != keys.length || !keys.every(r.containsKey)) {
+      throw const DataValidationException('截止事项字段无效');
+    }
+    final date = _text(r['date'], '截止日期', 10);
+    parseDateOnly(date);
+    return DeadlineOccurrence(
+      occurrenceId: validatedOccurrenceId(r['occurrenceId']),
+      label: validatedDeadlineText(r['label']),
+      date: date,
+      time: validatedDeadlineTime(r['time']),
+      audience: r['audience'] == null
+          ? null
+          : validatedDeadlineText(r['audience']),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'occurrenceId': occurrenceId,
+    'label': label,
+    'date': date,
+    'time': time,
+    'audience': audience,
+  };
+}
+
+// Keep absence distinct from a complete empty projection, even through cache
+// round trips. A legacy server cannot confirm deletion of a specific stage.
+List<DeadlineOccurrence>? _parseDeadlines(Map<String, dynamic> row) {
+  if (!row.containsKey('deadlineOccurrences')) return null;
+  final raw = row['deadlineOccurrences'];
+  if (raw is! List || raw.length > 20) {
+    throw const DataValidationException('截止事项必须是至多 20 项的数组');
+  }
+  final ids = <String>{};
+  final result = <DeadlineOccurrence>[];
+  for (final item in raw) {
+    final occurrence = DeadlineOccurrence.fromJson(item);
+    if (!ids.add(occurrence.occurrenceId)) {
+      throw const DataValidationException('截止事项 ID 重复');
+    }
+    result.add(occurrence);
+  }
+  return result;
+}
+
 class Notice {
   Notice({
     required this.id,
@@ -310,6 +400,7 @@ class Notice {
     required this.originUrl,
     this.cleanContent = '',
     this.deadline,
+    List<DeadlineOccurrence>? deadlineOccurrences,
     this.contentType,
     this.firstSeen,
     this.lastCrawl,
@@ -326,7 +417,16 @@ class Notice {
     List<String> categories = const [],
     List<NoticeAttachment> attachments = const [],
   }) : categories = List.unmodifiable(categories),
-       attachments = List.unmodifiable(attachments);
+       attachments = List.unmodifiable(attachments),
+       hasDeadlineProjection = deadlineOccurrences != null,
+       deadlineOccurrences = deadlineOccurrences == null
+           ? const []
+           : List.unmodifiable(deadlineOccurrences);
+  final List<DeadlineOccurrence> deadlineOccurrences;
+  final bool hasDeadlineProjection;
+  bool get hasDeadline => deadlineOccurrences.isNotEmpty || deadline != null;
+  DeadlineOccurrence? occurrence(String id) =>
+      deadlineOccurrences.where((item) => item.occurrenceId == id).firstOrNull;
   final String id,
       title,
       source,
@@ -372,6 +472,7 @@ class Notice {
       contentType: _contentType(r['contentType']),
       aiSummary: _optionalText(r['aiSummary'], 10000),
       deadline: r['deadline'] == null ? null : _date(r['deadline']),
+      deadlineOccurrences: _parseDeadlines(r),
       targetAudience: _optionalText(r['targetAudience'], 2000),
       coreAction: _optionalText(r['coreAction'], 2000),
       originUrl: _originUrl(r['originUrl']),
@@ -412,6 +513,10 @@ class Notice {
     'contentType': contentType,
     'aiSummary': aiSummary,
     'deadline': deadline,
+    if (hasDeadlineProjection)
+      'deadlineOccurrences': deadlineOccurrences
+          .map((item) => item.toJson())
+          .toList(),
     'targetAudience': targetAudience,
     'coreAction': coreAction,
     'originUrl': originUrl,
@@ -572,6 +677,7 @@ class CalendarEntry {
     required this.source,
     required this.publishDate,
     this.deadline,
+    this._deadlineOccurrences = const [],
     this.contentType,
     this.sourceId,
     this.revision,
@@ -580,6 +686,47 @@ class CalendarEntry {
   final String id, title, source;
   final String? publishDate, deadline, contentType, sourceId, updatedAt;
   final int? revision;
+  final List<DeadlineOccurrence> _deadlineOccurrences;
+  List<DeadlineOccurrence> get deadlineOccurrences => _deadlineOccurrences;
+
+  // Publish once, unless a visible deadline on that day already represents it.
+  // Never merge two deadlines, even when their date and minute coincide.
+  Iterable<CalendarEvent> events({bool deadlineOnly = false}) sync* {
+    var publication = deadlineOnly ? null : publishDate;
+    final stages = deadlineOccurrences;
+    if (stages.isNotEmpty) {
+      for (final occurrence in stages) {
+        final published = publication == occurrence.date;
+        if (published) publication = null;
+        yield CalendarEvent(
+          occurrence.date,
+          published: published,
+          deadline: true,
+          occurrence: occurrence,
+        );
+      }
+    } else if (deadline case final day?) {
+      final published = publication == day;
+      if (published) publication = null;
+      yield CalendarEvent(day, published: published, deadline: true);
+    }
+    if (publication != null) {
+      yield CalendarEvent(publication, published: true, deadline: false);
+    }
+  }
+
+  CalendarEntry deadlinesOnly({DeadlineOccurrence? selected}) => CalendarEntry(
+    id: id,
+    title: title,
+    source: source,
+    sourceId: sourceId,
+    publishDate: null,
+    deadline: selected?.date ?? deadline,
+    deadlineOccurrences: selected == null ? deadlineOccurrences : [selected],
+    revision: revision,
+    updatedAt: updatedAt,
+    contentType: contentType,
+  );
   factory CalendarEntry.fromJson(Object? json) {
     final r = validatedRecord(json);
     return CalendarEntry(
@@ -591,6 +738,7 @@ class CalendarEntry {
       source: normalizeSource(_text(r['source'], '来源', 200)),
       publishDate: _optionalDate(r['publishDate']),
       deadline: r['deadline'] == null ? null : _date(r['deadline']),
+      deadlineOccurrences: List.unmodifiable(_parseDeadlines(r) ?? const []),
       contentType: _contentType(r['contentType']),
     );
   }
@@ -600,11 +748,27 @@ class CalendarEntry {
     'source': source,
     'publishDate': publishDate,
     'deadline': deadline,
+    if (_deadlineOccurrences.isNotEmpty)
+      'deadlineOccurrences': _deadlineOccurrences
+          .map((item) => item.toJson())
+          .toList(),
     'contentType': contentType,
     if (sourceId != null) 'sourceId': sourceId,
     if (revision != null) 'revision': revision,
     if (updatedAt != null) 'updatedAt': updatedAt,
   };
+}
+
+class CalendarEvent {
+  const CalendarEvent(
+    this.date, {
+    required this.published,
+    required this.deadline,
+    this.occurrence,
+  });
+  final String date;
+  final bool published, deadline;
+  final DeadlineOccurrence? occurrence;
 }
 
 class DeadlineEntry extends CalendarEntry {
@@ -620,14 +784,58 @@ class DeadlineEntry extends CalendarEntry {
     super.updatedAt,
     this.aiSummary = '',
     this.targetAudience = '',
+    this.occurrenceId,
+    this.deadlineLabel,
+    this.deadlineTime,
   }) : super(deadline: deadline);
   final String aiSummary, targetAudience;
+  final String? occurrenceId, deadlineLabel, deadlineTime;
+  String get key => occurrenceId == null ? id : '$id:$occurrenceId';
+
+  @override
+  List<DeadlineOccurrence> get deadlineOccurrences => [
+    if (occurrenceId case final stageId?)
+      DeadlineOccurrence(
+        occurrenceId: stageId,
+        label: deadlineLabel ?? '截止事项',
+        date: deadline,
+        time: deadlineTime,
+        audience: targetAudience.isEmpty ? null : targetAudience,
+      ),
+  ];
+
+  static int compare(DeadlineEntry a, DeadlineEntry b) {
+    final day = a.deadline.compareTo(b.deadline);
+    if (day != 0) return day;
+    final time = (a.deadlineTime ?? '24:00').compareTo(
+      b.deadlineTime ?? '24:00',
+    );
+    if (time != 0) return time;
+    final notice = a.id.compareTo(b.id);
+    if (notice != 0) return notice;
+    return (a.occurrenceId ?? '').compareTo(b.occurrenceId ?? '');
+  }
+
   @override
   String get deadline => super.deadline!;
   factory DeadlineEntry.fromJson(Object? json) {
     final r = validatedRecord(json);
     final entry = CalendarEntry.fromJson(r);
+    final id = r['occurrenceId'] == null
+        ? null
+        : validatedOccurrenceId(r['occurrenceId']);
+    final label = r['deadlineLabel'] == null
+        ? null
+        : validatedDeadlineText(r['deadlineLabel']);
+    final time = validatedDeadlineTime(r['deadlineTime']);
+    if (id == null && (label != null || time != null)) {
+      throw const DataValidationException('截止阶段信息不完整');
+    }
+    if (id != null) parseDateOnly(_text(r['deadline'], '截止日期', 10));
     return DeadlineEntry(
+      occurrenceId: id,
+      deadlineLabel: label,
+      deadlineTime: time,
       id: entry.id,
       title: entry.title,
       source: entry.source,
@@ -644,6 +852,11 @@ class DeadlineEntry extends CalendarEntry {
   @override
   Map<String, dynamic> toJson() => {
     ...super.toJson(),
+    if (occurrenceId != null) ...{
+      'occurrenceId': occurrenceId,
+      'deadlineLabel': deadlineLabel,
+      'deadlineTime': deadlineTime,
+    },
     'aiSummary': aiSummary,
     'targetAudience': targetAudience,
   };

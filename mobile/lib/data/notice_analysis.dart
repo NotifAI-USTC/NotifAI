@@ -38,7 +38,14 @@ class CampusDue {
 }
 
 class CampusOccurrence {
-  const CampusOccurrence(this.label, this.due, this.audience, this.evidence);
+  const CampusOccurrence(
+    this.label,
+    this.due,
+    this.audience,
+    this.evidence, {
+    this.occurrenceId,
+  });
+  final String? occurrenceId;
   final String label, audience, evidence;
   final CampusDue due;
 }
@@ -98,7 +105,32 @@ class NoticeAnalysis {
   late final materials = _items(_data?['materials']);
   late final benefits = _items(_data?['benefits']);
   late final location = _text(_data?['location']);
-  late final deadlines = _occurrences(_data?['deadlines']);
+  List<CampusOccurrence> _deadlines() {
+    final details = _occurrences(_data?['deadlines']);
+    if (!notice.hasDeadlineProjection) return details;
+    return [
+      for (final item in notice.deadlineOccurrences)
+        CampusOccurrence(
+          item.label,
+          CampusDue(item.date, item.time),
+          item.audience ?? '',
+          details
+                  .where(
+                    (detail) =>
+                        detail.label == item.label &&
+                        detail.due.date == item.date &&
+                        detail.due.time == item.time &&
+                        detail.audience == (item.audience ?? ''),
+                  )
+                  .firstOrNull
+                  ?.evidence ??
+              '',
+          occurrenceId: item.occurrenceId,
+        ),
+    ];
+  }
+
+  late final deadlines = _deadlines();
   late final events = _occurrences(_data?['eventTimes']);
   late final evidence = _items(_data?['evidence']);
 }

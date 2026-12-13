@@ -13,6 +13,7 @@ import 'personal_tasks.dart';
 import 'notice_evidence.dart';
 import '../services/notice_content.dart';
 import '../ui/common.dart';
+import '../ui/deadline_picker.dart';
 import '../ui/harmony_design.dart';
 import '../ui/notice_quick_actions.dart';
 
@@ -188,11 +189,22 @@ class _DetailScreenState extends State<DetailScreen> {
   }
 
   Future<void> _remind(Notice notice) async {
-    if (notice.deadline == null) return;
     final services = widget.services;
+    final profile = services.settings.profileVersion;
+    final stages = notice.deadlineOccurrences;
+    final stage = stages.length > 1
+        ? await pickDeadline(context, stages)
+        : stages.firstOrNull;
+    if (!mounted || stage == null && stages.isNotEmpty) return;
+    final day = stage?.date ?? notice.deadline;
+    if (day == null) return;
     final now = DateTime.now();
-    final deadline = parseDateOnly(notice.deadline!);
-    if (deadline.isBefore(DateUtils.dateOnly(now))) {
+    final deadline = reminderLimit(
+      day,
+      time: stage?.time,
+      structured: stage != null,
+    ).toLocal();
+    if (!deadline.isAfter(now)) {
       showMessage(context, '此通知的截止日期已过，无法安排提醒。', error: true);
       return;
     }
@@ -226,7 +238,9 @@ class _DetailScreenState extends State<DetailScreen> {
       time.minute,
     );
     final rejection = reminderTimeRejection(
-      deadline: notice.deadline,
+      deadline: day,
+      deadlineTime: stage?.time,
+      structured: stage != null,
       when: when,
       now: DateTime.now(),
     );
@@ -237,9 +251,11 @@ class _DetailScreenState extends State<DetailScreen> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
+        scrollable: true,
         title: const Text('安排本地提醒'),
         content: Text(
-          '将在 ${dateOnly(when)} ${time.format(context)}（设备当前时区）提醒，并将此通知标为重要。\n\n提醒关联主截止日 ${notice.deadline}，不代表精确截止时刻。请核对具体事项。系统省电和通知权限可能影响提醒；这不是新通知后台推送。',
+          '截止事项：${stage?.description ?? day}${stage?.time == null ? '（未注明时刻）' : ''}\n\n'
+          '将在 ${dateOnly(when)} ${time.format(context)}（设备当前时区）提醒，并将此通知标为重要。再次设置只会替换此项提醒。系统省电和通知权限可能影响提醒；这不是新通知后台推送。',
         ),
         actions: [
           TextButton(
@@ -254,23 +270,43 @@ class _DetailScreenState extends State<DetailScreen> {
       ),
     );
     if (confirmed != true || !mounted) return;
-    if (_notice?.deadline != notice.deadline || widget.services != services) {
-      showMessage(context, '截止日期已更新，请重新选择提醒时间。', error: true);
-      return;
+    void checkCurrent() {
+      final latest = _notice;
+      final current = stage == null
+          ? null
+          : latest?.occurrence(stage.occurrenceId);
+      if (latest == null ||
+          latest.id != notice.id ||
+          widget.services != services ||
+          profile != services.settings.profileVersion ||
+          (stage == null
+              ? latest.deadline != day || latest.deadlineOccurrences.isNotEmpty
+              : current?.date != day || current?.time != stage.time)) {
+        throw StateError('截止事项或账号已更新，请重新选择提醒时间。');
+      }
     }
+
     await perform(context, () async {
+      checkCurrent();
       final granted = await services.reminders.requestPermission();
       if (!mounted) return;
+      checkCurrent();
       if (!granted) throw StateError(services.reminders.error ?? '系统通知权限未获准');
       await services.settings.update(
         services.settings.value.copyWith(notificationEnabled: true),
       );
       if (!mounted) return;
+      checkCurrent();
       if (!services.settings.value.importantIds.contains(notice.id)) {
         await services.settings.toggleImportant(notice.id);
       }
       if (!mounted) return;
-      await services.reminders.schedule(notice, when);
+      checkCurrent();
+      await services.reminders.schedule(
+        _notice!,
+        when,
+        occurrenceId: stage?.occurrenceId,
+      );
       if (mounted) {
         setState(() {});
         showMessage(context, '系统提醒已注册');
@@ -473,7 +509,7 @@ class _DetailScreenState extends State<DetailScreen> {
                             }
                           }),
                   ),
-                if (notice.deadline != null)
+                if (notice.hasDeadline)
                   OutlinedButton.icon(
                     icon: const Icon(Icons.notifications_outlined),
                     label: const Text('提醒我'),
@@ -506,6 +542,7 @@ class _DetailScreenState extends State<DetailScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(plan.when.toLocal().toString().substring(0, 16)),
+                Text('截止：${plan.deadlineDescription}'),
                 if (plan.needsRetry)
                   TextButton.icon(
                     onPressed: _retrying ? null : _retryRegistration,
@@ -515,10 +552,13 @@ class _DetailScreenState extends State<DetailScreen> {
               ],
             ),
             trailing: IconButton(
-              tooltip: '取消提醒',
+              tooltip: '取消提醒：${plan.deadlineDescription}',
               icon: const Icon(Icons.close),
               onPressed: () => perform(context, () async {
-                await widget.services.reminders.cancel(notice.id);
+                await widget.services.reminders.cancel(
+                  notice.id,
+                  occurrenceId: plan.occurrenceId,
+                );
                 if (mounted) setState(() {});
               }),
             ),
@@ -559,12 +599,15 @@ class _DetailScreenState extends State<DetailScreen> {
               ] else
                 const Text('暂无 AI 摘要，请以通知原文为准。'),
               if (notice.deadline case final day?
-                  when analysis.deadlines.every((item) => item.due.date != day))
+                  when notice.deadlineOccurrences.isEmpty &&
+                      analysis.deadlines.every((item) => item.due.date != day))
                 _Fact(
                   '截止日期',
                   '$day · ${deadlineLabel(day)}（未注明时刻）',
                   icon: Icons.event,
                 ),
+              for (final item in analysis.deadlines)
+                _occurrence(notice, item, deadline: true),
               if (analysis.available) ...[
                 if (notice.targetAudience.isNotEmpty)
                   _Fact(
@@ -572,8 +615,6 @@ class _DetailScreenState extends State<DetailScreen> {
                     notice.targetAudience,
                     icon: Icons.people_outline,
                   ),
-                for (final item in analysis.deadlines)
-                  _occurrence(notice, item, deadline: true),
                 for (final item in analysis.events)
                   _occurrence(notice, item, deadline: false),
                 if (analysis.actions.isNotEmpty)

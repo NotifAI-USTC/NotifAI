@@ -3,6 +3,15 @@ export type NoticeMatchField = 'title' | 'source' | 'aiSummary' | 'cleanContent'
 export type NoticeAnalysisStatus =
   'pending' | 'failed' | 'unavailable' | 'completed' | 'needs_review'
 
+/** 已核实的截止阶段。occurrenceId 只在本通知内标识阶段，不用于路由。 */
+export interface DeadlineOccurrence {
+  occurrenceId: string
+  label: string
+  date: string
+  time: string | null // HH:MM，北京时间；null 为全天
+  audience: string | null
+}
+
 /** 通知对象 */
 export interface NoticeItem {
   id: string // 通知唯一MD5/ID
@@ -24,6 +33,7 @@ export interface NoticeItem {
   publishDate: string | null // 发布日期 YYYY-MM-DD；未知时为 null
   aiSummary: string // AI 提炼的 40 字以内一句话摘要
   deadline: string | null // 格式化截止时间,无则为 null
+  deadlineOccurrences?: DeadlineOccurrence[]
   targetAudience: string // 面向对象,如 "全体本科生"
   coreAction: string // 核心行动/地点
   originUrl: string // 官网原始链接；可为空字符串
@@ -193,6 +203,7 @@ export interface CalendarItem {
   contentType: NoticeContentType | null
   publishDate: string | null
   deadline: string | null
+  deadlineOccurrences?: DeadlineOccurrence[]
 }
 
 /** 日历轻量视图 API 响应 */
@@ -215,6 +226,9 @@ export interface DeadlineItem {
   contentType: NoticeContentType | null
   publishDate: string | null
   deadline: string
+  occurrenceId?: string | null
+  deadlineLabel?: string | null
+  deadlineTime?: string | null
   aiSummary: string
   targetAudience: string
 }

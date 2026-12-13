@@ -18,6 +18,13 @@ import {
   shiftLocalDays,
   shiftLocalMonth,
 } from '../utils/date'
+import {
+  comparePoints,
+  deadlinePoints,
+  deadlineText,
+  deadlineUid,
+  type DeadlinePoint,
+} from '../utils/deadlines'
 import { getSourceColor } from '../types/notice'
 import { getContrastTextColor } from '../utils/color'
 import type { CalendarItem, CalendarListResponse } from '../types/notice'
@@ -46,7 +53,8 @@ interface CalendarEvent {
   start: string
   color: string
   textColor: string
-  noticeId: string
+  uid: string
+  point: DeadlinePoint | null
   source: string
   type: 'publish' | 'deadline'
   notice: CalendarItem
@@ -172,8 +180,8 @@ function noticeTouchesRange(notice: CalendarItem, start: string, end: string): b
   const publishInRange = Boolean(
     notice.publishDate && notice.publishDate >= start && notice.publishDate <= end,
   )
-  const deadlineInRange = Boolean(
-    notice.deadline && notice.deadline >= start && notice.deadline <= end,
+  const deadlineInRange = deadlinePoints(notice).some(
+    (point) => point.date >= start && point.date <= end,
   )
   return (
     (deadlineInRange || (!deadlineOnly.value && publishInRange)) &&
@@ -196,41 +204,49 @@ function switchView(mode: 'month' | 'week'): void {
 }
 
 const loadedVisibleRange = computed(() => lastLoadedRange.value?.key === visibleRangeKey.value)
-const calendarEvents = computed<CalendarEvent[]>(() => {
+function rangeEvents(items: CalendarItem[], start: string, end: string) {
   const events: CalendarEvent[] = []
-  const range = visibleRange.value
-  if (!range || !loadedVisibleRange.value) return events
-
-  for (const notice of notices.value) {
-    for (const type of ['deadline', 'publish'] as const) {
-      // 同日只保留截止事件，延期后仍沿用原截止事件的 UID。
-      const start = type === 'deadline' ? notice.deadline : notice.publishDate
-      if (!start || start < range.start || start > range.end) continue
-      if (type === 'publish' && (deadlineOnly.value || start === notice.deadline)) continue
-      const color =
-        type === 'publish'
-          ? getSourceColor(notice.source)
-          : isUrgent(start, 3, today.value)
-            ? '#ef4444'
-            : '#f59e0b'
+  for (const notice of items) {
+    function add(date: string, point: DeadlinePoint | null) {
+      if (date < start || date > end) return
+      const color = !point
+        ? getSourceColor(notice.source)
+        : isUrgent(date, 3, today.value)
+          ? '#ef4444'
+          : '#f59e0b'
       events.push({
-        name: notice.title,
-        start,
+        name: [point?.time, point?.label, point?.audience, notice.title]
+          .filter(Boolean)
+          .join(' · '),
+        start: date,
         color,
         textColor: getContrastTextColor(color),
-        noticeId: notice.id,
+        uid: point ? deadlineUid(notice.id, point.occurrenceId) : `${notice.id}-publish`,
+        point,
         source: notice.source,
-        type,
+        type: point ? 'deadline' : 'publish',
         notice,
       })
     }
+    const points = deadlinePoints(notice)
+    for (const point of points) add(point.date, point)
+    const published = notice.publishDate
+    if (published && !deadlineOnly.value && !points.some((point) => point.date === published)) {
+      add(published, null)
+    }
   }
-
   return events.sort((a, b) => {
     const dateOrder = a.start.localeCompare(b.start)
     if (dateOrder !== 0) return dateOrder
-    return a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'deadline' ? -1 : 1
+    if (a.type !== b.type) return a.point ? -1 : 1
+    const order = a.point && b.point ? comparePoints(a.point, b.point) : 0
+    return order || a.name.localeCompare(b.name) || a.uid.localeCompare(b.uid)
   })
+}
+
+const calendarEvents = computed(() => {
+  const range = visibleRange.value
+  return range && loadedVisibleRange.value ? rangeEvents(notices.value, range.start, range.end) : []
 })
 
 const canExport = computed(
@@ -253,14 +269,18 @@ const eventsByDate = computed(() => {
   }
   return grouped
 })
-const selectedDateNotices = computed(() => {
-  if (!selectedDate.value) return []
-  return (
-    dayPages.value?.items ?? eventsByDate.value.get(selectedDate.value)?.map((e) => e.notice) ?? []
-  )
+const selectedEvents = computed(() => {
+  const day = selectedDate.value
+  if (!day) return []
+  return dayPages.value
+    ? rangeEvents(dayPages.value.items, day, day)
+    : (eventsByDate.value.get(day) ?? [])
 })
+const selectedNoticeCount = computed(
+  () => new Set(selectedEvents.value.map((event) => event.notice.id)).size,
+)
 const selectedDeadlineCount = computed(
-  () => selectedDateNotices.value.filter((notice) => notice.deadline === selectedDate.value).length,
+  () => selectedEvents.value.filter((event) => event.point).length,
 )
 
 const selectedDateLabel = computed(() => {
@@ -341,7 +361,9 @@ const weekGrid = computed<WeekDay[]>(() => {
 function dayAriaLabel(day: WeekDay | CalendarCell): string {
   const deadlines = day.events.filter((event) => event.type === 'deadline').length
   const eventSummary =
-    day.events.length > 0 ? `，${day.events.length} 项通知，${deadlines} 项截止` : ''
+    day.events.length > 0
+      ? `，${new Set(day.events.map((event) => event.notice.id)).size} 项通知，${deadlines} 项截止`
+      : ''
   return `${formatPublishDate(day.dateStr)}${eventSummary}`
 }
 
@@ -436,12 +458,13 @@ async function handleExportIcs(): Promise<void> {
     )
       return
     const events = calendarEvents.value.map((event) => ({
-      uid: `${event.noticeId}-${event.type}`,
+      uid: event.uid,
+      beijingTime: event.point?.time,
       revision: event.notice.revision,
       updatedAt: event.notice.updatedAt,
       start: event.start,
       title: `${event.type === 'deadline' ? '截止' : '发布'} · ${event.name}`,
-      description: `来源: ${event.source}\n${event.type === 'deadline' ? '截止日期' : '发布日期'}: ${event.start}`,
+      description: `来源: ${event.source}\n${event.point ? '截止日期: ' + deadlineText(event.point) : '发布日期: ' + event.start}`,
     }))
     if (events.length)
       downloadIcs(`notifai-calendar-${visibleRange.value.start}.ics`, buildMonthIcs(events))
@@ -822,7 +845,7 @@ onBeforeUnmount(() => {
                 <div class="month-grid__events">
                   <template
                     v-for="event in cell.events.slice(0, MAX_EVENTS_PER_CELL)"
-                    :key="`${event.type}-${event.noticeId}`"
+                    :key="event.uid"
                   >
                     <button
                       type="button"
@@ -831,7 +854,7 @@ onBeforeUnmount(() => {
                       :style="{ backgroundColor: event.color, color: event.textColor }"
                       :aria-label="eventAriaLabel(event)"
                       :title="event.name"
-                      @click.stop="goToDetail(event.noticeId)"
+                      @click.stop="goToDetail(event.notice.id)"
                     >
                       <v-icon v-if="event.type === 'deadline'" size="10" class="mr-1">
                         $clockAlert
@@ -867,11 +890,11 @@ onBeforeUnmount(() => {
                 />
                 <v-list-item
                   v-for="event in cell.events"
-                  :key="`${event.type}-${event.noticeId}-${event.start}`"
+                  :key="event.uid"
                   :title="event.name"
                   :aria-label="eventAriaLabel(event)"
                   :subtitle="`${formatPublishDate(event.start)} · ${event.source}`"
-                  @click="goToDetail(event.noticeId)"
+                  @click="goToDetail(event.notice.id)"
                 >
                   <template #prepend>
                     <v-icon :color="event.color">
@@ -932,14 +955,14 @@ onBeforeUnmount(() => {
                   <template v-if="day.events.length > 0">
                     <button
                       v-for="event in day.events"
-                      :key="`${event.type}-${event.noticeId}`"
+                      :key="event.uid"
                       type="button"
                       class="event-chip"
                       :class="{ 'event-chip--deadline': event.type === 'deadline' }"
                       :style="{ backgroundColor: event.color, color: event.textColor }"
                       :aria-label="eventAriaLabel(event)"
                       :title="event.name"
-                      @click.stop="goToDetail(event.noticeId)"
+                      @click.stop="goToDetail(event.notice.id)"
                     >
                       <v-icon v-if="event.type === 'deadline'" size="10" class="mr-1">
                         $clockAlert
@@ -976,14 +999,14 @@ onBeforeUnmount(() => {
               <div v-if="day.events.length > 0" class="week-agenda__events">
                 <div
                   v-for="event in day.events"
-                  :key="`${event.type}-${event.noticeId}`"
+                  :key="event.uid"
                   class="week-agenda__event"
                   role="button"
                   tabindex="0"
                   :aria-label="eventAriaLabel(event)"
-                  @click="goToDetail(event.noticeId)"
-                  @keydown.enter.prevent="goToDetail(event.noticeId)"
-                  @keydown.space.prevent="goToDetail(event.noticeId)"
+                  @click="goToDetail(event.notice.id)"
+                  @keydown.enter.prevent="goToDetail(event.notice.id)"
+                  @keydown.space.prevent="goToDetail(event.notice.id)"
                 >
                   <v-icon size="14" :color="event.color">
                     {{ event.type === 'deadline' ? '$clockAlert' : '$bullhornOutline' }}
@@ -1036,37 +1059,37 @@ onBeforeUnmount(() => {
         dayPages.warning
       }}</AppBanner>
       <v-expand-transition>
-        <div v-if="selectedDate && selectedDateNotices.length > 0" class="selected-panel">
+        <div v-if="selectedDate && selectedEvents.length > 0" class="selected-panel">
           <div class="selected-header">
             <span class="selected-label">{{ selectedDateLabel }}</span>
             <v-chip size="small" color="primary" variant="tonal">
-              {{ selectedDateNotices.length }} 条通知 · {{ selectedDeadlineCount }} 项截止
+              {{ selectedNoticeCount }} 条通知 · {{ selectedDeadlineCount }} 项截止
             </v-chip>
           </div>
           <v-list density="compact" class="selected-list">
             <v-list-item
-              v-for="notice in selectedDateNotices"
-              :key="notice.id"
-              @click="goToDetail(notice.id)"
+              v-for="event in selectedEvents"
+              :key="event.uid"
+              @click="goToDetail(event.notice.id)"
               rounded="lg"
               class="selected-item"
             >
               <template #prepend>
-                <div class="source-bar" :style="{ background: getSourceColor(notice.source) }" />
+                <div class="source-bar" :style="{ background: getSourceColor(event.source) }" />
               </template>
-              <v-list-item-title class="text-body-medium font-weight-medium">
-                {{ notice.title }}
+              <v-list-item-title class="text-body-medium font-weight-medium text-wrap">
+                {{ event.name }}
               </v-list-item-title>
               <v-list-item-subtitle class="d-flex align-center ga-2 mt-1">
-                <span>{{ notice.source }}</span>
+                <span>{{ event.source }}</span>
                 <v-chip
-                  v-if="notice.deadline"
+                  v-if="event.point"
                   size="x-small"
-                  :color="isUrgent(notice.deadline, 3, today) ? 'error' : 'default'"
+                  :color="isUrgent(event.start, 3, today) ? 'error' : 'default'"
                   variant="flat"
                   density="compact"
                 >
-                  {{ formatRemaining(notice.deadline, today) }}
+                  {{ formatRemaining(event.start, today) }}
                 </v-chip>
               </v-list-item-subtitle>
               <template #append>
@@ -1089,9 +1112,7 @@ onBeforeUnmount(() => {
       <!-- 选中日期无通知 -->
       <v-expand-transition>
         <v-card
-          v-if="
-            selectedDate && !loading && !dayLoading && !dayError && selectedDateNotices.length === 0
-          "
+          v-if="selectedDate && !loading && !dayLoading && !dayError && selectedEvents.length === 0"
           flat
           class="mx-3 mt-2 text-center pa-4 bg-transparent"
         >

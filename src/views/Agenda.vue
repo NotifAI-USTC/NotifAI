@@ -16,6 +16,7 @@ import {
   type AgendaTask,
   type TaskView,
 } from '../utils/agenda'
+import { deadlineText } from '../utils/deadlines'
 import { formatLocalTimestamp } from '../utils/date'
 
 const agenda = useAgenda()
@@ -62,7 +63,10 @@ const visible = computed(() => {
   function sortDate(task: AgendaTask) {
     return task.snoozedUntil > now.value
       ? task.snoozedUntil
-      : task.personalDate || task.deadlines[0]?.date || task.remindAt || '9999'
+      : task.personalDate ||
+          (task.deadlines[0]
+            ? `${task.deadlines[0].date}T${task.deadlines[0].time || '24:00'}`
+            : task.remindAt || '9999')
   }
   return items.sort(
     (a, b) =>
@@ -75,14 +79,22 @@ const summary = computed(() => [
   {
     title: '已关注 · 今日新增',
     icon: '$rss',
-    items: news.value.map((n) => ({ id: n.id, title: n.title })),
+    items: news.value.map((n) => ({ id: n.id, key: n.id, title: n.title })),
   },
   {
     title: '截止 · 今天和明天',
     icon: '$calendarClock',
-    items: upcoming.value.map((n) => ({ id: n.id, title: `${n.deadline} · ${n.title}` })),
+    items: upcoming.value.map((n) => ({
+      id: n.id,
+      key: n.key,
+      title: `${deadlineText(n.point)} · ${n.title}`,
+    })),
   },
-  { title: '通知更新与待确认变更', icon: '$bellRingOutline', items: updates.value },
+  {
+    title: '通知更新与待确认变更',
+    icon: '$bellRingOutline',
+    items: updates.value.map((n) => ({ ...n, key: n.id })),
+  },
 ])
 function resetFilters() {
   view.value = '全部待办'
@@ -184,7 +196,7 @@ onScopeDispose(() => {
               </p>
               <router-link
                 v-for="item in group.items"
-                :key="item.id"
+                :key="item.key"
                 class="brief-link"
                 :to="{ name: 'Detail', params: { id: item.id } }"
                 >{{ item.title }}</router-link
@@ -195,13 +207,13 @@ onScopeDispose(() => {
             <summary>本机待办 · 今明两天截止及已逾期 {{ due.length }}</summary>
             <button
               v-for="item in due"
-              :key="item.id"
+              :key="item.key"
               type="button"
               class="brief-link text-start"
               :disabled="!agenda.ready"
-              @click="editor?.edit(item)"
+              @click="editor?.edit(item.task)"
             >
-              {{ item.title }} · {{ item.personalDate || dateSummary(item.deadlines) }}
+              {{ item.task.title }} · {{ dateSummary([item.point]) }}
             </button>
           </details>
         </v-card>
@@ -336,7 +348,11 @@ onScopeDispose(() => {
                 {{ reminderTime(task).replace('T', ' ') }}
               </span>
             </div>
-            <p v-for="(point, index) in task.deadlines" :key="index" class="mt-1">
+            <p
+              v-for="(point, index) in task.deadlines"
+              :key="point.occurrenceId ?? index"
+              class="mt-1"
+            >
               <strong>{{ point.date }} {{ point.time }}</strong> · {{ point.label }}
               {{ point.audience }}
             </p>

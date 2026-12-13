@@ -48,7 +48,8 @@ import { useToday } from '../composables/useToday'
 import { loadBatchNotices } from '../composables/useBatchNoticeLoader'
 import { orderFeed } from '../utils/feedOrder'
 import { useVirtualGrid, VIRTUAL_GRID_MIN_ITEMS } from '../composables/useVirtualGrid'
-import { calculateRemainingDays, formatLocalTimestamp } from '../utils/date'
+import { formatLocalDate, isUrgent, formatLocalTimestamp } from '../utils/date'
+import { comparePoints, deadlinePoints } from '../utils/deadlines'
 import { readNoticeFeedCache, writeNoticeFeedCache } from '../utils/noticeFeedCache'
 import AppBanner from '../components/AppBanner.vue'
 
@@ -297,7 +298,10 @@ function matchesLocalFilters(notice: NoticeItem, context: QueryContext): boolean
   if (context.dateTo) {
     if (!notice.publishDate || notice.publishDate > context.dateTo) return false
   }
-  if (context.hasDeadline !== undefined && Boolean(notice.deadline) !== context.hasDeadline) {
+  if (
+    context.hasDeadline !== undefined &&
+    deadlinePoints(notice).length > 0 !== context.hasDeadline
+  ) {
     return false
   }
   if (context.sourceIds && notice.sourceId) {
@@ -854,7 +858,14 @@ const filteredNotices = computed(() => {
     ? matchingNotices.filter(staysInDefaultFeed)
     : matchingNotices
 
+  if (advancedFilters.value?.sort !== 'deadline') return visibleNotices
+  const day = formatLocalDate(today.value)
   return visibleNotices
+    .map((notice) => ({ notice, next: deadlinePoints(notice).find((point) => point.date >= day) }))
+    .sort((a, b) =>
+      a.next && b.next ? comparePoints(a.next, b.next) : Number(!!b.next) - Number(!!a.next),
+    )
+    .map(({ notice }) => notice)
 })
 
 const showRecommendations = computed(() => recommendationEligible.value && defaultFeed.value)
@@ -909,9 +920,9 @@ const localStats = computed(() => {
   const sources = new Set(loaded.map((notice) => normalizeNoticeSource(notice.source))).size
   let ddlSoon = 0
   for (const notice of loaded) {
-    if (!notice.deadline) continue
-    const days = calculateRemainingDays(notice.deadline, today.value)
-    if (days !== null && days >= 0 && days <= 7) ddlSoon += 1
+    for (const point of deadlinePoints(notice)) {
+      if (isUrgent(point.date, 7, today.value)) ddlSoon++
+    }
   }
   return { loaded: loaded.length, sources, ddlSoon }
 })
@@ -1107,9 +1118,7 @@ async function loadUrgentDeadlines(): Promise<void> {
       controller.signal,
     )
     if (controller.signal.aborted || requestId !== deadlinesRequestId) return
-    urgentDeadlines.value = [...result.items].sort(
-      (a, b) => a.deadline.localeCompare(b.deadline) || a.id.localeCompare(b.id),
-    )
+    urgentDeadlines.value = result.items
   } catch {
     if (controller.signal.aborted || requestId !== deadlinesRequestId) return
     // DDL 横幅是增强信息；失败时保留上一批结果，不影响通知主列表。
@@ -1178,7 +1187,8 @@ onActivated(async () => {
   noticeGrid.value.scrollTop = savedScrollTop
   if (returnFocusId) {
     // Restore the viewport, not the virtual overscan row which received the click.
-    if (virtualEnabled.value) await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+    if (virtualEnabled.value)
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
     if (!pageActive) return
     const cards = noticeGrid.value?.querySelectorAll<HTMLElement>('[data-notice-id]') ?? []
     Array.from(cards)

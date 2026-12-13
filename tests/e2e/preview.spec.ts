@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises'
 import { expect, test } from '@playwright/test'
 import examples from '../fixtures/examples.json' with { type: 'json' }
 
@@ -72,6 +73,98 @@ test('contract feed works without notifications or IndexedDB and persists across
   expect(errors).toEqual([])
 })
 
+test('multi-stage deadlines: DDL, calendar, ICS and agenda keep the original notice route', async ({
+  page,
+}) => {
+  await page.clock.setFixedTime(Date.parse('2026-11-08T10:00:00Z'))
+  await page.addInitScript(() => localStorage.setItem('notifai_has_onboarded', 'true'))
+  const date = '2026-11-09'
+  const first = {
+    occurrenceId: '1'.repeat(32),
+    label: '网上登记',
+    date,
+    time: '09:30',
+    audience: '本科生',
+  }
+  const last = { ...first, occurrenceId: '2'.repeat(32), label: '提交纸质表', time: '17:00' }
+  const notice = {
+    ...examples.detail.body,
+    canonicalId: 'not-a-route',
+    publishDate: date,
+    deadline: date,
+    deadlineOccurrences: [last, first],
+  }
+  const light = { ...notice, cleanContent: '', attachments: [] }
+  const ddl = notice.deadlineOccurrences.map((point) => ({
+    id: notice.id,
+    title: notice.title,
+    source: notice.source,
+    publishDate: date,
+    deadline: date,
+    occurrenceId: point.occurrenceId,
+    deadlineTime: point.time,
+    deadlineLabel: point.label,
+    targetAudience: point.audience,
+  }))
+  const responses = new Map<string, unknown>([
+    ['/api/sources', examples.sources.body],
+    ['/api/stats', examples.stats.body],
+    ['/api/notices', { items: [light], total: 1 }],
+    ['/api/notices/deadlines', { items: ddl, total: 2 }],
+    ['/api/notices/calendar', { items: [light], total: 1, truncated: false }],
+    ['/api/notices/course', notice],
+    ['/api/notices/batch', { items: [light], missing: [] }],
+    ['/api/notices/changes', { items: [], nextCursor: 0, hasMore: false }],
+  ])
+  await page.route('**/api/**', (route) => {
+    const path = new URL(route.request().url()).pathname
+    if (path === '/api/auth/session')
+      return route.fulfill({ status: 401, json: examples.unauthorized.body })
+    if (!responses.has(path)) return route.fulfill({ status: 404, json: examples.notFound.body })
+    return route.fulfill({ json: responses.get(path) })
+  })
+  await page.goto('/#/')
+  const urgent = page.locator('[aria-label^="查看紧急通知："]')
+  await expect(urgent).toHaveCount(2)
+  await expect(urgent.first()).toHaveAccessibleName(/09:30.*网上登记/)
+  await expect(urgent.last()).toHaveAccessibleName(/17:00.*提交纸质表/)
+  await urgent.first().click()
+  await expect(page).toHaveURL(/#\/detail\/course$/)
+  await expect(page.locator('.ai-card')).toContainText('提交纸质表 2026-11-09 17:00（北京时间）')
+  await page.getByRole('button', { name: '分享通知' }).click()
+  async function checkCalendar(action: () => Promise<void>) {
+    const downloaded = page.waitForEvent('download')
+    await action()
+    const path = await (await downloaded).path()
+    const data = (await readFile(path, 'utf8')).replaceAll('\r\n ', '')
+    expect(data.match(/^UID:.+$/gm)).toEqual(
+      [first, last].map((point) => `UID:course-deadline-${point.occurrenceId}@notifai`),
+    )
+    expect(data).toContain('DTSTART:20261109T013000Z\r\nDTEND:20261109T013100Z')
+    expect(data).toContain('DTSTART:20261109T090000Z\r\nDTEND:20261109T090100Z')
+  }
+  await checkCalendar(() => page.getByText('下载日历事项', { exact: true }).click())
+  await page.getByRole('button', { name: '关闭分享弹窗' }).click()
+  await page.goto('/#/calendar')
+  await checkCalendar(() => page.getByRole('button', { name: '导出当月日历' }).click())
+  await page.locator('[aria-label*="17:00"][aria-label*="提交纸质表"]').click()
+  await expect(page).toHaveURL(/#\/detail\/course$/)
+  await page.getByRole('button', { name: '加入待办', exact: true }).click()
+  await expect(page.getByRole('button', { name: '编辑个人事项' })).toBeVisible()
+  responses.set('/api/notices/batch', {
+    items: [{ ...light, deadlineOccurrences: [first, { ...last, time: '18:30' }] }],
+    missing: [],
+  })
+  await page.goto('/#/agenda')
+  await expect(page.getByText(/新日期：.*提交纸质表.*18:30/)).toBeVisible()
+  await expect(page.locator('article')).toContainText('17:00')
+  await page.getByRole('button', { name: '重新安排' }).click()
+  await page.getByRole('button', { name: '采用新日期' }).click()
+  await page.getByRole('button', { name: '保存到本机' }).click()
+  await expect(page.locator('article')).toContainText('18:30')
+  await page.getByRole('link', { name: '原通知' }).click()
+  await expect(page).toHaveURL(/#\/detail\/course$/)
+})
 test('production account client restores synced favorites after login reload', async ({
   page,
   baseURL,

@@ -4,7 +4,8 @@ import QRCode from 'qrcode'
 import type { NoticeItem } from '../types/notice'
 import { buildNoticeUrl } from '../utils/appUrl'
 import { buildMonthIcs } from '../utils/ics'
-import { downloadFile, noticeEvent, originalLink, singleLine } from '../utils/noticeExport'
+import { downloadFile, noticeEvents, originalLink, singleLine } from '../utils/noticeExport'
+import { deadlinePoints, deadlineText } from '../utils/deadlines'
 import { createShareCard } from '../utils/shareCard'
 import {
   copyNoticeContent,
@@ -19,7 +20,8 @@ import {
 
 const props = defineProps<{ notice: NoticeItem }>()
 const emit = defineEmits<{ close: [] }>()
-const event = computed(() => noticeEvent(props.notice))
+const events = computed(() => noticeEvents(props.notice))
+const deadlines = computed(() => deadlinePoints(props.notice))
 const original = computed(() => originalLink(props.notice))
 const noticeUrl = computed(() => buildNoticeUrl(props.notice.id))
 const qr = ref('')
@@ -101,10 +103,10 @@ function download(kind: 'qr' | 'card' | 'calendar') {
   return run(async () => {
     const filename = `notifai-${kind}-${props.notice.id}`
     if (kind === 'calendar') {
-      if (!event.value) throw new Error()
+      if (!events.value.length) throw new Error()
       downloadFile(
         `${filename}.ics`,
-        new Blob([buildMonthIcs([event.value])], { type: 'text/calendar;charset=utf-8' }),
+        new Blob([buildMonthIcs(events.value)], { type: 'text/calendar;charset=utf-8' }),
       )
     } else {
       const png = kind === 'qr' ? qr.value : await createShareCard(props.notice)
@@ -136,7 +138,10 @@ function download(kind: 'qr' | 'card' | 'calendar') {
         <div class="share-preview">
           <div class="text-title-small">{{ notice.title }}</div>
           <div class="text-body-small my-1">
-            {{ notice.source }}<strong v-if="notice.deadline"> · 截止 {{ notice.deadline }}</strong>
+            {{ notice.source }}
+            <p v-for="point in deadlines" :key="point.occurrenceId ?? point.date">
+              <strong>截止 {{ deadlineText(point) }}</strong>
+            </p>
           </div>
           <div class="text-body-small">
             {{ singleLine(notice.coreAction || notice.aiSummary, 120) }}
@@ -195,9 +200,13 @@ function download(kind: 'qr' | 'card' | 'calendar') {
             prepend-icon="$calendar"
             title="下载日历事项"
             :subtitle="
-              event ? `${event.start} · ${notice.deadline ? '截止' : '发布'} · ICS` : '暂无有效日期'
+              !events.length
+                ? '暂无有效日期'
+                : deadlines.length > 1
+                  ? `${deadlines.length} 项截止 · ICS`
+                  : `${events[0]?.start} · ${deadlines.length ? '截止' : '发布'} · ICS`
             "
-            :disabled="actionPending || !event"
+            :disabled="actionPending || !events.length"
             @click="download('calendar')"
           />
           <v-list-item

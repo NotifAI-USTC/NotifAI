@@ -1,11 +1,14 @@
-/** 生成 .ics 日历文件（仅日期事件），供导入系统日历使用。 */
+/** 生成 .ics 日历文件，供导入系统日历使用。 */
 
+import { isDeadlineTime } from './deadlines'
 import { shiftLocalDays } from './date'
 import { isValidIsoTimestamp } from './validation'
 
 export interface IcsEvent {
   uid: string
   start: string // YYYY-MM-DD
+  beijingTime?: string | null // 通知中的 HH:MM
+  localTime?: string // 个人提醒，跟随设备当地时间
   title: string
   description?: string
   revision?: number | null
@@ -59,13 +62,28 @@ export function buildMonthIcs(
     if (emitted.has(event.uid)) continue
     const end = shiftLocalDays(event.start, 1)
     if (!end) throw new RangeError('导出日历的开始日期无效')
+    const date = event.start.replace(/-/g, '')
+    let interval: string[]
+    if (event.beijingTime != null) {
+      if (!isDeadlineTime(event.beijingTime)) throw new RangeError('导出日历的截止时间无效')
+      // Wire times are Beijing civil times, independent of the exporting device's zone.
+      const start = new Date(`${event.start}T${event.beijingTime}:00+08:00`)
+      interval = [`DTSTART:${utc(start)}`, `DTEND:${utc(new Date(start.getTime() + 60_000))}`]
+    } else if (event.localTime != null) {
+      if (!isDeadlineTime(event.localTime)) throw new RangeError('导出日历的提醒时间无效')
+      interval = [`DTSTART:${date}T${event.localTime.replace(':', '')}00`]
+    } else {
+      interval = [`DTSTART;VALUE=DATE:${date}`, `DTEND;VALUE=DATE:${end.replace(/-/g, '')}`]
+    }
     emitted.add(event.uid)
     // DTSTAMP 是导出时间。SEQUENCE 与订阅端共用 2000 年 UTC 起算的变更秒数。
     const hasUpdate = isValidIsoTimestamp(event.updatedAt)
     const modified = hasUpdate ? new Date(event.updatedAt!) : generatedAt
     const seconds = Math.floor((modified.getTime() - Date.UTC(2000, 0, 1)) / 1000)
-    const revision = !hasUpdate && event.revision != null && Number.isSafeInteger(event.revision)
-      ? event.revision : seconds
+    const revision =
+      !hasUpdate && event.revision != null && Number.isSafeInteger(event.revision)
+        ? event.revision
+        : seconds
     const sequence = Math.min(2147483647, Math.max(0, revision))
     lines.push(
       'BEGIN:VEVENT',
@@ -73,8 +91,7 @@ export function buildMonthIcs(
       `DTSTAMP:${stamp}`,
       `LAST-MODIFIED:${utc(modified)}`,
       `SEQUENCE:${sequence}`,
-      `DTSTART;VALUE=DATE:${event.start.replace(/-/g, '')}`,
-      `DTEND;VALUE=DATE:${end.replace(/-/g, '')}`,
+      ...interval,
       `SUMMARY:${escapeIcsText(event.title)}`,
       ...(event.description ? [`DESCRIPTION:${escapeIcsText(event.description)}`] : []),
       'TRANSP:TRANSPARENT',

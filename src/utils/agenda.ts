@@ -2,6 +2,13 @@ import type { NoticeItem } from '../types/notice'
 import { isRecord } from '../stores/settingsPersistence'
 import { formatLocalDate, parseLocalDate, shiftLocalDays } from './date'
 import { buildMonthIcs, downloadIcs, type IcsEvent } from './ics'
+import {
+  deadlinePoints,
+  deadlineText,
+  deadlineUid,
+  isOccurrenceId,
+  isDeadlineTime,
+} from './deadlines'
 import { isValidIsoTimestamp, isValidNoticeId } from './validation'
 
 export const taskTypes = ['报名与申请', '学业', '活动', '其他'] as const
@@ -18,6 +25,7 @@ export const taskViews = [
 ] as const
 export type TaskView = (typeof taskViews)[number]
 export interface Milestone {
+  occurrenceId?: string
   date: string
   time: string
   label: string
@@ -53,9 +61,6 @@ export function isDay(value: unknown): value is string {
     !!parseLocalDate(value)
   )
 }
-function isTime(value: unknown): value is string {
-  return typeof value === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(value)
-}
 export function localMinute(date: Date): string {
   return `${formatLocalDate(date)}T${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
 }
@@ -65,7 +70,7 @@ function optionalMinute(value: unknown): boolean {
     (typeof value === 'string' &&
       value[10] === 'T' &&
       isDay(value.slice(0, 10)) &&
-      isTime(value.slice(11)) &&
+      isDeadlineTime(value.slice(11)) &&
       localMinute(new Date(value)) === value)
   )
 }
@@ -76,7 +81,8 @@ function isMilestone(value: unknown): value is Milestone {
   return (
     isRecord(value) &&
     isDay(value.date) &&
-    (value.time === '' || isTime(value.time)) &&
+    (value.occurrenceId === undefined || isOccurrenceId(value.occurrenceId)) &&
+    (value.time === '' || isDeadlineTime(value.time)) &&
     text(value.label) &&
     (value.audience === '' || text(value.audience)) &&
     (value.evidence === '' || text(value.evidence, 4000))
@@ -126,9 +132,34 @@ function strings(value: unknown): string[] {
 
 /** A light/legacy response may only carry the primary deadline. Never interpret missing analysis as a deletion. */
 export function noticeDates(notice: NoticeItem) {
-  const raw = notice.analysisDetails?.deadlines
+  const raw =
+    notice.deadlineOccurrences?.length === 0 ? undefined : notice.analysisDetails?.deadlines
   const dates: Milestone[] = []
   let reliable = !notice.analysisStatus || notice.analysisStatus === 'completed'
+  if (notice.deadlineOccurrences?.length) {
+    for (const point of deadlinePoints(notice)) {
+      // Evidence stays local and is only attached to an exact matching phase.
+      const detail = Array.isArray(raw)
+        ? raw.find(
+            (row) =>
+              isRecord(row) &&
+              row.label === point.label &&
+              row.date === point.date &&
+              (row.time ?? null) === point.time &&
+              (row.audience ?? null) === point.audience,
+          )
+        : undefined
+      dates.push({
+        occurrenceId: point.occurrenceId!,
+        date: point.date,
+        time: point.time ?? '',
+        label: point.label,
+        audience: point.audience ?? '',
+        evidence: isRecord(detail) && text(detail.evidence, 4000) ? detail.evidence : '',
+      })
+    }
+    return { dates, reliable }
+  }
   if (raw != null && !Array.isArray(raw)) reliable = false
   if (Array.isArray(raw)) {
     for (const entry of raw) {
@@ -174,7 +205,7 @@ export function newTask(notice?: NoticeItem): AgendaTask {
     id: Array.from(crypto.getRandomValues(new Uint32Array(4)), (n) =>
       n.toString(16).padStart(8, '0'),
     ).join(''),
-    noticeId: notice?.canonicalId ?? notice?.id ?? null,
+    noticeId: notice?.id ?? null,
     source: notice?.source ?? '个人',
     title: notice?.title ?? '',
     type: application
@@ -207,16 +238,14 @@ export function sameDates(a: Milestone[], b: Milestone[]): boolean {
       (item, i) =>
         item.date === b[i].date &&
         item.time === b[i].time &&
-        (a.length === 1 || (item.label === b[i].label && item.audience === b[i].audience)),
+        item.occurrenceId === b[i].occurrenceId &&
+        item.label === b[i].label &&
+        item.audience === b[i].audience,
     )
   )
 }
 export function dateSummary(dates: Milestone[]): string {
-  return (
-    dates
-      .map((point) => `${point.label} ${point.date}${point.time ? ' ' + point.time : ''}`)
-      .join('、') || '未注明'
-  )
+  return dates.map(deadlineText).join('、') || '未注明'
 }
 export function reminderTime(task: AgendaTask) {
   return task.snoozedUntil || task.remindAt
@@ -260,38 +289,40 @@ export function matchesView(task: AgendaTask, view: TaskView, now: string): bool
 
 export function agendaIcs(tasks: AgendaTask[]): string | null {
   const events: IcsEvent[] = []
-  const times: string[] = []
   for (const task of tasks) {
-    function add(key: string, start: string, time: string, label: string) {
-      if (!start) return
-      times.push(time)
+    for (const [index, point] of task.deadlines.entries()) {
+      const uid =
+        task.noticeId && (point.occurrenceId || task.deadlines.length === 1)
+          ? deadlineUid(task.noticeId, point.occurrenceId ?? null)
+          : `task-${task.id}-due-${index}`
       events.push({
-        uid: `task-${task.id}-${key}`,
-        start,
-        title: `${task.title} · ${label}`,
-        description: task.source,
+        uid,
+        start: point.date,
+        beijingTime: point.time || null,
+        title: `${task.title} · ${point.label}`,
+        description: `${task.source}\n截止: ${deadlineText(point)}`,
         updatedAt: task.updatedAt,
       })
     }
-    task.deadlines.forEach((point, index) =>
-      add(`due-${index}`, point.date, point.time, point.label),
-    )
-    add('personal', task.personalDate, '', '个人截止')
+    const personal = { description: task.source, updatedAt: task.updatedAt }
+    if (task.personalDate)
+      events.push({
+        ...personal,
+        uid: `task-${task.id}-personal`,
+        start: task.personalDate,
+        title: `${task.title} · 个人截止`,
+      })
     const reminder = reminderTime(task)
-    if (!task.completedAt && !task.hidden)
-      add('reminder', reminder.slice(0, 10), reminder.slice(11), '个人提醒')
+    if (reminder && !task.completedAt && !task.hidden)
+      events.push({
+        ...personal,
+        uid: `task-${task.id}-reminder`,
+        start: reminder.slice(0, 10),
+        localTime: reminder.slice(11),
+        title: `${task.title} · 个人提醒`,
+      })
   }
-  if (!events.length) return null
-  // Reuse the existing RFC escaping, folding and sequence logic. A timed deadline is a
-  // floating local instant (no DTEND), not a 24-hour block. Never include private notes.
-  let index = 0
-  return buildMonthIcs(events).replace(
-    /^DTSTART;VALUE=DATE:(\d{8})\r\nDTEND;VALUE=DATE:\d{8}/gm,
-    (block, day: string) => {
-      const time = times[index++]
-      return time ? `DTSTART:${day}T${time.replace(':', '')}00` : block
-    },
-  )
+  return events.length ? buildMonthIcs(events) : null
 }
 export function exportTasks(tasks: AgendaTask[]): string {
   try {

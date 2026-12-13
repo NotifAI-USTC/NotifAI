@@ -7,6 +7,7 @@ import '../data/models.dart';
 import '../data/notice_analysis.dart';
 import '../data/personal_workspace.dart';
 import '../ui/common.dart';
+import '../ui/deadline_picker.dart';
 import '../ui/harmony_design.dart';
 
 Future<void> createPersonalTask(
@@ -17,6 +18,13 @@ Future<void> createPersonalTask(
 }) async {
   final workspace = PersonalWorkspace(services.store, services.settings);
   final analysis = NoticeAnalysis(notice);
+  if (occurrence == null && notice.deadlineOccurrences.length > 1) {
+    final stage = await pickDeadline(context, notice.deadlineOccurrences);
+    if (!context.mounted || stage == null) return;
+    occurrence = analysis.deadlines.singleWhere(
+      (item) => item.occurrenceId == stage.occurrenceId,
+    );
+  }
   final single = analysis.deadlines.length == 1
       ? analysis.deadlines.single
       : null;
@@ -32,8 +40,12 @@ Future<void> createPersonalTask(
   final initial = action == null ? notice.title : '$action · ${notice.title}';
   final task = await showDialog<PersonalTask>(
     context: context,
-    builder: (_) =>
-        _TaskDialog(noticeId: notice.id, initial: initial, due: due),
+    builder: (_) => _TaskDialog(
+      noticeId: notice.id,
+      occurrenceId: item?.occurrenceId,
+      initial: initial,
+      due: due,
+    ),
   );
   if (!context.mounted || task == null) return;
   await perform(context, () async {
@@ -45,10 +57,12 @@ Future<void> createPersonalTask(
 class _TaskDialog extends StatefulWidget {
   const _TaskDialog({
     required this.noticeId,
+    required this.occurrenceId,
     required this.initial,
     required this.due,
   });
   final String noticeId, initial;
+  final String? occurrenceId;
   final CampusDue? due;
   @override
   State<_TaskDialog> createState() => _TaskDialogState();
@@ -137,6 +151,7 @@ class _TaskDialogState extends State<_TaskDialog> {
                 context,
                 PersonalTask(
                   noticeId: widget.noticeId,
+                  occurrenceId: widget.occurrenceId,
                   title: _title.trim(),
                   due: _date == null ? null : CampusDue(_date!, _time),
                 ),

@@ -194,7 +194,11 @@ class _OfflineBody extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (notice.deadline != null) Text('截止日期：${notice.deadline}'),
+          if (notice.deadlineOccurrences.isNotEmpty)
+            for (final item in notice.deadlineOccurrences)
+              Text('截止事项：${item.description}')
+          else if (notice.deadline != null)
+            Text('截止日期：${notice.deadline}'),
           if (content.limited) const Text('部分复杂内容已省略'),
           SelectableText(
             text?.trim().isNotEmpty == true ? text!.trim() : '此通知没有可离线阅读的文字。',

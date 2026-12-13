@@ -14,7 +14,7 @@ import { NOTE_LIMIT, useFavoriteWorkspace } from '../composables/useFavoriteWork
 import { useFavoriteSearch } from '../composables/useFavoriteSearch'
 import { comparePublishDate } from '../utils/date'
 import { buildMonthIcs } from '../utils/ics'
-import { downloadFile, favoritesMarkdown, noticeEvent } from '../utils/noticeExport'
+import { downloadFile, favoritesMarkdown, noticeEvents } from '../utils/noticeExport'
 
 const router = useRouter()
 const store = useUserSettingsStore()
@@ -226,7 +226,12 @@ function exportFolder(kind: 'ics' | 'md') {
       )
       message.value = `已请求导出 ${cards.length} 条收藏`
     } else {
-      const events = cards.map(noticeEvent).filter((event) => event !== null)
+      let skipped = 0
+      const events = cards.flatMap((card) => {
+        const entries = noticeEvents(card)
+        if (!entries.length) skipped++
+        return entries
+      })
       if (!events.length) {
         message.value = '暂无有效日期，未生成日历。'
         return
@@ -235,7 +240,7 @@ function exportFolder(kind: 'ics' | 'md') {
         'notifai-favorites.ics',
         new Blob([buildMonthIcs(events)], { type: 'text/calendar;charset=utf-8' }),
       )
-      message.value = `已请求导出 ${events.length} 项日历，跳过 ${cards.length - events.length} 条无日期通知`
+      message.value = `已请求导出 ${events.length} 项日历，跳过 ${skipped} 条无日期通知`
     }
   } catch {
     message.value = '导出失败，请检查浏览器下载权限。'

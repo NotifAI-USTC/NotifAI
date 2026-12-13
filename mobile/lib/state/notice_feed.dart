@@ -214,10 +214,7 @@ class NoticeFeed extends ChangeNotifier {
       sort: f?.sort ?? 'latest',
       includeTotal: false,
       source: f?.source,
-      sourceIds: [
-        ?selectedId,
-        for (final name in names) ?ids[name],
-      ],
+      sourceIds: [?selectedId, for (final name in names) ?ids[name]],
       contentType: f?.contentType,
       categories: inherited
           ? p.subscribedCategories
@@ -266,7 +263,7 @@ class NoticeFeed extends ChangeNotifier {
         (q.dateTo == null ||
             (n.publishDate != null &&
                 n.publishDate!.compareTo(q.dateTo!) <= 0)) &&
-        (q.hasDeadline == null || (n.deadline != null) == q.hasDeadline) &&
+        (q.hasDeadline == null || n.hasDeadline == q.hasDeadline) &&
         (filters?.isRead == null ||
             p.readIds.contains(n.id) == filters!.isRead) &&
         (filters?.isStarred == null ||

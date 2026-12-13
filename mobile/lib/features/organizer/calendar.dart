@@ -14,16 +14,13 @@ class CalendarScreen extends StatefulWidget {
 }
 
 class _AgendaEvent {
-  const _AgendaEvent(
-    this.notice,
-    this.date, {
-    required this.deadline,
-    required this.published,
-  });
+  const _AgendaEvent(this.notice, this.event);
   final CalendarEntry notice;
-  final String date;
-  final bool deadline;
-  final bool published;
+  final CalendarEvent event;
+  String get date => event.date;
+  bool get deadline => event.deadline;
+  bool get published => event.published;
+  DeadlineOccurrence? get stage => event.occurrence;
 }
 
 class _CalendarSnapshot {
@@ -227,31 +224,18 @@ class _CalendarScreenState extends State<CalendarScreen>
           !sourceIds.contains(entry.sourceId)) {
         continue;
       }
-      final publishDate = entry.publishDate;
-      final deadline = entry.deadline;
-      if (!_deadlineOnly && publishDate != null && visible(publishDate)) {
-        events.add(
-          _AgendaEvent(
-            entry,
-            publishDate,
-            deadline: deadline == publishDate,
-            published: true,
-          ),
-        );
-      }
-      if (deadline != null &&
-          (_deadlineOnly || deadline != publishDate) &&
-          visible(deadline)) {
-        events.add(
-          _AgendaEvent(entry, deadline, deadline: true, published: false),
-        );
+      for (final event in entry.events(deadlineOnly: _deadlineOnly)) {
+        if (visible(event.date)) events.add(_AgendaEvent(entry, event));
       }
     }
     events.sort((a, b) {
       final byDate = a.date.compareTo(b.date);
       if (byDate != 0) return byDate;
       if (a.deadline != b.deadline) return a.deadline ? -1 : 1;
-      return a.notice.title.compareTo(b.notice.title);
+      final time = (a.stage?.time ?? '24:00').compareTo(
+        b.stage?.time ?? '24:00',
+      );
+      return time != 0 ? time : a.notice.title.compareTo(b.notice.title);
     });
     return events;
   }
@@ -267,20 +251,7 @@ class _CalendarScreenState extends State<CalendarScreen>
       await widget.services.actions.exportCalendar(
         [
           for (final entry in entries.values)
-            if (!_deadlineOnly)
-              entry
-            else
-              CalendarEntry(
-                id: entry.id,
-                source: entry.source,
-                title: entry.title,
-                sourceId: entry.sourceId,
-                publishDate: null,
-                deadline: entry.deadline,
-                revision: entry.revision,
-                updatedAt: entry.updatedAt,
-                contentType: entry.contentType,
-              ),
+            _deadlineOnly ? entry.deadlinesOnly() : entry,
         ],
         rangeStart: dateOnly(snapshot.start),
         rangeEnd: dateOnly(snapshot.end),
@@ -533,7 +504,7 @@ class _CalendarScreenState extends State<CalendarScreen>
                         _monthGrid(snapshot, events),
                       const SizedBox(height: 16),
                       Text(
-                        '${events.length} 项日程 · ${_deadlineOnly ? '仅显示截止事项' : '发布与截止分开标识，同日合并'}',
+                        '${events.length} 项日程 · ${_deadlineOnly ? '仅显示截止事项' : '同日发布只标注一次，各截止事项分别显示'}',
                         style: Theme.of(context).textTheme.bodyMedium,
                       ),
                       const SizedBox(height: 16),
@@ -594,7 +565,8 @@ class _CalendarScreenState extends State<CalendarScreen>
                                   ? event.published
                                         ? '发布并截止'
                                         : '截止'
-                                  : '发布'} · ${event.notice.source}',
+                                  : '发布'} · ${event.notice.source}'
+                              '${event.stage == null ? '' : '\n${event.stage!.description}'}',
                             ),
                             trailing: IconButton(
                               tooltip: '添加到系统日历',
@@ -604,6 +576,7 @@ class _CalendarScreenState extends State<CalendarScreen>
                                 () => widget.services.actions.addCalendarEvent(
                                   event.notice,
                                   date: event.date,
+                                  occurrenceId: event.stage?.occurrenceId,
                                 ),
                               ),
                             ),

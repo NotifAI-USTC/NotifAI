@@ -74,6 +74,7 @@ describe('ShareDialog', () => {
   })
 
   afterEach(() => {
+    vi.restoreAllMocks()
     vi.useRealTimers()
   })
 
@@ -161,6 +162,40 @@ describe('ShareDialog', () => {
     expect(wrapper.find('[title="复制原文链接"]').exists()).toBe(false)
   })
 
+  it('downloads the two same-day deadlines shown in the preview rather than publication', async () => {
+    const point = {
+      occurrenceId: 'a'.repeat(32),
+      label: '初审',
+      date: '2026-08-05',
+      time: '09:00',
+      audience: null,
+    }
+    const wrapper = mountDialog()
+    await wrapper.setProps({
+      notice: {
+        ...notice,
+        deadlineOccurrences: [
+          { ...point, occurrenceId: 'b'.repeat(32), label: '复审', time: '17:00' },
+          point,
+        ],
+      },
+    })
+    const blobs: Blob[] = []
+    vi.spyOn(URL, 'createObjectURL').mockImplementation((value) => {
+      blobs.push(value as Blob)
+      return 'blob:https://localhost/download'
+    })
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    expect(wrapper.text()).toContain('初审 2026-08-05 09:00')
+    expect(wrapper.text()).toContain('复审 2026-08-05 17:00')
+    await wrapper.get('[title="下载日历事项"]').trigger('click')
+    await flushPromises()
+    const text = await blobs[0].text()
+    expect(text.match(/^DTSTART.+$/gm)).toEqual([
+      'DTSTART:20260805T010000Z',
+      'DTSTART:20260805T090000Z',
+    ])
+  })
   it('reports a QR generation failure', async () => {
     mocks.qrToDataURL.mockRejectedValue(new Error('boom'))
     const wrapper = mountDialog()

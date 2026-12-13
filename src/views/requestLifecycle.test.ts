@@ -252,6 +252,36 @@ describe('view request lifecycle', () => {
     expect(wrapper.get('.ddl-bar-stub').text()).toBe('1')
   })
 
+  it('counts each current phase once even when the compatibility date is expired', async () => {
+    const point = {
+      date: getLocalToday(),
+      time: '10:00',
+      label: '报名',
+      audience: null,
+      occurrenceId: '1'.repeat(32),
+    }
+    mocks.fetchNotices.mockResolvedValue({
+      items: [
+        makeNotice({
+          deadline: '2000-01-01',
+          deadlineOccurrences: [
+            point,
+            { ...point, occurrenceId: '2'.repeat(32), label: '提交', time: '17:00' },
+            { ...point, occurrenceId: '3'.repeat(32), date: '2000-01-01' },
+          ],
+        }),
+      ],
+      total: 1,
+      invalidItemCount: 0,
+    })
+    mocks.fetchDeadlineNotices.mockResolvedValue({ items: [], total: 0 })
+    const wrapper = shallowMount(Home, { global: { stubs } })
+    wrappers.push(wrapper)
+    await flushPromises()
+    const stats = wrapper.get('[aria-label="通知统计概览"]').text()
+    expect(stats).toContain('当前列表已加载 1 条')
+    expect(stats).toContain('当前列表近 7 天 DDL 2 个')
+  })
   it('aborts the Home deadline request on unmount', async () => {
     let deadlineSignal: AbortSignal | undefined
     mocks.fetchNotices.mockImplementation(() => pendingPromise())

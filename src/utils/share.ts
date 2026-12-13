@@ -5,6 +5,7 @@
 import type { NoticeItem } from '../types/notice'
 import { buildNoticeUrl } from './appUrl'
 import { originalLink, singleLine } from './noticeExport'
+import { deadlinePoints, deadlineText } from './deadlines'
 import { assertNoticeId } from './validation'
 
 function noticeUrl(id: string): string {
@@ -89,7 +90,7 @@ export async function copyNoticeContent(notice: NoticeItem): Promise<boolean> {
     [
       singleLine(notice.title),
       singleLine(notice.aiSummary),
-      notice.deadline && `截止: ${singleLine(notice.deadline)}`,
+      ...deadlinePoints(notice).map((point) => `截止: ${singleLine(deadlineText(point))}`),
       `来源: ${singleLine(notice.source)}`,
       `发布时间: ${notice.publishDate ?? '未知'}`,
       original && `原文: ${original}`,
@@ -103,7 +104,7 @@ function groupMessage(notice: NoticeItem): string {
   const original = originalLink(notice)
   return [
     `【${singleLine(notice.source, 24)}】${singleLine(notice.title, 56)}`,
-    notice.deadline && `截止：${singleLine(notice.deadline)}`,
+    ...deadlinePoints(notice).map((point) => `截止：${singleLine(deadlineText(point))}`),
     singleLine(notice.coreAction.trim() || notice.aiSummary, 72),
     original && `原文：${original}`,
   ]
@@ -119,7 +120,7 @@ export function generateShareText(notice: NoticeItem): string {
   const original = originalLink(notice)
   return [
     `【通知】${singleLine(notice.title)}`,
-    notice.deadline && `【截止】${singleLine(notice.deadline)}`,
+    ...deadlinePoints(notice).map((point) => `【截止】${singleLine(deadlineText(point))}`),
     notice.coreAction && `【事项】${singleLine(notice.coreAction)}`,
     notice.aiSummary && `【摘要】${singleLine(notice.aiSummary)}`,
     `【来源】${singleLine(notice.source)}`,

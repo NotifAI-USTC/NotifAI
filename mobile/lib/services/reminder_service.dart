@@ -208,12 +208,12 @@ class ReminderService extends ChangeNotifier {
           (raw['plans'] as List).length > maxReminderPlans) {
         throw const ReminderException('本地提醒记录格式不兼容，已保留原始记录');
       }
-      final ids = <String>{};
+      final ids = <(String, String?)>{};
       final systemIds = <int>{};
       final restored = <ReminderPlan>[];
       for (final item in raw['plans'] as List) {
         final plan = ReminderPlan.fromJson(item);
-        if (!ids.add(plan.id) || !systemIds.add(plan.notificationId)) {
+        if (!ids.add(plan.key) || !systemIds.add(plan.notificationId)) {
           throw const ReminderException('本地提醒记录包含重复编号，已保留原始记录');
         }
         restored.add(plan);
@@ -365,7 +365,7 @@ class ReminderService extends ChangeNotifier {
     Object? error,
     bool deadlineUnchecked = false,
   }) {
-    final index = _plans.indexWhere((entry) => entry.id == plan.id);
+    final index = _plans.indexWhere((entry) => entry.key == plan.key);
     if (index < 0) return;
     _plans[index] = plan.withRegistration(
       status,
@@ -395,20 +395,38 @@ class ReminderService extends ChangeNotifier {
     throw const ReminderException('本地提醒编号已用尽');
   }
 
-  Future<void> schedule(Notice notice, DateTime when) => _forProfile(() async {
+  Future<void> schedule(
+    Notice notice,
+    DateTime when, {
+    String? occurrenceId,
+  }) => _forProfile(() async {
     if (!_settings.value.notificationEnabled) {
       throw const ReminderException('请先在“我的”中启用本地通知提醒');
     }
     if (!_settings.value.importantIds.contains(notice.id)) {
       throw const ReminderException('请先将该通知标记为重要');
     }
+    final stages = notice.deadlineOccurrences;
+    final stage = occurrenceId != null
+        ? notice.occurrence(occurrenceId)
+        : stages.length == 1
+        ? stages.single
+        : null;
+    if (stage == null && (occurrenceId != null || stages.isNotEmpty)) {
+      throw const ReminderException('请选择有效的截止事项');
+    }
+    final deadline = stage?.date ?? notice.deadline;
     final rejection = reminderTimeRejection(
-      deadline: notice.deadline,
+      deadline: deadline,
+      deadlineTime: stage?.time,
+      structured: stage != null,
       when: when,
       now: DateTime.now(),
     );
     if (rejection != null) throw ReminderException(rejection);
-    final previous = _plans.where((plan) => plan.id == notice.id).firstOrNull;
+    final previous = _plans
+        .where((plan) => plan.key == (notice.id, stage?.occurrenceId))
+        .firstOrNull;
     if (previous == null && _plans.length >= maxReminderPlans) {
       throw const ReminderException('最多保留 60 个近期提醒，请先取消其他提醒');
     }
@@ -418,7 +436,12 @@ class ReminderService extends ChangeNotifier {
       id: notice.id,
       title: notice.title,
       when: when,
-      deadline: notice.deadline!,
+      deadline: deadline!,
+      deadlineTime: stage?.time,
+      deadlineLabel: stage?.label,
+      audience: stage?.audience,
+      occurrenceId: stage?.occurrenceId,
+      revision: notice.revision,
       notificationId: previous?.notificationId ?? _allocateId(),
       lastCrawl: notice.lastCrawl,
     );
@@ -430,7 +453,7 @@ class ReminderService extends ChangeNotifier {
     try {
       await _scheduleSystem(plan);
       await _persist([
-        ..._plans.where((item) => item.id != notice.id),
+        ..._plans.where((item) => item.key != plan.key),
         plan.withRegistration(ReminderRegistration.registered),
       ]);
     } catch (failure) {
@@ -471,7 +494,7 @@ class ReminderService extends ChangeNotifier {
     await _cancelSystemPlan(plan.notificationId);
     _recordRegistration(plan, ReminderRegistration.pending);
     try {
-      await _persist(_plans.where((item) => item.id != plan.id).toList());
+      await _persist(_plans.where((item) => item.key != plan.key).toList());
     } catch (failure) {
       try {
         if (restoreOnFailure && plan.when.isAfter(DateTime.now())) {
@@ -490,11 +513,14 @@ class ReminderService extends ChangeNotifier {
     }
   }
 
-  Future<void> cancel(String noticeId) => _forProfile(() async {
-    final plan = _plans.where((item) => item.id == noticeId).firstOrNull;
-    if (plan != null) await _cancelPlan(plan);
-    _error = null;
-  });
+  Future<void> cancel(String noticeId, {String? occurrenceId}) =>
+      _forProfile(() async {
+        final plan = _plans
+            .where((item) => item.key == (noticeId, occurrenceId))
+            .firstOrNull;
+        if (plan != null) await _cancelPlan(plan);
+        _error = null;
+      });
 
   /// Safe for resume / settings listeners. Failures remain visible via [error],
   /// while explicit user scheduling, cancellation and tests throw to their UI.
@@ -572,7 +598,7 @@ class ReminderService extends ChangeNotifier {
     }
     if (_plans.isNotEmpty) _emit();
     final failures = <String>[];
-    final blocked = <String>{};
+    final blocked = <int>{};
     var important = _settings.value.importantIds;
     var importantIds = important.toSet();
     bool locallyEligible(ReminderPlan plan) {
@@ -591,7 +617,7 @@ class ReminderService extends ChangeNotifier {
 
     Future<void> discard(ReminderPlan plan) async {
       if (!active()) return;
-      blocked.add(plan.id);
+      blocked.add(plan.notificationId);
       try {
         // Invalid plans must stay cancelled even if SQLite removal fails. Keep
         // the record and an explicit error for retry, not a restored OS alarm.
@@ -623,36 +649,104 @@ class ReminderService extends ChangeNotifier {
     // Disk entries are snapshots, possibly older than the plan itself.
     // Only a complete online result can invalidate a locally eligible plan.
     final candidates = _plans
-        .where((plan) => !blocked.contains(plan.id))
+        .where((plan) => !blocked.contains(plan.notificationId))
         .toList();
-    final unchecked = <String>{};
+    final unchecked = <int>{};
     if (candidates.isNotEmpty) {
       try {
         final latest = await _repository.batch(
-          candidates.map((plan) => plan.id).toList(),
+          candidates.map((plan) => plan.id).toSet().toList(),
           light: true,
         );
         if (!active()) return;
         final byId = {for (final notice in latest.found) notice.id: notice};
+        final verified = <int, ReminderPlan>{};
         for (final plan in candidates) {
+          if (!active()) return;
           final notice = byId[plan.id];
-          if (latest.missing.contains(plan.id)) {
+          if (latest.unknown.contains(plan.id)) {
+            unchecked.add(plan.notificationId);
+          } else if (latest.missing.contains(plan.id)) {
             await discard(plan);
           } else if (notice == null ||
+              (plan.revision != null &&
+                  (notice.revision == null ||
+                      notice.revision! < plan.revision!)) ||
               (plan.lastCrawl != null &&
-                  notice.lastCrawl != null &&
-                  DateTime.parse(notice.lastCrawl!)
-                      .isBefore(DateTime.parse(plan.lastCrawl!)))) {
-            unchecked.add(plan.id);
-          } else if (notice.deadline != plan.deadline) {
-            await discard(plan);
+                  (notice.lastCrawl == null ||
+                      DateTime.parse(notice.lastCrawl!)
+                          .isBefore(DateTime.parse(plan.lastCrawl!)))) ||
+              const {
+                'pending',
+                'failed',
+                'unavailable',
+              }.contains(notice.analysisStatus)) {
+            unchecked.add(plan.notificationId);
+          } else {
+            DeadlineOccurrence? stage;
+            if (plan.occurrenceId case final id?) {
+              // No projection on an older server does not mean that the
+              // occurrence disappeared. Never fall back to another stage.
+              if (!notice.hasDeadlineProjection) {
+                unchecked.add(plan.notificationId);
+                continue;
+              }
+              stage = notice.occurrence(id);
+              if (stage == null ||
+                  stage.date != plan.deadline ||
+                  stage.time != plan.deadlineTime) {
+                await discard(plan);
+                continue;
+              }
+            } else if (notice.deadlineOccurrences.isNotEmpty) {
+              // Legacy plans have no identity beyond a civil date. Bind once,
+              // only if that date identifies one unclaimed occurrence.
+              final matches = notice.deadlineOccurrences.where(
+                (item) => item.date == plan.deadline,
+              );
+              if (matches.isEmpty) {
+                await discard(plan);
+                continue;
+              }
+              if (matches.length != 1 ||
+                  candidates.any(
+                    (other) =>
+                        other.key == (plan.id, matches.first.occurrenceId),
+                  )) {
+                unchecked.add(plan.notificationId);
+                continue;
+              }
+              stage = matches.single;
+            } else if (notice.deadline != plan.deadline) {
+              await discard(plan);
+              continue;
+            }
+            if (plan.revision != notice.revision ||
+                plan.lastCrawl != notice.lastCrawl ||
+                plan.title != notice.title ||
+                plan.occurrenceId != stage?.occurrenceId ||
+                plan.deadlineLabel != stage?.label ||
+                plan.audience != stage?.audience) {
+              final updated = plan.verified(notice, stage);
+              if (!locallyEligible(updated)) {
+                await discard(plan);
+              } else {
+                verified[plan.notificationId] = updated;
+              }
+            }
           }
         }
+        if (!active()) return;
+        if (verified.isNotEmpty) {
+          await _persist([
+            for (final plan in _plans) verified[plan.notificationId] ?? plan,
+          ]);
+        }
         if (unchecked.isNotEmpty) {
-          failures.add('${unchecked.length} 条通知的截止日期暂时无法核对，保留已有有效提醒');
+          failures.add('${unchecked.length} 项截止日期暂时无法核对，保留已有有效提醒');
         }
       } catch (failure) {
-        unchecked.addAll(candidates.map((plan) => plan.id));
+        unchecked.addAll(candidates.map((plan) => plan.notificationId));
         failures.add('未能核对最新截止日期，保留已有有效提醒：$failure');
       }
       if (!active()) return;
@@ -660,7 +754,7 @@ class ReminderService extends ChangeNotifier {
     // Settings and permissions can change while the network request is in
     // flight. Re-check both before restoring any scheduled notifications.
     for (final plan in List<ReminderPlan>.of(_plans)) {
-      if (!blocked.contains(plan.id) && !locallyEligible(plan)) {
+      if (!blocked.contains(plan.notificationId) && !locallyEligible(plan)) {
         await discard(plan);
       }
     }
@@ -680,7 +774,7 @@ class ReminderService extends ChangeNotifier {
     }
     if (!active()) return;
     final retained = _plans
-        .where((plan) => !blocked.contains(plan.id))
+        .where((plan) => !blocked.contains(plan.notificationId))
         .toList();
     await _clearUnexpectedSystemPlans(
       retained.map((plan) => plan.notificationId).toSet(),
@@ -708,7 +802,7 @@ class ReminderService extends ChangeNotifier {
             _recordRegistration(
               plan,
               ReminderRegistration.registered,
-              deadlineUnchecked: unchecked.contains(plan.id),
+              deadlineUnchecked: unchecked.contains(plan.notificationId),
             );
           } catch (failure) {
             if (!active()) return;

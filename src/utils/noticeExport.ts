@@ -1,6 +1,7 @@
 import type { NoticeItem } from '../types/notice'
 import { buildNoticeUrl } from './appUrl'
 import { parseLocalDate } from './date'
+import { deadlinePoints, deadlineText, deadlineUid } from './deadlines'
 import type { IcsEvent } from './ics'
 import { assertNoticeId, isValidNoticeId, normalizeTrustedNoticeUrl } from './validation'
 
@@ -16,27 +17,43 @@ export function originalLink(notice: NoticeItem): string {
   return normalizeTrustedNoticeUrl(notice.originUrl) ?? ''
 }
 
-export function noticeEvent(notice: NoticeItem): IcsEvent | null {
-  const deadline = notice.deadline && parseLocalDate(notice.deadline) ? notice.deadline : null
-  const start = deadline ?? notice.publishDate
-  if (!start || !parseLocalDate(start) || !isValidNoticeId(notice.id)) return null
+export function noticeEvents(notice: NoticeItem): IcsEvent[] {
+  if (!isValidNoticeId(notice.id)) return []
+  const points = deadlinePoints(notice)
+  if (!points.length && (!notice.publishDate || !parseLocalDate(notice.publishDate))) return []
   const original = originalLink(notice)
-  const id = notice.id
-  return {
-    uid: `${id}-${deadline ? 'deadline' : 'publish'}`,
-    start,
-    title: `${deadline ? '截止' : '发布'} · ${singleLine(notice.title)}`,
-    description: [
-      `来源: ${singleLine(notice.source)}`,
-      singleLine(notice.coreAction || notice.aiSummary, 300),
-      original && `原文: ${original}`,
-      buildNoticeUrl(id),
-    ]
-      .filter(Boolean)
-      .join('\n'),
+  const common = {
     revision: notice.revision,
     updatedAt: notice.metadataUpdatedAt,
   }
+  const title = singleLine(notice.title)
+  const description = [
+    `来源: ${singleLine(notice.source)}`,
+    singleLine(notice.coreAction || notice.aiSummary, 300),
+    original && `原文: ${original}`,
+    buildNoticeUrl(notice.id),
+  ]
+    .filter(Boolean)
+    .join('\n')
+  if (!points.length) {
+    return [
+      {
+        ...common,
+        uid: `${notice.id}-publish`,
+        start: notice.publishDate!,
+        title: `发布 · ${title}`,
+        description,
+      },
+    ]
+  }
+  return points.map((point) => ({
+    ...common,
+    uid: deadlineUid(notice.id, point.occurrenceId),
+    start: point.date,
+    beijingTime: point.time,
+    title: ['截止', singleLine(point.label), title].filter(Boolean).join(' · '),
+    description: `截止: ${singleLine(deadlineText(point))}\n${description}`,
+  }))
 }
 
 function literal(text: string): string {
@@ -56,7 +73,8 @@ export function favoritesMarkdown(name: string, notices: readonly NoticeItem[]):
     const original = originalLink(notice)
     lines.push(`## ${literal(notice.title)}`, '', `- 来源：${literal(notice.source)}`)
     if (notice.publishDate) lines.push(`- 发布：${literal(notice.publishDate)}`)
-    if (notice.deadline) lines.push(`- 截止：${literal(notice.deadline)}`)
+    for (const point of deadlinePoints(notice))
+      lines.push(`- 截止：${literal(deadlineText(point))}`)
     if (notice.coreAction) lines.push(`- 事项：${literal(notice.coreAction)}`)
     if (notice.aiSummary) lines.push(`- 摘要：${literal(notice.aiSummary)}`)
     if (original) lines.push(`- [原文](${link(original)})`)

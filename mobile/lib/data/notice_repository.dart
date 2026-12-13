@@ -114,6 +114,14 @@ Notice mergeNoticeBody(Notice metadata, Notice? detail) {
     originUrl: metadata.originUrl,
     cleanContent: detail.cleanContent,
     deadline: metadata.deadline,
+    deadlineOccurrences: metadata.hasDeadlineProjection
+        ? metadata.deadlineOccurrences
+        : detail.hasDeadlineProjection &&
+              metadata.revision != null &&
+              metadata.revision == detail.revision &&
+              metadata.deadline == detail.deadline
+        ? detail.deadlineOccurrences
+        : null,
     contentType: metadata.contentType,
     firstSeen: metadata.firstSeen,
     lastCrawl: metadata.lastCrawl,
@@ -639,7 +647,7 @@ class NoticeRepository {
           ..remove('light')
           ..['days'] = '$days';
     // This route is GET-only. The home strip needs just the earliest page:
-    // merge each partition's earliest page in the service's (deadline,id) order.
+    // Merge each partition by stage, not just by notice.
     final names = query['sources[]'] as List<String>? ?? const <String>[];
     final ids = query['sourceIds[]'] as List<String>? ?? const <String>[];
     if (page == 1 &&
@@ -665,13 +673,9 @@ class NoticeRepository {
         sources: names.skip(nameSplit).toList(),
         sourceIds: ids.skip(idSplit).toList(),
       );
-      final unique = {for (final item in left.followedBy(right)) item.id: item}
-          .values
-          .toList();
-      unique.sort((a, b) {
-        final order = a.deadline.compareTo(b.deadline);
-        return order != 0 ? order : a.id.compareTo(b.id);
-      });
+      final unique = {
+        for (final item in left.followedBy(right)) item.key: item,
+      }.values.toList()..sort(DeadlineEntry.compare);
       return unique.take(pageSize).toList();
     }
     final json = await _request('notices/deadlines', query: query);
@@ -680,7 +684,7 @@ class NoticeRepository {
       final rows = validatedRows(
         r['items'],
         DeadlineEntry.fromJson,
-        (n) => n.id,
+        (n) => n.key,
         max: 500,
       );
       if (validatedCount(r['total'], max: 10000000) < rows.items.length) {
