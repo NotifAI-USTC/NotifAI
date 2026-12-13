@@ -4,9 +4,11 @@
 
 import type { NoticeItem } from '../types/notice'
 import { buildNoticeUrl } from './appUrl'
+import { originalLink, singleLine } from './noticeExport'
+import { assertNoticeId } from './validation'
 
 function noticeUrl(id: string): string {
-  return buildNoticeUrl(id)
+  return buildNoticeUrl(assertNoticeId(id))
 }
 
 function fallbackCopy(text: string): boolean {
@@ -15,15 +17,18 @@ function fallbackCopy(text: string): boolean {
   textarea.setAttribute('readonly', '')
   textarea.style.position = 'fixed'
   textarea.style.opacity = '0'
-  document.body.appendChild(textarea)
-  textarea.select()
-
+  const active = document.activeElement
   try {
+    // Keep the legacy fallback inside the active dialog's focus trap.
+    const parent = active?.closest('[role="dialog"]') ?? document.body
+    parent.appendChild(textarea)
+    textarea.select()
     return document.execCommand('copy')
   } catch {
     return false
   } finally {
     textarea.remove()
+    if (active instanceof HTMLElement) active.focus({ preventScroll: true })
   }
 }
 
@@ -54,8 +59,8 @@ export async function shareNotice(notice: NoticeItem): Promise<ShareResult> {
 
   try {
     await navigator.share({
-      title: notice.title,
-      text: `${notice.title}\n\n${notice.aiSummary}`,
+      title: singleLine(notice.title),
+      text: groupMessage(notice),
       url: noticeUrl(notice.id),
     })
     return 'shared'
@@ -68,7 +73,6 @@ export async function shareNotice(notice: NoticeItem): Promise<ShareResult> {
     ) {
       return 'canceled'
     }
-    console.error('分享失败:', error)
     return 'failed'
   }
 }
@@ -80,22 +84,52 @@ export async function copyNoticeLink(notice: NoticeItem): Promise<boolean> {
 
 // 复制通知内容
 export async function copyNoticeContent(notice: NoticeItem): Promise<boolean> {
-  const content = `${notice.title}\n\n${notice.aiSummary}\n\n来源: ${notice.source}\n发布时间: ${notice.publishDate ?? '未知'}`
-
-  return copyText(content)
+  const original = originalLink(notice)
+  return copyText(
+    [
+      singleLine(notice.title),
+      singleLine(notice.aiSummary),
+      notice.deadline && `截止: ${singleLine(notice.deadline)}`,
+      `来源: ${singleLine(notice.source)}`,
+      `发布时间: ${notice.publishDate ?? '未知'}`,
+      original && `原文: ${original}`,
+    ]
+      .filter(Boolean)
+      .join('\n'),
+  )
 }
 
-// 生成分享文本（纯文本，复制到剪贴板用；不使用 emoji，改用文字标签保证跨平台可读性）
+function groupMessage(notice: NoticeItem): string {
+  const original = originalLink(notice)
+  return [
+    `【${singleLine(notice.source, 24)}】${singleLine(notice.title, 56)}`,
+    notice.deadline && `截止：${singleLine(notice.deadline)}`,
+    singleLine(notice.coreAction.trim() || notice.aiSummary, 72),
+    original && `原文：${original}`,
+  ]
+    .filter(Boolean)
+    .join('\n')
+}
+
+export function generateGroupText(notice: NoticeItem): string {
+  return `${groupMessage(notice)}\n详情：${noticeUrl(notice.id)}`
+}
+
 export function generateShareText(notice: NoticeItem): string {
-  let text = `【通知】${notice.title}\n`
-  text += `【摘要】${notice.aiSummary}\n`
-  text += `【来源】${notice.source}\n`
+  const original = originalLink(notice)
+  return [
+    `【通知】${singleLine(notice.title)}`,
+    notice.deadline && `【截止】${singleLine(notice.deadline)}`,
+    notice.coreAction && `【事项】${singleLine(notice.coreAction)}`,
+    notice.aiSummary && `【摘要】${singleLine(notice.aiSummary)}`,
+    `【来源】${singleLine(notice.source)}`,
+    original && `【原文】${original}`,
+    `【链接】${noticeUrl(notice.id)}`,
+  ]
+    .filter(Boolean)
+    .join('\n')
+}
 
-  if (notice.deadline) {
-    text += `【截止】${notice.deadline}\n`
-  }
-
-  text += `\n【链接】${noticeUrl(notice.id)}`
-
-  return text
+export function generateMobileText(notice: NoticeItem): string {
+  return `App：notifai://detail/${assertNoticeId(notice.id)}\n网页：${noticeUrl(notice.id)}`
 }

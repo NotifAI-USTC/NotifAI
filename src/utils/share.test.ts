@@ -1,6 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { NoticeItem } from '../types/notice'
-import { copyNoticeContent, copyText, shareNotice } from './share'
+import MarkdownIt from 'markdown-it'
+import {
+  copyNoticeContent,
+  copyText,
+  generateShareText,
+  generateMobileText,
+  generateGroupText,
+  shareNotice,
+} from './share'
+import { favoritesMarkdown, noticeEvent } from './noticeExport'
+import { buildMonthIcs } from './ics'
 
 const notice: NoticeItem = {
   id: 'notice-1',
@@ -18,6 +28,70 @@ const notice: NoticeItem = {
   cleanContent: '',
   attachments: [],
 }
+
+describe('public notice formats', () => {
+  const event = {
+    ...notice,
+    deadline: '2026-09-10',
+    coreAction: '报名',
+    cleanContent: '不导出正文',
+    analysisDetails: { private: '隐私数据' },
+    note: '私密备注',
+  }
+
+  it('keeps the source, action, deadline, original and evergreen website without dumping private data', () => {
+    for (const output of [generateGroupText(event), generateShareText(event)]) {
+      for (const value of [
+        event.source,
+        event.title,
+        event.coreAction,
+        event.deadline,
+        event.originUrl,
+        '#/detail/notice-1',
+      ]) {
+        expect(output).toContain(value)
+      }
+      expect(output).not.toMatch(/私密备注|不导出正文|隐私数据/)
+    }
+    const compact = generateGroupText({ ...event, coreAction: '短'.repeat(9000) })
+    expect(compact.length).toBeLessThan(300)
+    expect(compact).toContain(event.originUrl)
+    expect(generateMobileText(event)).toContain('#/detail/notice-1')
+    expect(generateMobileText(event)).toContain('notifai://detail/notice-1')
+    expect(() => generateMobileText({ ...event, id: 'abc/../x' })).toThrow()
+  })
+
+  it('prevents active Markdown, images, raw HTML and untrusted source links', () => {
+    const unsafe = {
+      ...event,
+      title: '<script>alert(1)</script>\n![a](https://evil.test)',
+      aiSummary: '[open](javascript:alert(1))',
+      originUrl: 'https://evil.test/notice',
+    }
+    const md = favoritesMarkdown('<iframe>', [unsafe, event])
+    const html = new MarkdownIt({ html: true }).render(md)
+    expect(html).not.toMatch(/<script|<iframe|<img|href="javascript:|私密备注|不导出正文|隐私数据/)
+    expect(html).toContain(`href="${event.originUrl}"`)
+    expect(generateShareText({ ...event, originUrl: 'javascript:alert(1)' })).not.toContain(
+      'javascript:',
+    )
+    expect(
+      generateGroupText({ ...event, originUrl: 'https://u:p@www.ustc.edu.cn/' }),
+    ).not.toContain('u:p')
+  })
+
+  it('uses calendar-compatible UIDs, preferring a valid deadline, then publication, never today', () => {
+    const entry = noticeEvent({ ...event, title: '公告\r\nEND:VEVENT' })!
+    const ics = buildMonthIcs([entry, entry]).replaceAll('\r\n ', '')
+    expect(ics).toContain('UID:notice-1-deadline@notifai')
+    expect(ics).toContain('DTSTART;VALUE=DATE:20260910')
+    expect(ics).toContain(event.originUrl)
+    expect(ics.match(/\r\nEND:VEVENT/g)).toHaveLength(1)
+    expect(ics).not.toMatch(/私密备注|不导出正文|隐私数据/)
+    expect(noticeEvent(notice)?.start).toBe(notice.publishDate)
+    expect(noticeEvent({ ...notice, deadline: '2026-02-30', publishDate: null })).toBeNull()
+  })
+})
 
 describe('copyText', () => {
   afterEach(() => {
@@ -73,6 +147,12 @@ describe('shareNotice', () => {
     const share = vi.fn().mockResolvedValueOnce(undefined)
     Object.defineProperty(navigator, 'share', { configurable: true, value: share })
     await expect(shareNotice(notice)).resolves.toBe('shared')
+    expect(share).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: expect.stringContaining(notice.originUrl),
+        url: expect.stringContaining('#/detail/notice-1'),
+      }),
+    )
 
     share.mockRejectedValueOnce(new DOMException('canceled', 'AbortError'))
     await expect(shareNotice(notice)).resolves.toBe('canceled')

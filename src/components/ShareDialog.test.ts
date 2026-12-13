@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   copyNoticeContent: vi.fn(),
   copyText: vi.fn(),
   qrToDataURL: vi.fn(),
+  createCard: vi.fn(),
 }))
 
 vi.mock('../utils/share', () => ({
@@ -16,8 +17,12 @@ vi.mock('../utils/share', () => ({
   copyNoticeContent: mocks.copyNoticeContent,
   copyText: mocks.copyText,
   generateShareText: () => 'share text',
+  generateGroupText: () => '群聊短文本',
+  generateMobileText: () => 'App 深链',
   isShareSupported: () => true,
 }))
+
+vi.mock('../utils/shareCard', () => ({ createShareCard: mocks.createCard }))
 
 vi.mock('qrcode', () => ({
   default: { toDataURL: mocks.qrToDataURL },
@@ -121,6 +126,39 @@ describe('ShareDialog', () => {
     expect(img.exists()).toBe(true)
     expect(img.attributes('src')).toBe('data:image/png;base64,FAKE')
     expect(wrapper.text()).toContain('https://notifai.example/#/detail/notice-1')
+  })
+
+  it('keeps an unsuccessful download open and never auto-closes while another action is pending', async () => {
+    mocks.copyNoticeLink.mockResolvedValue(true)
+    mocks.createCard.mockImplementationOnce(async () => {
+      vi.advanceTimersByTime(2000)
+      throw new Error('canvas unavailable')
+    })
+    const wrapper = mountDialog()
+    await wrapper.get('[title="复制链接"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[title="下载分享卡片"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.emitted('close')).toBeUndefined()
+    expect(wrapper.get('[role="status"]').text()).toContain('下载失败')
+  })
+
+  it('downloads just the generated PNG and offers a trusted original link', async () => {
+    mocks.createCard.mockResolvedValue('data:image/png;base64,FAKE')
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
+      this: HTMLAnchorElement,
+    ) {
+      expect(this.download).toBe('notifai-card-notice-1.png')
+      expect(this.href).toBe('data:image/png;base64,FAKE')
+    })
+    const wrapper = mountDialog()
+    await wrapper.get('[title="下载分享卡片"]').trigger('click')
+    await flushPromises()
+    expect(click).toHaveBeenCalledOnce()
+    expect(wrapper.text()).toContain('已请求下载')
+    expect(wrapper.find('[title="复制原文链接"]').exists()).toBe(true)
+    await wrapper.setProps({ notice: { ...notice, originUrl: 'data:text/html,test' } })
+    expect(wrapper.find('[title="复制原文链接"]').exists()).toBe(false)
   })
 
   it('reports a QR generation failure', async () => {

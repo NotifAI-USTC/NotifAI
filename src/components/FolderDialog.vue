@@ -6,7 +6,8 @@ import AppBanner from './AppBanner.vue'
 
 const props = defineProps<{
   notice?: NoticeItem
-  mode: 'select' | 'manage'
+  mode: 'select' | 'manage' | 'move'
+  count?: number
 }>()
 
 const emit = defineEmits<{
@@ -21,6 +22,14 @@ const newFolderName = ref('')
 const editingFolder = ref<string | null>(null)
 const editName = ref('')
 const folderError = ref('')
+const pendingDelete = ref('')
+const title = computed(() =>
+  props.mode === 'move'
+    ? `移动 ${props.count} 条收藏到`
+    : props.mode === 'select'
+      ? '选择收藏夹'
+      : '管理收藏夹',
+)
 
 const currentFolder = computed(() => {
   if (props.notice) {
@@ -36,11 +45,17 @@ const isNoticeStarred = computed(
 )
 
 function selectFolder(folderId: string) {
-  if (props.mode === 'select' && props.notice) {
+  if (props.mode === 'manage') return
+  if (props.mode === 'select') {
+    if (!props.notice) return
     store.moveToFolder(props.notice.id, folderId)
-    emit('select', folderId)
-    emit('close')
+    if (store.persistenceError && (!isNoticeStarred.value || currentFolder.value !== folderId)) {
+      folderError.value = store.persistenceError
+      return
+    }
   }
+  emit('select', folderId)
+  emit('close')
 }
 
 function removeFavorite() {
@@ -83,14 +98,21 @@ function saveEdit() {
 
 function deleteFolder(folderId: string) {
   store.removeFolder(folderId)
+  pendingDelete.value = ''
 }
 </script>
 
 <template>
-  <v-dialog :model-value="true" @update:model-value="emit('close')" max-width="400">
+  <v-dialog
+    :model-value="true"
+    :aria-label="title"
+    @update:model-value="emit('close')"
+    max-width="400"
+    scrollable
+  >
     <v-card>
       <v-card-title class="d-flex align-center justify-space-between">
-        <span>{{ mode === 'select' ? '选择收藏夹' : '管理收藏夹' }}</span>
+        <span>{{ title }}</span>
         <v-btn
           icon
           variant="text"
@@ -104,17 +126,30 @@ function deleteFolder(folderId: string) {
       <v-divider />
 
       <v-card-text>
+        <AppBanner v-if="folderError" type="error" variant="tonal" density="compact" role="alert">
+          {{ folderError }}
+        </AppBanner>
         <v-list>
           <v-list-item
             v-for="folder in store.folders"
             :key="folder.id"
             :prepend-icon="folder.icon"
-            :active="currentFolder === folder.id"
-            @click="mode === 'select' ? selectFolder(folder.id) : null"
+            :active="mode === 'select' && currentFolder === folder.id"
+            :link="mode !== 'manage'"
+            @click="selectFolder(folder.id)"
           >
-            <template v-if="editingFolder === folder.id" #default>
+            <template v-if="pendingDelete === folder.id" #default>
+              <div role="alert">删除“{{ folder.name }}”？收藏将移回默认收藏夹。</div>
+              <v-btn variant="text" @click.stop="pendingDelete = ''">取消</v-btn>
+              <v-btn color="error" variant="text" @click.stop="deleteFolder(folder.id)"
+                >确认删除</v-btn
+              >
+            </template>
+            <template v-else-if="editingFolder === folder.id" #default>
               <v-text-field
                 v-model="editName"
+                label="新收藏夹名称"
+                maxlength="100"
                 density="compact"
                 hide-details
                 autofocus
@@ -129,7 +164,10 @@ function deleteFolder(folderId: string) {
               </v-list-item-subtitle>
             </template>
             <template #append>
-              <div v-if="mode === 'manage' && folder.id !== 'default'" class="d-flex">
+              <div
+                v-if="mode === 'manage' && folder.id !== 'default' && pendingDelete !== folder.id"
+                class="d-flex"
+              >
                 <v-btn
                   icon
                   variant="text"
@@ -145,7 +183,7 @@ function deleteFolder(folderId: string) {
                   size="small"
                   color="error"
                   :aria-label="`删除收藏夹 ${folder.name}`"
-                  @click.stop="deleteFolder(folder.id)"
+                  @click.stop="pendingDelete = folder.id"
                 >
                   <v-icon size="small">$delete</v-icon>
                 </v-btn>
@@ -159,18 +197,10 @@ function deleteFolder(folderId: string) {
 
         <!-- 新建收藏夹 -->
         <div v-if="showNewFolder" class="mt-4">
-          <AppBanner
-            v-if="folderError"
-            type="error"
-            variant="tonal"
-            density="compact"
-            class="mb-3"
-            role="alert"
-          >
-            {{ folderError }}
-          </AppBanner>
           <v-text-field
             v-model="newFolderName"
+            autofocus
+            maxlength="100"
             label="收藏夹名称"
             density="compact"
             hide-details
@@ -184,7 +214,7 @@ function deleteFolder(folderId: string) {
         </div>
       </v-card-text>
 
-      <v-card-actions v-if="mode === 'manage' || isNoticeStarred">
+      <v-card-actions v-if="mode !== 'select' || isNoticeStarred">
         <v-btn
           v-if="mode === 'select' && isNoticeStarred"
           color="error"
@@ -203,7 +233,7 @@ function deleteFolder(folderId: string) {
         </span>
         <v-spacer />
         <v-btn
-          v-if="mode === 'manage'"
+          v-if="mode !== 'select'"
           prepend-icon="$plus"
           :disabled="store.folders.length >= USER_FOLDER_LIMIT"
           @click="openNewFolder"

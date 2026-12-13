@@ -42,7 +42,9 @@ const notice: NoticeItem = {
 }
 
 function mountDialog(
-  props: { mode: 'select' | 'manage'; notice?: NoticeItem } = { mode: 'manage' },
+  props: { mode: 'select' | 'manage' | 'move'; notice?: NoticeItem; count?: number } = {
+    mode: 'manage',
+  },
 ) {
   return shallowMount(FolderDialog, {
     props,
@@ -66,7 +68,8 @@ function mountDialog(
         VBtn: {
           props: ['disabled'],
           emits: ['click'],
-          template: '<button :disabled="disabled" @click="$emit(\'click\')"><slot /></button>',
+          template:
+            '<button :disabled="disabled" @click="$emit(\'click\', $event)"><slot /></button>',
         },
         VTextField: {
           props: ['modelValue', 'label'],
@@ -116,6 +119,26 @@ describe('FolderDialog', () => {
     expect(store.addFolder).toHaveBeenCalledWith('课程', '$folder')
     expect(wrapper.get('[role="alert"]').text()).toContain('本机设置为只读')
     expect(wrapper.find('input[aria-label="收藏夹名称"]').exists()).toBe(true)
+  })
+
+  it('only emits the destination for a batch without starring a single notice', async () => {
+    const wrapper = mountDialog({ mode: 'move', count: 2 })
+    expect(wrapper.text()).toContain('移动 2 条收藏到')
+    await wrapper.get('[prepend-icon="$star"]').trigger('click')
+    expect(wrapper.emitted('select')).toEqual([['default']])
+    expect(store.moveToFolder).not.toHaveBeenCalled()
+  })
+
+  it('requires confirmation before moving a deleted folder back to default', async () => {
+    store.folders.push({ id: 'one', name: '课程', icon: '$folder', createdAt: 1 })
+    const wrapper = mountDialog()
+    await wrapper.get('[aria-label="删除收藏夹 课程"]').trigger('click')
+    expect(store.removeFolder).not.toHaveBeenCalled()
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text() === '确认删除')!
+      .trigger('click')
+    expect(store.removeFolder).toHaveBeenCalledWith('one')
   })
 
   it('offers removal when managing an already starred notice', async () => {
