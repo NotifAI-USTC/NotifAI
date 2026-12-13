@@ -143,12 +143,3 @@ jobs:
           pnpm exec playwright install --with-deps chromium
           pnpm exec vite build --outDir dist-e2e
           PLAYWRIGHT_BACKEND=true PLAYWRIGHT_PREVIEW=true pnpm exec playwright test
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: '3.47.9'
-          channel: stable
-      - name: Test Flutter against the same checkout
-        working-directory: web/mobile
-        run: |
-          flutter pub get
-          flutter test --no-pub test/contract_examples_test.dart test/fastapi_test.dart

@@ -185,6 +185,7 @@ export default createVuetify({
     themes: {
       light: {
         dark: false,
+        variables: { 'medium-emphasis-opacity': 0.72 },
         colors: {
           primary: '#3355bd',
           'primary-darken-1': '#294aa8',

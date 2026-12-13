@@ -35,7 +35,7 @@ test('switches between month and week views with working navigation', async ({ p
   // 回到今天：回到当前周，今天高亮唯一
   await page.getByRole('button', { name: '回到今天' }).click()
   if (isMobile) {
-    await expect(page.locator('.week-agenda__header--today')).toHaveCount(1)
+    await expect(page.locator('.week-agenda button[aria-current="date"]')).toHaveCount(1)
   } else {
     await expect(page.locator('.week-grid__day--today')).toHaveCount(1)
   }

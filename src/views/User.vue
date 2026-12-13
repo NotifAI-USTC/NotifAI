@@ -194,7 +194,7 @@ async function restartOnboarding(): Promise<void> {
             subtitle="管理本机订阅、公开订阅链接和私有日历"
             prepend-icon="$rss"
             append-icon="$chevronRight"
-            :to="{ name: 'UserFeeds' }"
+            @click="router.push({ name: 'UserFeeds' })"
           />
           <v-list-item
             v-if="!account.user"

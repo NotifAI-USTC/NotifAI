@@ -1545,9 +1545,9 @@ onBeforeUnmount(() => {
           invalidItemCount === 0
         "
         icon="$inboxOutline"
-        title="暂无通知"
         class="px-2 py-6"
       >
+        <h2 class="text-title-large mb-2">暂无通知</h2>
         <p class="text-body-medium">
           {{ buildQueryContext().subscribedSources?.length ?? '全部' }} 个来源 ·
           {{ buildQueryContext().categories.length || '全部' }} 个分类 ·
