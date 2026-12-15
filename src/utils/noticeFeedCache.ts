@@ -7,7 +7,7 @@ import { isValidIsoTimestamp, isValidNoticeId, parseNoticeItem } from './validat
  * 缓存只用于加速首屏和网络失败时的兜底，不替代服务端数据。IndexedDB
  * 不可用、配额不足或缓存损坏时，调用方应继续走正常网络请求。
  */
-const CACHE_SCHEMA_VERSION = 2
+const CACHE_SCHEMA_VERSION = 3
 const DATABASE_NAME = 'notifai-cache'
 // 只升级本地数据库结构，保留旧版首页快照和详情。
 const DATABASE_VERSION = 3
@@ -23,7 +23,7 @@ const MAX_CACHE_ENTRY_CHARS = 8 * 1024 * 1024
 const MAX_DETAIL_CACHE_ENTRIES = 500
 const MAX_DETAIL_CACHE_ENTRY_CHARS = 2 * 1024 * 1024
 
-const DETAIL_CACHE_SCHEMA_VERSION = 1
+const DETAIL_CACHE_SCHEMA_VERSION = 2
 
 /** 缓存最多保留 30 天；过期缓存仍可作为离线兜底，但会标记为陈旧。 */
 export const NOTICE_FEED_CACHE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000
@@ -83,7 +83,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function parseCacheEntry(value: unknown, expectedKey?: string): StoredNoticeFeedCacheEntry | null {
   if (!isRecord(value)) return null
-  if (value.schemaVersion !== CACHE_SCHEMA_VERSION) return null
+  if (value.schemaVersion !== CACHE_SCHEMA_VERSION && value.schemaVersion !== 2) return null
   if (typeof value.key !== 'string' || value.key.length === 0 || value.key.length > 20_000) {
     return null
   }
@@ -123,6 +123,11 @@ function parseCacheEntry(value: unknown, expectedKey?: string): StoredNoticeFeed
     try {
       // IndexedDB 内容也属于外部边界，不能直接断言为 NoticeItem。
       item = parseNoticeItem(rawItem, `cache.items[${index}]`)
+      // Keep offline titles and articles, but pre-verification dates cannot drive actions.
+      if (value.schemaVersion === 2) {
+        item.deadlineOccurrences = []
+        item.deadline = null
+      }
     } catch {
       return null
     }
@@ -161,7 +166,7 @@ function parseDetailCacheEntry(
   expectedId?: string,
 ): StoredNoticeDetailCacheEntry | null {
   if (!isRecord(value)) return null
-  if (value.schemaVersion !== DETAIL_CACHE_SCHEMA_VERSION) return null
+  if (value.schemaVersion !== DETAIL_CACHE_SCHEMA_VERSION && value.schemaVersion !== 1) return null
   if (!isValidNoticeId(value.id) || (expectedId !== undefined && value.id !== expectedId)) {
     return null
   }
@@ -171,6 +176,10 @@ function parseDetailCacheEntry(
   try {
     // Details restored from IndexedDB are untrusted just like API responses.
     notice = parseNoticeItem(value.notice, 'cache.notice')
+    if (value.schemaVersion === 1) {
+      notice.deadlineOccurrences = []
+      notice.deadline = null
+    }
   } catch {
     return null
   }

@@ -48,6 +48,7 @@ const Harness = defineComponent({
 function deadline(overrides: Partial<DeadlineItem> = {}): DeadlineItem {
   return {
     id: 'notice-1',
+    occurrenceId: 'f'.repeat(32),
     title: '明天截止',
     source: '教务处',
     contentType: null,
@@ -109,9 +110,13 @@ describe('useForegroundDdlReminder', () => {
     expect(BrowserNotification.created).toHaveLength(1)
     const notification = BrowserNotification.created[0]
     expect(notification.options.body).toContain('明天截止')
-    expect(notification.options.tag).toContain('notice-1:2026-08-12')
+    expect(notification.options.tag).toContain(`notice-1:${'f'.repeat(32)}:2026-08-12`)
     notification.onclick?.()
-    expect(mocks.push).toHaveBeenCalledWith({ name: 'Detail', params: { id: 'notice-1' } })
+    expect(mocks.push).toHaveBeenCalledWith({
+      name: 'Detail',
+      params: { id: 'notice-1' },
+      query: { action: 'f'.repeat(32) },
+    })
     expect(notification.close).toHaveBeenCalledOnce()
     await vi.advanceTimersByTimeAsync(interval)
     expect(mocks.fetchDeadlineNotices).toHaveBeenCalledTimes(2)
@@ -150,7 +155,28 @@ describe('useForegroundDdlReminder', () => {
     expect(latest.options.body).toContain('17:30 · 交表')
     expect(new Set(BrowserNotification.created.map((n) => n.options.tag)).size).toBe(3)
     latest.onclick?.()
-    expect(mocks.push).toHaveBeenCalledWith({ name: 'Detail', params: { id: 'notice-1' } })
+    expect(mocks.push).toHaveBeenCalledWith({
+      name: 'Detail',
+      params: { id: 'notice-1' },
+      query: { action: afternoon.occurrenceId },
+    })
+  })
+  it('never delivers unverified legacy dates or elapsed Beijing deadlines', async () => {
+    vi.setSystemTime(new Date('2026-08-11T09:00:00+08:00'))
+    mocks.fetchDeadlineNotices.mockResolvedValue({
+      items: [
+        deadline({ occurrenceId: null }),
+        deadline({ id: 'before', deadline: '2026-08-11', before: true }),
+        deadline({ id: 'elapsed', deadline: '2026-08-11', deadlineTime: '09:00' }),
+        deadline({ id: 'open', deadline: '2026-08-11', deadlineTime: '24:00' }),
+      ],
+      total: 4,
+    })
+    mount(Harness)
+    await flushPromises()
+    expect(BrowserNotification.created.map((n) => n.options.body)).toEqual([
+      expect.stringContaining('24:00'),
+    ])
   })
   it('treats empty custom as all but never widens unavailable subscriptions', async () => {
     store.effectiveSubscribedDepts = []
@@ -175,7 +201,9 @@ describe('useForegroundDdlReminder', () => {
     BrowserNotification.fail = false
     await vi.advanceTimersByTimeAsync(interval)
     expect(BrowserNotification.created).toHaveLength(1)
-    expect(JSON.parse(localStorage.getItem(trackingKey)!)).toEqual(['notice-1:2026-08-12'])
+    expect(JSON.parse(localStorage.getItem(trackingKey)!)).toEqual([
+      `notice-1:${'f'.repeat(32)}:2026-08-12`,
+    ])
   })
 
   it('rechecks permission even if the browser has no permission change event', async () => {
@@ -204,7 +232,9 @@ describe('useForegroundDdlReminder', () => {
     await flushPromises()
     expect(BrowserNotification.created).toHaveLength(1)
     expect(localStorage.getItem(trackingKey)).toBeNull()
-    expect(JSON.parse(localStorage.getItem(`${trackingKey}:new`)!)).toEqual(['notice-1:2026-08-12'])
+    expect(JSON.parse(localStorage.getItem(`${trackingKey}:new`)!)).toEqual([
+      `notice-1:${'f'.repeat(32)}:2026-08-12`,
+    ])
   })
 
   it('aborts on source and keyword changes, and unmounts without late sends', async () => {

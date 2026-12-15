@@ -47,13 +47,16 @@ watch(
       <p v-if="data.timeline.length === 1">没有找到其他相关发布。</p>
       <h3 class="text-title-medium mt-5 mb-2">年度时间对比</h3>
       <template v-if="data.history.length">
-        <p>往年仅按标题相似度匹配，不代表同一政策，也不能预测下一次日期。</p>
+        <p>
+          往年样本
+          {{ data.history.length }} 条。仅按标题相似度匹配，不代表同一政策，也不能预测下一次日期。
+        </p>
         <v-table density="comfortable" class="my-3 rounded-lg">
           <thead>
             <tr>
               <th scope="col">通知</th>
               <th scope="col">发布日期</th>
-              <th scope="col">截止日期</th>
+              <th scope="col">截止线索（需核对）</th>
             </tr>
           </thead>
           <tbody>
@@ -63,6 +66,15 @@ watch(
                 <RouterLink v-else :to="'/detail/' + row.id" class="text-primary-darken-1">{{
                   row.title
                 }}</RouterLink>
+                <a
+                  v-if="row.originUrl"
+                  class="d-block text-primary"
+                  :href="row.originUrl"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  :aria-label="`${row.title}的原文`"
+                  >查看原文</a
+                >
               </th>
               <td>{{ row.publishDate || '未知' }}</td>
               <td>{{ row.deadline ?? '未标注' }}</td>

@@ -33,6 +33,15 @@ describe('public notice formats', () => {
   const event = {
     ...notice,
     deadline: '2026-09-10',
+    deadlineOccurrences: [
+      {
+        occurrenceId: 'a'.repeat(32),
+        label: '报名',
+        date: '2026-09-10',
+        time: null,
+        audience: null,
+      },
+    ],
     coreAction: '报名',
     cleanContent: '不导出正文',
     analysisDetails: { private: '隐私数据' },
@@ -83,7 +92,7 @@ describe('public notice formats', () => {
   it('uses calendar-compatible UIDs, preferring a valid deadline, then publication, never today', () => {
     const entry = noticeEvents({ ...event, title: '公告\r\nEND:VEVENT' })[0]!
     const ics = buildMonthIcs([entry, entry]).replaceAll('\r\n ', '')
-    expect(ics).toContain('UID:notice-1-deadline@notifai')
+    expect(ics).toContain(`UID:notice-1-deadline-${'a'.repeat(32)}@notifai`)
     expect(ics).toContain('DTSTART;VALUE=DATE:20260910')
     expect(ics).toContain(event.originUrl)
     expect(ics.match(/\r\nEND:VEVENT/g)).toHaveLength(1)

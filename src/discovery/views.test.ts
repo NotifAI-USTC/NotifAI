@@ -1,11 +1,12 @@
-import { ref } from 'vue'
+import { h, ref } from 'vue'
 import { createPinia } from 'pinia'
-import { createMemoryHistory, createRouter } from 'vue-router'
+import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import { createVuetify } from 'vuetify/dist/vuetify.js'
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import Discovery from '../views/Discovery.vue'
 import { useAccountStore } from '../stores/account'
+import { useAgenda } from '../composables/useAgenda'
 
 vi.mock('../composables/useSourceCatalog', () => {
   return {
@@ -41,20 +42,26 @@ async function openPage(path: string) {
     history: createMemoryHistory(),
     routes: [
       { path: '/discover', component: Discovery },
-      { path: '/detail/:id', component: {} },
+      { path: '/detail/:id', component: { template: '<div>详情</div>' } },
+      { path: '/agenda', component: { template: '<div>待办</div>' } },
+      { path: '/user/subscription', component: {} },
+      { path: '/user/feeds', component: {} },
     ],
   })
   await router.push(path)
   const pinia = createPinia()
-  const wrapper = mount(Discovery, {
-    attachTo: document.body,
-    global: {
-      plugins: [pinia, router, createVuetify()],
-      stubs: { VIcon: true, transition: false },
+  const wrapper = mount(
+    { render: () => h(RouterView) },
+    {
+      attachTo: document.body,
+      global: {
+        plugins: [pinia, router, createVuetify()],
+        stubs: { VIcon: true, transition: false, 'transition-group': false },
+      },
     },
-  })
+  )
   await flushPromises()
-  return { router, wrapper, account: useAccountStore(pinia) }
+  return { router, wrapper, account: useAccountStore(pinia), pinia }
 }
 
 beforeEach(() => {
@@ -70,12 +77,308 @@ beforeEach(() => {
   )
 })
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.unstubAllEnvs()
 })
 
+const session = {
+  id: 'a'.repeat(32),
+  noticeId: hit.id,
+  title: '周五的报告',
+  source: hit.source,
+  sourceId: hit.sourceId,
+  originUrl: hit.originUrl,
+  publishDate: '2026-12-14',
+  category: '讲座',
+  mode: '线下',
+  campus: '东校区',
+  location: '报告厅',
+  organizer: '理学院',
+  speaker: '',
+  cover: 'javascript:alert(1)',
+  registration: '无需报名',
+  audience: '本科生',
+  status: 'active',
+  sources: [],
+  updatedAt: '2026-12-14T00:00:00Z',
+  actions: [
+    {
+      id: 'b'.repeat(32),
+      sessionId: 'a'.repeat(32),
+      noticeId: hit.id,
+      kind: 'event',
+      label: '开场',
+      audience: '',
+      date: '2026-12-18',
+      time: '19:00',
+      startDate: '',
+      startTime: '',
+      endDate: '',
+      endTime: '',
+      verification: 'explicit',
+      status: 'active',
+      evidence: '12月18日 19:00',
+      reason: '',
+      previousDate: '',
+      previousTime: '',
+      version: 1,
+      capacityLimited: false,
+      before: false,
+    },
+  ],
+}
+const activity = {
+  ...hit,
+  kind: 'activity',
+  session,
+  actionId: 'b'.repeat(32),
+  category: '讲座',
+  missing: [],
+  updated: false,
+  summary: '摘录',
+  channel: '官网',
+  stage: '',
+}
+function respond(data: Record<string, unknown> = {}) {
+  network.mockResolvedValueOnce(
+    Response.json({
+      query: '',
+      literal: false,
+      mode: 'activities',
+      filters: {},
+      items: [activity],
+      total: 1,
+      pending: [],
+      pendingTotal: 0,
+      expanded: [],
+      expandedTotal: 0,
+      suggestions: [],
+      truncated: false,
+      ...data,
+    }),
+  )
+}
+
+it('keeps uncertain sessions out of the main count and removes only the requested constraint', async () => {
+  const q = '周五15:00后东区讲座'
+  const filters = { category: '讲座', date: '2026-12-18', after: '15:00', campus: '东校区' }
+  const missing = {
+    ...activity,
+    actionId: '',
+    session: { ...session, actions: [], campus: '' },
+    missing: ['缺少开场时间', '校区未注明'],
+  }
+  respond({
+    query: q,
+    filters,
+    total: 0,
+    items: [],
+    pending: [missing],
+    pendingTotal: 1,
+    suggestions: ['campus', 'after'],
+  })
+  const { wrapper } = await openPage(`/discover?mode=search&q=${encodeURIComponent(q)}`)
+  expect(wrapper.text()).toContain('符合条件 0 场，另有 1 场待核对')
+  expect(wrapper.get('article').text()).toContain('缺少开场时间、校区未注明')
+  expect(wrapper.get('article').text()).not.toContain('加入日历')
+  expect(wrapper.find('img').exists()).toBe(false)
+  respond({ query: q, filters: { ...filters, campus: '' } })
+  await wrapper.get('button[aria-label="移除校区：东校区"]').trigger('click')
+  await flushPromises()
+  const request = network.mock.calls[1]![0]
+  expect(request.method).toBe('POST')
+  expect(await request.json()).toMatchObject({ q, mode: 'activities', filters: { campus: '' } })
+  expect(wrapper.get('article').text()).toContain('2026-12-18 19:00')
+  expect(wrapper.get('article').get('a[href*="session="]').attributes('href')).toContain(session.id)
+  wrapper.unmount()
+})
+
+it('restores a previous feed entry, draft filters and keyboard focus after detail navigation', async () => {
+  respond({ filters: { date: '2026-12-18', after: '18:00' } })
+  const { wrapper, router } = await openPage(
+    '/discover?mode=activities&date=2026-12-18&after=18:00',
+  )
+  expect(await network.mock.calls[0]![0].json()).toMatchObject({
+    mode: 'activities',
+    filters: { date: '2026-12-18', after: '18:00' },
+  })
+  await wrapper
+    .findAll('button')
+    .find((b) => b.text() === '更多筛选')!
+    .trigger('click')
+  await wrapper.get('form input[type=search]').setValue('人工智能')
+  const link = wrapper.get('article h3 a')
+  ;(link.element as HTMLElement).focus()
+  await link.trigger('click')
+  await vi.waitFor(() => expect(router.currentRoute.value.path).toBe('/detail/talk'))
+  respond({ filters: { date: '2026-12-18', after: '18:00' } })
+  router.back()
+  await vi.waitFor(() => expect(wrapper.find('article h3 a').exists()).toBe(true))
+  expect((wrapper.get('form input[type=search]').element as HTMLInputElement).value).toBe(
+    '人工智能',
+  )
+  expect(wrapper.get('fieldset').text()).toContain('适用对象')
+  expect(document.activeElement).toBe(wrapper.get('article h3 a').element)
+  wrapper.unmount()
+})
+
+it('saves a recurring rule privately, then replays it by id with the original date removed', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date('2026-12-31T17:00:00Z'))
+  const filters = { date: '2026-12-18', keyword: 'AI', audience: '本科生', unread: '1' }
+  respond({ filters })
+  const { wrapper, router } = await openPage('/discover')
+  const button = (label: string) => wrapper.findAll('button').find((b) => b.text().includes(label))!
+  await button('保存搜索').trigger('click')
+  await button('每周五').trigger('click')
+  await button('已保存（').trigger('click')
+  const link = wrapper.get('a[href*="rule="]')
+  expect(link.attributes('href')).toMatch(/^\/discover\?rule=[0-9a-f]{32}$/)
+  respond({ filters })
+  await link.trigger('click')
+  await vi.waitFor(() => expect(router.currentRoute.value.query.rule).toBeTruthy())
+  const data = await network.mock.calls[1]![0].json()
+  expect(data.filters).toMatchObject({ keyword: 'AI', audience: '本科生', unread: '1' })
+  expect(data.filters.date).toBe('2027-01-01')
+  wrapper.unmount()
+})
+
+it('copies only the public session link and keeps registration and attendance independent', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date('2026-12-14T04:00:00Z'))
+  const copy = vi.fn().mockResolvedValue(undefined)
+  vi.stubGlobal('navigator', { userAgent: navigator.userAgent, clipboard: { writeText: copy } })
+  const registration = {
+    ...session.actions[0],
+    id: 'c'.repeat(32),
+    kind: 'registration',
+    label: '报名',
+    date: '2026-12-17',
+    time: '17:00',
+    evidence: '12 月 17 日 17:00 截止报名',
+  }
+  const item = {
+    ...activity,
+    session: { ...session, registration: '报名期内', actions: [...session.actions, registration] },
+  }
+  respond({ items: [item], filters: { audience: '本科生' } })
+  const { wrapper, router, pinia } = await openPage('/discover?mode=activities&audience=本科生')
+  const agenda = useAgenda(pinia)
+  const button = (name: string) =>
+    wrapper
+      .get('article')
+      .findAll('button')
+      .find((b) => b.text() === name)!
+  await button('复制本场链接').trigger('click')
+  expect(new URL(copy.mock.calls[0]![0]).hash).toBe(`#/detail/talk?session=${session.id}`)
+  await button('报名提醒').trigger('click')
+  await vi.waitFor(() => expect(router.currentRoute.value.path).toBe('/agenda'))
+  expect(agenda.snapshot.tasks[0]).toMatchObject({
+    id: router.currentRoute.value.query.task,
+    actionId: registration.id,
+  })
+  respond({ items: [item], filters: { audience: '本科生' } })
+  router.back()
+  await vi.waitFor(() => expect(wrapper.find('article').exists()).toBe(true))
+  await button('加入日历').trigger('click')
+  await vi.waitFor(() => expect(router.currentRoute.value.path).toBe('/agenda'))
+  expect(agenda.snapshot.tasks.map((task) => task.actionId)).toEqual([
+    registration.id,
+    activity.actionId,
+  ])
+  wrapper.unmount()
+})
+
+it('rejects a registration deadline mislabeled as an event start', async () => {
+  respond({
+    items: [
+      {
+        ...activity,
+        session: { ...session, actions: [{ ...session.actions[0], kind: 'registration' }] },
+      },
+    ],
+  })
+  const { wrapper } = await openPage('/discover?mode=activities')
+  expect(wrapper.get('[role=alert]').text()).toContain('数据格式异常')
+  expect(wrapper.find('article').exists()).toBe(false)
+  wrapper.unmount()
+})
+
+it('keeps synonym results separate and sends exact matching only on request', async () => {
+  const constraints = { keyword: '奖学金' }
+  const expanded = {
+    ...activity,
+    kind: 'notice',
+    title: '科研奖金申请',
+    session: null,
+    actionId: '',
+    category: '奖助',
+  }
+  respond({
+    mode: 'notices',
+    query: '奖学金',
+    filters: constraints,
+    items: [],
+    total: 0,
+    expandedTotal: 1,
+    expanded: [expanded],
+  })
+  const { wrapper } = await openPage('/discover?mode=search&q=奖学金')
+  expect(wrapper.text()).toContain('符合条件 0 条')
+  expect(wrapper.text()).toContain('同义词扩展 · 1 条')
+  respond({ mode: 'notices', query: '奖学金', filters: constraints, items: [], total: 0 })
+  await wrapper
+    .findAll('button')
+    .find((b) => b.text() === '只看原词')!
+    .trigger('click')
+  await flushPromises()
+  expect(await network.mock.calls[1]![0].json()).toMatchObject({
+    exact: true,
+    literal: false,
+    q: '奖学金',
+  })
+  expect(wrapper.text()).not.toContain('科研奖金申请')
+  wrapper.unmount()
+})
+
+it('retains the previous result and retries a failed query without accidentally widening the scope', async () => {
+  respond({
+    mode: 'notices',
+    items: [
+      { ...activity, kind: 'notice', session: null, actionId: '', category: '奖助', stage: '公示' },
+    ],
+  })
+  const { wrapper } = await openPage('/discover?mode=notices')
+  network.mockRejectedValueOnce(new Error('offline'))
+  await wrapper.get('input[type=search]').setValue('本科生奖学金')
+  await wrapper
+    .findAll('button')
+    .find((b) => b.text() === '申请中')!
+    .trigger('click')
+  await flushPromises()
+  expect(wrapper.get('[role=alert]').text()).toContain('保留上次结果')
+  expect(wrapper.get('article').text()).toContain('公示')
+  respond({
+    mode: 'notices',
+    query: '本科生奖学金',
+    total: 0,
+    items: [],
+    filters: { stage: '申请中', keyword: '奖学金', audience: '本科生' },
+  })
+  await wrapper.get('[role=alert] button').trigger('click')
+  await flushPromises()
+  expect(await network.mock.calls[2]![0].json()).toMatchObject({
+    mode: 'notices',
+    q: '本科生奖学金',
+    filters: { stage: '申请中' },
+  })
+  expect(wrapper.find('article').exists()).toBe(false)
+  wrapper.unmount()
+})
+
 it('keeps submitted evidence distinct from edits and restores saved filters after reset', async () => {
-  const { wrapper } = await openPage('/discover')
+  const { wrapper } = await openPage('/discover?mode=search')
   const form = wrapper.get('form[role=search]')
   const button = (label: string) => form.findAll('button').find((b) => b.text().includes(label))!
   await form.get('input[type=search]').setValue('课程')
@@ -119,7 +422,7 @@ it('keeps submitted evidence distinct from edits and restores saved filters afte
 })
 
 it('shows range errors before searching and clears invalid filters for a preset', async () => {
-  const { wrapper } = await openPage('/discover')
+  const { wrapper } = await openPage('/discover?mode=search')
   const form = wrapper.get('form[role=search]')
   await form.get('input[type=search]').setValue('选课')
   await form.get('button[aria-expanded]').trigger('click')
@@ -183,8 +486,9 @@ it('keeps service notices and retries the last query after a failure', async () 
   expect(new URL(network.mock.calls[2]![0].url).searchParams.get('q')).toBe('选课')
   expect(wrapper.text()).toContain('暂无近期通知')
   await wrapper.get('button[aria-label="订阅：教务处"]').trigger('click')
-  await flushPromises()
-  expect(router.currentRoute.value.query).toEqual({ mode: 'feeds', sourceId: 'teach' })
+  await vi.waitFor(() =>
+    expect(router.currentRoute.value.query).toEqual({ mode: 'feeds', sourceId: 'teach' }),
+  )
   wrapper.unmount()
 })
 

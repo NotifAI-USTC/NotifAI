@@ -4,7 +4,27 @@ import { useAccountStore } from '../stores/account'
 import { isRecord } from '../stores/settingsPersistence'
 import { useUserSettingsStore } from '../stores/userSettings'
 import { isValidNoticeId } from '../utils/validation'
-import { isDay, isTask, localMinute, reminderTime, type AgendaTask } from '../utils/agenda'
+import type { NoticeItem } from '../types/notice'
+import {
+  actionable,
+  beijingMinute,
+  fetchSchedule,
+  type Action,
+  type Session,
+} from '../schedule/api'
+import { features } from '../schedule/features'
+import {
+  actionTask,
+  activeDates,
+  expired,
+  isDay,
+  isTask,
+  localMinute,
+  reconcileAction,
+  reminderTime,
+  taskLink,
+  type AgendaTask,
+} from '../utils/agenda'
 import { sendNotification } from '../utils/notification'
 import { useSnackbar } from './useSnackbar'
 
@@ -34,9 +54,10 @@ function parseSnapshot(raw: string | null): AgendaSnapshot {
   const ids = new Set<string>()
   const links = new Set<string>()
   for (const task of data.tasks) {
-    if (ids.has(task.id) || (task.noticeId && links.has(task.noticeId))) throw new Error('事项重复')
+    const link = taskLink(task)
+    if (ids.has(task.id) || (link && links.has(link))) throw new Error('事项重复')
     ids.add(task.id)
-    if (task.noticeId) links.add(task.noticeId)
+    if (link) links.add(link)
   }
   return {
     tasks: data.tasks,
@@ -66,6 +87,10 @@ export const useAgenda = defineStore('agenda', () => {
   const writable = ref(false)
   const ready = computed(() => scope.value !== null && writable.value)
   let previous: string | null = null
+  const pendingActions = shallowRef(new Set<string>())
+  let controller = new AbortController()
+  const checking = new Map<string, Promise<Session[]>>()
+  onScopeDispose(() => controller.abort())
 
   function reload() {
     if (!scope.value) return
@@ -83,6 +108,10 @@ export const useAgenda = defineStore('agenda', () => {
   watch(
     scope,
     () => {
+      controller.abort()
+      controller = new AbortController()
+      checking.clear()
+      pendingActions.value = new Set()
       snapshot.value = parseSnapshot(null)
       writable.value = false
       error.value = ''
@@ -125,14 +154,14 @@ export const useAgenda = defineStore('agenda', () => {
     if (!ready.value || owner !== scope.value) return false
     const current = snapshot.value.tasks
     const index = current.findIndex((item) => item.id === task.id)
+    const link = taskLink(task)
     if (
       (original
         ? index < 0 ||
           (current[index] !== original &&
             JSON.stringify(current[index]) !== JSON.stringify(original))
         : index >= 0) ||
-      (task.noticeId &&
-        current.some((item) => item.noticeId === task.noticeId && item.id !== task.id))
+      (link && current.some((item) => taskLink(item) === link && item.id !== task.id))
     ) {
       error.value = '事项已发生变化，请重新打开后编辑'
       return false
@@ -144,6 +173,137 @@ export const useAgenda = defineStore('agenda', () => {
     else tasks[index] = next
     return commit({ ...snapshot.value, tasks }, owner)
   }
+  function addAction(
+    session: Session,
+    action: Action,
+    personalConfirm = false,
+    notice?: NoticeItem,
+  ): string | null {
+    if (!ready.value) return null
+    const existing = snapshot.value.tasks.find((item) => item.actionId === action.id)
+    if (existing) {
+      // Opening a fresh detail may reveal a revision before the next foreground check.
+      if (
+        session.id !== existing.sessionId ||
+        session.noticeId !== existing.noticeId ||
+        action.version < existing.version!
+      )
+        return existing.id
+      const latest = reconcileAction(existing, [session])
+      if (latest !== existing && !save(latest, scope.value, existing)) return null
+      return existing.id
+    }
+    const inferred = personalConfirm && action.verification === 'inferred' && isDay(action.date)
+    if (
+      !features.dates ||
+      session.status !== 'active' ||
+      action.status !== 'active' ||
+      action.sessionId !== session.id ||
+      action.noticeId !== session.noticeId ||
+      !session.actions.some((a) => a.id === action.id && a.version === action.version) ||
+      (!actionable(action) && !inferred)
+    ) {
+      error.value = '日期尚未核实或安排已失效，请核对原文后手动新建事项。'
+      return null
+    }
+    const materialSource =
+      notice?.id === session.noticeId ? notice : settings.noticeCache.get(session.noticeId)
+    const task = actionTask(session, action, personalConfirm, materialSource)
+    // A previous single-phase task has an unambiguous identity. Preserve its personal fields.
+    const old = snapshot.value.tasks.find(
+      (item) =>
+        !item.actionId &&
+        item.noticeId === session.noticeId &&
+        item.deadlines.length === 1 &&
+        item.deadlines[0].occurrenceId === action.id,
+    )
+    if (old) {
+      const migrated = {
+        ...old,
+        actionId: action.id,
+        sessionId: session.id,
+        actionKind: action.kind,
+        originUrl: task.originUrl,
+        location: task.location,
+        version: action.version,
+        autoRemind: false,
+      }
+      return save(reconcileAction(migrated, [session]), scope.value, old) ? old.id : null
+    }
+    return save(task, scope.value) ? task.id : null
+  }
+
+  /** Re-read the exact linked actions; a failed lookup must never authorize an old reminder. */
+  async function refreshActions(only?: Set<string>) {
+    const owner = scope.value
+    const { signal } = controller
+    const ids = new Set<string>()
+    const requested = new Set<string>()
+    for (const task of snapshot.value.tasks) {
+      if (
+        task.actionId &&
+        task.noticeId &&
+        !task.completedAt &&
+        !task.hidden &&
+        (!only || only.has(task.noticeId))
+      ) {
+        ids.add(task.noticeId)
+        requested.add(task.id)
+      }
+    }
+    const verified = new Map<string, Session[]>()
+    if (!ready.value || !ids.size) {
+      if (!only && pendingActions.value.size) pendingActions.value = new Set()
+      return verified
+    }
+    const remaining = ids.values()
+    async function load() {
+      for (const id of remaining) {
+        if (signal.aborted || !features.dates) return
+        let request = checking.get(id)
+        if (!request) {
+          request = fetchSchedule(id, signal)
+          checking.set(id, request)
+        }
+        try {
+          verified.set(id, await request)
+        } catch {
+          // Kept out of verified so that the local arrangement survives and delivery is paused.
+        } finally {
+          if (checking.get(id) === request) checking.delete(id)
+        }
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(ids.size, 4) }, load))
+    if (signal.aborted || owner !== scope.value || !ready.value) return new Map<string, Session[]>()
+    const current = snapshot.value
+    // A newly joined action may not exist in the older response. Reject that whole notice
+    // before either reconciling its siblings or authorizing delivery.
+    for (const task of current.tasks) {
+      if (!task.actionId || !task.noticeId || task.completedAt || task.hidden) continue
+      const sessions = verified.get(task.noticeId)
+      if (!sessions) continue
+      const latest = sessions
+        .find((s) => s.id === task.sessionId)
+        ?.actions.find((a) => a.id === task.actionId)
+      if (!requested.has(task.id) || (latest && latest.version < task.version!))
+        verified.delete(task.noticeId)
+    }
+    const tasks = current.tasks.map((task) => {
+      const sessions = task.noticeId && verified.get(task.noticeId)
+      if (!sessions || !requested.has(task.id) || task.completedAt || task.hidden) return task
+      return reconcileAction(task, sessions)
+    })
+    if (tasks.some((task, i) => task !== current.tasks[i]) && !commit({ ...current, tasks }, owner))
+      verified.clear()
+    const failed = only ? new Set(pendingActions.value) : new Set<string>()
+    for (const id of ids) {
+      if (verified.has(id)) failed.delete(id)
+      else failed.add(id)
+    }
+    if (failed.size || pendingActions.value.size) pendingActions.value = failed
+    return verified
+  }
   function update(task: AgendaTask, patch: Partial<AgendaTask>) {
     return save({ ...task, ...patch }, scope.value, task)
   }
@@ -154,7 +314,20 @@ export const useAgenda = defineStore('agenda', () => {
       scope.value,
     )
   }
-  return { scope, snapshot, ready, error, reload, save, update, remove, commit }
+  return {
+    scope,
+    snapshot,
+    ready,
+    error,
+    reload,
+    save,
+    update,
+    remove,
+    commit,
+    addAction,
+    refreshActions,
+    pendingActions,
+  }
 })
 
 /** Front-end only: permission is never requested in a timer and no background delivery is implied. */
@@ -162,44 +335,77 @@ export function useAgendaReminders() {
   const agenda = useAgenda()
   const settings = useUserSettingsStore()
   const snackbar = useSnackbar()
-  function check() {
-    if (!agenda.ready || document.visibilityState === 'hidden') return
+  let disposed = false
+  let lastCheck = 0
+  function isDue(task: AgendaTask, now: string) {
+    if (task.completedAt || task.hidden || task.cancelled) return false
+    const when = reminderTime(task)
+    if (!when || when > now || task.notifiedAt === when) return false
+    if (
+      !task.snoozedUntil &&
+      !task.remindAt &&
+      activeDates(task).some((point) => expired(point, beijingMinute()))
+    )
+      return false
+    return true
+  }
+  function deliver(verified?: Map<string, Session[]>) {
+    if (disposed || !agenda.ready || document.visibilityState === 'hidden') return
     const now = localMinute(new Date())
     const due = agenda.snapshot.tasks.filter(
       (task) =>
-        !task.completedAt &&
-        !task.hidden &&
-        reminderTime(task) &&
-        reminderTime(task) <= now &&
-        task.notifiedAt !== reminderTime(task),
+        (task.actionId ? !!task.noticeId && verified?.has(task.noticeId) : !verified) &&
+        isDue(task, now),
     )
     if (!due.length) return
     const dueIds = new Set(due.map((task) => task.id))
     const tasks = agenda.snapshot.tasks.map((task) => {
       if (!dueIds.has(task.id)) return task
       // An early snooze must not silently cancel a later scheduled reminder.
-      if (task.snoozedUntil && task.remindAt > now)
+      if (task.snoozedUntil && reminderTime({ ...task, snoozedUntil: '' }) > now)
         return { ...task, snoozedUntil: '', notifiedAt: '' }
       return { ...task, notifiedAt: reminderTime(task) }
     })
     if (!agenda.commit({ ...agenda.snapshot, tasks }, agenda.scope)) return
     const message =
       due.length === 1
-        ? `待办提醒：${due[0].title}`
+        ? `待办提醒：${[due[0].title, activeDates(due[0])[0]?.label].filter(Boolean).join(' · ')}`
         : `有 ${due.length} 项待办到了提醒时间，请查看校园事务`
     snackbar.showInfo(message)
     if (settings.notificationEnabled)
       sendNotification('校园事务提醒', { body: '有事项到了提醒时间，请打开事务中心查看' })
   }
+  async function check(event?: Event) {
+    if (!agenda.ready || document.visibilityState === 'hidden') return
+    deliver()
+    const now = localMinute(new Date())
+    const full = !!event || Date.now() - lastCheck >= 5 * 60_000
+    const ids = new Set<string>()
+    if (!full) {
+      for (const task of agenda.snapshot.tasks) {
+        if (task.actionId && task.noticeId && isDue(task, now)) ids.add(task.noticeId)
+      }
+      if (!ids.size) return
+    } else lastCheck = Date.now()
+    const owner = agenda.scope
+    const checked = await agenda.refreshActions(full ? undefined : ids)
+    if (owner === agenda.scope && checked.size) deliver(checked)
+  }
   let timer: number | undefined
   onMounted(() => {
-    check()
+    void check()
     timer = window.setInterval(check, 15000)
+    window.addEventListener('online', check)
     window.addEventListener('focus', check)
     document.addEventListener('visibilitychange', check)
   })
-  watch(() => agenda.ready, check)
+  watch([() => agenda.scope, () => agenda.ready], () => {
+    lastCheck = 0
+    void check()
+  })
   onScopeDispose(() => {
+    disposed = true
+    window.removeEventListener('online', check)
     window.clearInterval(timer)
     window.removeEventListener('focus', check)
     document.removeEventListener('visibilitychange', check)

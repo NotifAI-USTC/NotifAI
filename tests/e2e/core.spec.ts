@@ -1,6 +1,27 @@
 import { expect, test } from '@playwright/test'
 
 test.beforeEach(async ({ page }) => {
+  // The development catalog has no scheduled activities. The API still returns
+  // a valid, independently counted result for the home preview.
+  await page.route('**/api/discovery/feed', (route) => {
+    const { q, mode, filters } = route.request().postDataJSON()
+    return route.fulfill({
+      json: {
+        query: q,
+        mode,
+        filters,
+        literal: false,
+        items: [],
+        pending: [],
+        expanded: [],
+        total: 0,
+        pendingTotal: 0,
+        expandedTotal: 0,
+        suggestions: [],
+        truncated: false,
+      },
+    })
+  })
   await page.goto('/#/')
   await page.evaluate(() => {
     window.localStorage.clear()
@@ -29,19 +50,25 @@ test('loads the notice feed and opens a detail without runtime or layout errors'
   await firstNotice.click()
   await expect(page).toHaveURL(/#\/detail\/[A-Za-z0-9_-]+$/)
   await expect(page.locator('.v-app-bar-title', { hasText: '通知详情' })).toBeVisible()
-  await expect(page.getByText('AI 秘书已为您提炼干货', { exact: true })).toBeVisible()
+  await expect(page.getByText('AI 摘要 · 日期请对照原文', { exact: true })).toBeVisible()
   expect(consoleErrors).toEqual([])
 })
 
-test('opens a shared notice before showing onboarding on the home page', async ({ page, context }) => {
-  await page.getByRole('link', { name: /^打开通知：/ }).first().click()
+test('opens a shared notice before showing onboarding on the home page', async ({
+  page,
+  context,
+}) => {
+  await page
+    .getByRole('link', { name: /^打开通知：/ })
+    .first()
+    .click()
   await expect(page).toHaveURL(/#\/detail\//)
 
   await page.evaluate(() => window.localStorage.removeItem('notifai_has_onboarded'))
   const sharedPage = await context.newPage()
   await sharedPage.goto(page.url())
   const onboarding = sharedPage.getByRole('heading', { name: '欢迎使用 NotifAI-USTC' })
-  await expect(sharedPage.getByText('AI 秘书已为您提炼干货', { exact: true })).toBeVisible()
+  await expect(sharedPage.getByText('AI 摘要 · 日期请对照原文', { exact: true })).toBeVisible()
   await expect(onboarding).toHaveCount(0)
 
   await sharedPage.goto('/#/')
@@ -51,7 +78,9 @@ test('opens a shared notice before showing onboarding on the home page', async (
 test('restores loaded pages and scroll position when returning from a notice', async ({ page }) => {
   const grid = page.locator('.notice-grid')
   await expect(page.locator('.notice-card')).toHaveCount(15)
-  await grid.evaluate((element) => { element.scrollTop = element.scrollHeight })
+  await grid.evaluate((element) => {
+    element.scrollTop = element.scrollHeight
+  })
   await expect(page.locator('.notice-card')).toHaveCount(30)
   const link = page.getByRole('link', { name: /^打开通知：/ }).nth(20)
   await link.scrollIntoViewIfNeeded()
@@ -117,8 +146,9 @@ test('persists a favorite and supports calendar and theme workflows', async ({ p
 
   await page.goto('/#/calendar')
   await expect(page.locator('.v-app-bar-title', { hasText: '通知日历' })).toBeVisible()
-  await expect(page.getByRole('heading', { level: 2 })).toContainText(/\d{4}年\d{1,2}月/)
-  await expect(page.getByText('无法加载当月通知')).toHaveCount(0)
+  await expect(page.getByRole('heading', { level: 2, name: /^\d{4}年\d{1,2}月$/ })).toBeVisible()
+  await expect(page.getByRole('heading', { name: '当日时间轴' })).toBeVisible()
+  await expect(page.getByText('无法加载当前范围通知')).toHaveCount(0)
 })
 
 test('reopens onboarding from the user center', async ({ page }) => {
@@ -133,7 +163,7 @@ test('reopens onboarding from the user center', async ({ page }) => {
   await page.getByText('重新进行入门引导', { exact: true }).click()
   await expect(page).toHaveURL(/\/#\/$/)
   await expect(page.getByRole('heading', { name: '欢迎使用 NotifAI-USTC' })).toBeVisible()
-  await expect(page.getByText('1 / 4', { exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: /暂不设置/ })).toBeVisible()
 })
 
 test('redirects an unknown route to the notice feed', async ({ page }) => {

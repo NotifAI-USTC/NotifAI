@@ -5,8 +5,13 @@ import { isRecord, MAX_STORED_ITEMS, normalizeDepartmentName } from './settingsP
 type CatalogEntry = string | Pick<SourceItem, 'id' | 'name'>
 type Selection = { id: string; name: string; previous?: string }
 
-function validId(value: unknown): value is string {
-  return typeof value === 'string' && /^[a-zA-Z0-9_.-]{1,200}$/.test(value)
+export function isSourceId(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    /^(?:[A-Za-z0-9_.-]{1,200}|partner:(?:official|api):[a-z][a-z0-9_-]{0,47}:[a-z][a-z0-9_-]{0,47})$/.test(
+      value,
+    )
+  )
 }
 
 /** The guest journal and v1 cloud protocol use names. This scoped index binds
@@ -24,7 +29,7 @@ export function useSourceSubscriptions(selected: Ref<string[]>) {
     const restored = new Map<string, string>()
     const labels = new Map<string, string>()
     for (const row of Array.isArray(value) ? value.slice(0, MAX_STORED_ITEMS) : []) {
-      if (!isRecord(row) || !validId(row.id)) continue
+      if (!isRecord(row) || !isSourceId(row.id)) continue
       const name = normalizeDepartmentName(row.name)
       const previous = normalizeDepartmentName(row.previous)
       if (name) {
@@ -95,7 +100,10 @@ export function useSourceSubscriptions(selected: Ref<string[]>) {
     for (const entry of entries) {
       const name = normalizeDepartmentName(typeof entry === 'string' ? entry : entry.name)
       if (!name) continue
-      const id = typeof entry !== 'string' && validId(entry.id) ? entry.id : available.value.get(name) ?? ''
+      const id =
+        typeof entry !== 'string' && isSourceId(entry.id)
+          ? entry.id
+          : (available.value.get(name) ?? '')
       if (id) {
         const old = byId.get(id)
         if (old && old !== name) next.delete(old)

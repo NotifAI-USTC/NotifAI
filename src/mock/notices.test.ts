@@ -83,20 +83,35 @@ describe('mock notice API', () => {
     expect(response.total).toBe(1)
     expect(response.items.map((notice) => notice.id)).toEqual(['edu-001'])
     expect(response.items[0]?.cleanContent).toBe('')
-    expect(mockFetchNotices({ keyword: '补退选阶段', light: true, pageSize: 1, page: 2 }).items).toEqual([])
+    expect(
+      mockFetchNotices({ keyword: '补退选阶段', light: true, pageSize: 1, page: 2 }).items,
+    ).toEqual([])
   })
 
   it('matches short literal body terms, expands opt-in synonyms and never joins distinct fields', () => {
-    const body = mockFetchNotices({ keyword: '退选', includeSnippet: true, light: true, pageSize: 500 })
+    const body = mockFetchNotices({
+      keyword: '退选',
+      includeSnippet: true,
+      light: true,
+      pageSize: 500,
+    })
     expect(body.items.find((item) => item.id === 'edu-001')).toMatchObject({
-      cleanContent: '', matchField: 'cleanContent', matchSnippet: expect.stringContaining('退选'),
+      cleanContent: '',
+      matchField: 'cleanContent',
+      matchSnippet: expect.stringContaining('退选'),
     })
     const first = mockNotices[0]
     expect(mockFetchNotices({ keyword: `${first.title} ${first.source}` }).items).toEqual([])
     const expanded = mockFetchNotices({ keyword: '课程选择', synonyms: true, pageSize: 500 })
     expect(expanded.items.map((item) => item.id)).toContain('edu-001')
-    const uncategorized = mockFetchNotices({ categories: ['exam'], includeUnanalyzed: true, pageSize: 500 })
-    expect(uncategorized.items.find((item) => item.id === 'campus-008')?.analysisStatus).toBe('pending')
+    const uncategorized = mockFetchNotices({
+      categories: ['exam'],
+      includeUnanalyzed: true,
+      pageSize: 500,
+    })
+    expect(uncategorized.items.find((item) => item.id === 'campus-008')?.analysisStatus).toBe(
+      'pending',
+    )
   })
 
   it('carries a snapshot across cursors and terminates on an exact full page', () => {
@@ -108,7 +123,9 @@ describe('mock notice API', () => {
     const last = mockFetchNotices({ ...params, cursor: first.nextCursor! })
     expect(last.snapshot).toBe(snapshot)
     expect(last.nextCursor).toBeNull()
-    expect(new Set([...first.items, ...last.items].map(({ id }) => id)).size).toBe(mockNotices.length)
+    expect(new Set([...first.items, ...last.items].map(({ id }) => id)).size).toBe(
+      mockNotices.length,
+    )
     expect(() => mockFetchNotices({ cursor: first.nextCursor!, sort: 'latest' })).toThrow(/游标/)
     expect(mockFetchNotices({ snapshot: '2001-01-01T00:00:00Z' }).total).toBe(0)
   })
@@ -160,11 +177,17 @@ describe('mock notice API', () => {
     const publicNotices = mockFetchNotices({ contentType: 'public_notice', pageSize: 1 })
     expect(publicNotices.total).toBe(1)
     expect(publicNotices.items.map((notice) => notice.id)).toEqual(['contest-006'])
-    expect(mockFetchNotices({ contentType: 'public_notice', categories: ['competition'] }).items.map((notice) => notice.id)).toEqual(['contest-006'])
+    expect(
+      mockFetchNotices({ contentType: 'public_notice', categories: ['competition'] }).items.map(
+        (notice) => notice.id,
+      ),
+    ).toEqual(['contest-006'])
     const notices = mockFetchNotices({ contentType: 'notice', pageSize: 1000 })
     expect(notices.items.map((notice) => notice.id)).not.toContain('contest-006')
     expect(notices.items.map((notice) => notice.id)).not.toContain('campus-008')
-    expect(mockFetchNotices({ pageSize: 1000 }).items.map((notice) => notice.id)).toContain('campus-008')
+    expect(mockFetchNotices({ pageSize: 1000 }).items.map((notice) => notice.id)).toContain(
+      'campus-008',
+    )
     expect(mockFetchNotices({ contentType: 'news' }).total).toBe(0)
     expect(mockFetchNotices({ contentType: 'other' }).total).toBe(0)
   })
@@ -239,6 +262,9 @@ describe('mock new endpoints', () => {
   it('deadlines applies its date window, source filter, ordering, and pagination', () => {
     const all = mockFetchDeadlineNotices({ days: 7, pageSize: 500 })
     const source = all.items[0]?.source
+    const round = all.items.find((item) => item.id === 'edu-001')
+    expect(round).toMatchObject({ deadlineLabel: '第一轮选课', deadlineTime: '17:00' })
+    expect(round?.occurrenceId).toMatch(/^[0-9a-f]{32}$/)
     expect(all.items.length).toBeGreaterThan(0)
     expect(all.items.map((item) => item.id)).toEqual(
       [...all.items]

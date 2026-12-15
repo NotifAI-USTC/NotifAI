@@ -1,5 +1,8 @@
 <script setup lang="ts">
+import { useRoute } from 'vue-router'
 import FeedSubscriptions from '../components/FeedSubscriptions.vue'
+
+const route = useRoute()
 </script>
 
 <template>
@@ -15,6 +18,6 @@ import FeedSubscriptions from '../components/FeedSubscriptions.vue'
     <v-app-bar-title><h1 class="text-title-large">智能订阅</h1></v-app-bar-title>
   </v-app-bar>
   <v-container max-width="920">
-    <FeedSubscriptions />
+    <FeedSubscriptions :session="route.query.session" />
   </v-container>
 </template>

@@ -274,6 +274,11 @@ function parseNoticeMetadata(record: Record<string, unknown>, path: string): Par
     ...parseRevision(record, path),
   }
   const { canonicalId, analysisStatus, matchField, matchSnippet } = record
+  if (record.activityPreview !== undefined) {
+    if (typeof record.activityPreview !== 'boolean')
+      throw new DataValidationError(`${path}.activityPreview 必须为布尔值`)
+    fields.activityPreview = record.activityPreview
+  }
   if (Array.isArray(record.attachmentAnalysis)) {
     fields.attachmentAnalysis = record.attachmentAnalysis
       .slice(0, 50)
@@ -367,6 +372,18 @@ function deadlineLabel(value: unknown, path: string): string {
   return label
 }
 
+function stageMetadata(item: Record<string, unknown>, path: string) {
+  if (item.before !== undefined && typeof item.before !== 'boolean') {
+    throw new DataValidationError(`${path}.before 必须是布尔值`)
+  }
+  return {
+    ...(item.before !== undefined && { before: item.before }),
+    ...(item.sessionId !== undefined && {
+      sessionId: item.sessionId === null ? null : occurrenceId(item.sessionId, `${path}.sessionId`),
+    }),
+  }
+}
+
 function parseOccurrences(record: Record<string, unknown>, path: string) {
   const raw = record.deadlineOccurrences
   if (raw === undefined) return {}
@@ -384,6 +401,7 @@ function parseOccurrences(record: Record<string, unknown>, path: string) {
     if (date !== item.date) throw new DataValidationError(`${key}.date 必须为 YYYY-MM-DD`)
     return {
       occurrenceId: id,
+      ...stageMetadata(item, key),
       date,
       label: deadlineLabel(item.label, `${key}.label`),
       time: deadlineTime(item.time, `${key}.time`),
@@ -546,6 +564,8 @@ export function parseNoticeListResponse(
  */
 export function parseCalendarItem(value: unknown, path = 'calendarItem'): CalendarItem {
   const record = expectRecord(value, path)
+  const projection = parseOccurrences(record, path)
+  const deadline = record.deadline == null ? null : expectDate(record.deadline, `${path}.deadline`)
   return {
     ...parseSourceId(record, path),
     ...parseRevision(record, path),
@@ -557,8 +577,10 @@ export function parseCalendarItem(value: unknown, path = 'calendarItem'): Calend
     source: normalizeNoticeSource(expectString(record.source, `${path}.source`, LIMITS.source)),
     contentType: parseNoticeContentType(record.contentType, `${path}.contentType`),
     publishDate: optionalDate(record.publishDate, `${path}.publishDate`),
-    ...parseOccurrences(record, path),
-    deadline: record.deadline == null ? null : expectDate(record.deadline, `${path}.deadline`),
+    ...projection,
+    deadline: projection.deadlineOccurrences?.some((point) => point.date === deadline)
+      ? deadline
+      : null,
   }
 }
 
@@ -630,6 +652,7 @@ export function parseDeadlineItem(value: unknown, path = 'deadlineItem'): Deadli
     contentType: parseNoticeContentType(record.contentType, `${path}.contentType`),
     publishDate: optionalDate(record.publishDate, `${path}.publishDate`),
     deadline: expectDate(record.deadline, `${path}.deadline`),
+    ...stageMetadata(record, path),
     ...(record.occurrenceId !== undefined && {
       occurrenceId:
         record.occurrenceId === null

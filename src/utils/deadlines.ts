@@ -10,7 +10,7 @@ export function isOccurrenceId(value: unknown): value is string {
 }
 
 export function isDeadlineTime(value: unknown): value is string {
-  return typeof value === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value)
+  return typeof value === 'string' && /^(?:(?:[01]\d|2[0-3]):[0-5]\d|24:00)$/.test(value)
 }
 
 // Unknown time is an all-day deadline, not midnight. Keep ties deterministic across pages.
@@ -39,7 +39,12 @@ export function deadlineUid(id: string, occurrenceId: string | null) {
 }
 
 export function deadlineText(point: Omit<DeadlinePoint, 'occurrenceId'>) {
-  return [point.label, point.date, point.time && `${point.time}（北京时间）`, point.audience]
+  return [
+    point.label,
+    point.date + (point.before && !point.time ? '前' : ''),
+    point.time && `${point.time}${point.before ? '前' : ''}（北京时间）`,
+    point.audience,
+  ]
     .filter(Boolean)
     .join(' ')
 }

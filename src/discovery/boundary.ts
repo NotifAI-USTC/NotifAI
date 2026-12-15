@@ -31,7 +31,11 @@ export function filterText(value: unknown, max: number) {
 }
 
 export function sourceId(value: unknown): string {
-  check(typeof value === 'string' && /^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,79}$/.test(value))
+  check(
+    typeof value === 'string' &&
+      (/^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,79}$/.test(value) ||
+        /^partner:(official|api):[a-z][a-z0-9_-]{0,47}:[a-z][a-z0-9_-]{0,47}$/.test(value)),
+  )
   return value
 }
 
@@ -111,6 +115,7 @@ export async function request(
   options: {
     account?: string
     status?: 201 | 204
+    method?: 'GET' | 'POST'
     data?: unknown
     params?: URLSearchParams
   } = {},
@@ -127,7 +132,7 @@ export async function request(
       params,
       headers,
       data,
-      method: status === 200 ? 'GET' : 'POST',
+      method: options.method ?? (status === 200 ? 'GET' : 'POST'),
       withCredentials: authenticated,
     })
     .catch(() => {
@@ -145,6 +150,12 @@ export async function request(
   }
   if (authenticated && (response.status === 401 || response.status === 409)) {
     throw new SessionError('账号会话已变更，请刷新页面。')
+  }
+  if (path.startsWith('/sources/issues')) {
+    if (response.status === 429) throw new DiscoveryError('提交较多，请稍后再试。')
+    if (response.status === 409) throw new DiscoveryError('记录已变化，请刷新后重试。')
+    if (response.status === 422)
+      throw new DiscoveryError('请检查公开链接格式，说明中不要填写链接。')
   }
   if (response.status === 422) throw new DiscoveryError('筛选条件不适用，请检查关键词和日期范围。')
   if (response.status === 404) throw new DiscoveryError('暂时找不到该记录或服务。')

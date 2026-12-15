@@ -1,5 +1,6 @@
 /// <reference lib="es2024.promise" />
 import { isRecord } from '../stores/settingsPersistence'
+import { isSourceId } from '../stores/sourceSubscriptions'
 import { isNoticeCategoryKey } from '../types/notice'
 import { isValidApiBaseUrl } from './apiBaseUrl'
 
@@ -101,7 +102,7 @@ export function parseAlerts(value: unknown): AlertState {
     (p.devicePolicy !== 'latest' && p.devicePolicy !== 'all') ||
     !strings(p.categories, 17, isNoticeCategoryKey) ||
     !strings(p.keywords, 30, (s) => s.length > 0 && [...s].length <= 60 && s === s.trim()) ||
-    !strings(p.sources, 200, id) ||
+    !strings(p.sources, 200, isSourceId) ||
     !strings(p.mutedIds, 200, id)
   )
     throw new Error('INVALID_STATE')

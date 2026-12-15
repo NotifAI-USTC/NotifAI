@@ -1,168 +1,158 @@
-import { mount } from '@vue/test-utils'
+import { mount, RouterLinkStub } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { useAgenda } from '../composables/useAgenda'
+import { newTask, type AgendaTask } from '../utils/agenda'
 import type { DeadlineItem } from '../types/notice'
 import DdlNoticeBar from './DdlNoticeBar.vue'
 
-const push = vi.hoisted(() => vi.fn())
-vi.mock('vue-router', () => ({
-  useRouter: () => ({ push }),
+vi.mock('../composables/useCampusPreferences', () => ({
+  useCampusPreferences: () => ({ starredSources: { value: ['gradschool'] } }),
 }))
 
-function mountBar(notices: DeadlineItem[]) {
+const registration = 'a'.repeat(32)
+const submission = 'b'.repeat(32)
+function deadline(overrides: Partial<DeadlineItem> = {}): DeadlineItem {
+  return {
+    id: 'exam',
+    title: '普通话考试',
+    occurrenceId: registration,
+    sourceId: 'teach',
+    sessionId: 'c'.repeat(32),
+    source: '教务处',
+    deadlineLabel: '报名',
+    contentType: 'notice',
+    publishDate: '2026-12-01',
+    aiSummary: '',
+    targetAudience: '学生',
+    deadline: '2026-12-14',
+    ...overrides,
+  }
+}
+function bar(notices: DeadlineItem[], tasks: AgendaTask[] = [], partial = false) {
+  const agenda = useAgenda()
+  agenda.snapshot = { ...agenda.snapshot, tasks }
   return mount(DdlNoticeBar, {
-    props: { notices },
+    props: { notices, now: '2026-12-14T12:00', loading: false, error: '', partial },
     global: {
-      // 让 v-alert / v-slide-group 渲染 slot，v-chip 保留文本内容便于断言
       stubs: {
-        VAlert: { template: '<div class="ddl-notice-bar"><slot /></div>' },
-        VSlideGroup: { template: '<div class="v-slide-group"><slot /></div>' },
-        VSlideGroupItem: { template: '<div class="v-slide-group-item"><slot /></div>' },
-        VBtn: {
-          props: ['disabled'],
-          emits: ['click'],
-          template:
-            '<button type="button" :disabled="disabled" @click="$emit(\'click\')"><slot /></button>',
-        },
-        VIcon: { template: '<span class="v-icon" />' },
+        RouterLink: RouterLinkStub,
+        VCard: { template: '<section><slot /></section>' },
+        VIcon: true,
+        VBtn: { template: '<button><slot /></button>' },
+        HomeTaskButton: true,
       },
     },
   })
 }
-
-/** useWindowSize 是模块级共享状态，测试中通过 resize 事件切换视口。 */
-function setViewport(width: number): void {
-  window.innerWidth = width
-  window.dispatchEvent(new Event('resize'))
+const point = {
+  occurrenceId: registration,
+  date: '2026-12-14',
+  time: '16:00',
+  label: '报名',
+  audience: '学生',
+  evidence: '报名截止',
+  verification: 'explicit' as const,
 }
 
-function makeNotice(overrides: Partial<DeadlineItem> = {}): DeadlineItem {
-  return {
-    id: 'notice-1',
-    title: '测试通知',
-    source: '教务处',
-    contentType: null,
-    publishDate: '2026-08-01',
-    aiSummary: '',
-    deadline: '2026-08-05',
-    targetAudience: '',
-    ...overrides,
-  }
-}
+beforeEach(() => {
+  setActivePinia(createPinia())
+})
+afterEach(() => {
+  vi.clearAllMocks()
+})
 
-describe('DdlNoticeBar', () => {
-  // 固定"今天"为 2026-08-05，使截止日期判定确定且不随真实时间漂移
-  beforeEach(() => {
-    vi.useFakeTimers()
-    vi.setSystemTime(new Date(2026, 7, 5))
-    setViewport(1024)
-  })
-
-  afterEach(() => {
-    setViewport(1024)
-    vi.useRealTimers()
-  })
-
-  it('renders nothing when there are no urgent notices', () => {
-    const wrapper = mountBar([makeNotice({ id: 'far', deadline: '2026-12-31' })])
-    expect(wrapper.find('.ddl-notice-bar').exists()).toBe(false)
-  })
-
-  it('shows only urgent notices sorted by nearest deadline', () => {
-    const wrapper = mountBar([
-      makeNotice({ id: 'far', title: '远期通知', deadline: '2026-12-31' }),
-      makeNotice({ id: 'near', title: '明天截止', deadline: '2026-08-06' }),
-      makeNotice({ id: 'today', title: '今天截止', deadline: '2026-08-05' }),
+describe('首页事项', () => {
+  it('只列出未来七个北京日内可核对的动作，保留原文 24:00 和同文的独立场次', async () => {
+    const wrapper = bar([
+      deadline({ occurrenceId: null, title: '旧数据' }),
+      deadline({ deadline: '2026-12-21', title: '超出七天' }),
+      deadline({ deadlineTime: '12:00', title: '刚截止' }),
+      deadline({ before: true, title: '今天前' }),
+      deadline({ deadlineTime: '24:00' }),
+      deadline({ occurrenceId: submission, deadlineLabel: '交表', deadline: '2026-12-20' }),
     ])
-
-    expect(wrapper.find('.ddl-notice-bar').exists()).toBe(true)
-    const titles = wrapper.findAll('.v-slide-group-item').map((item) => item.text())
-    // 只有两个紧急通知（today / near），远期通知不显示
-    expect(titles.length).toBe(2)
-    expect(titles.join()).toContain('今天截止')
-    expect(titles.join()).toContain('明天截止')
-    expect(titles.join()).not.toContain('远期通知')
+    const links = wrapper.findAllComponents(RouterLinkStub)
+    expect(links.map((link) => link.text())).toEqual([
+      expect.stringContaining('今天 24:00截止'),
+      expect.stringContaining('2026-12-20截止，具体时刻请核对'),
+    ])
+    expect(links[0]!.props('to')).toEqual({
+      name: 'Detail',
+      params: { id: 'exam' },
+      query: { session: 'c'.repeat(32), action: registration },
+    })
+    await wrapper.setProps({ now: '2026-12-15T00:00' })
+    expect(wrapper.text()).not.toContain('24:00')
+    expect(wrapper.text()).toContain('交表')
   })
 
-  it('orders the same notice by stage time and opens its original ID on mobile', async () => {
-    setViewport(390)
-    const wrapper = mountBar([
-      makeNotice({ occurrenceId: 'a'.repeat(32), deadlineTime: '17:00', deadlineLabel: '交表' }),
-      makeNotice({ occurrenceId: 'b'.repeat(32), deadlineTime: '09:00', deadlineLabel: '登记' }),
-    ])
-    const slides = wrapper.findAll('.ddl-notice-bar__slide')
-    expect(slides.map((slide) => slide.text())).toEqual([
-      expect.stringContaining('09:00 · 登记'),
-      expect.stringContaining('17:00 · 交表'),
-    ])
-    await slides[1].trigger('click')
-    expect(push).toHaveBeenCalledWith({ name: 'Detail', params: { id: 'notice-1' } })
-    wrapper.unmount()
-  })
-  it('keeps the desktop label and slide group', () => {
-    const wrapper = mountBar([
-      makeNotice({ id: 'today', title: '今天截止', deadline: '2026-08-05' }),
-    ])
-
-    expect(wrapper.text()).toContain('紧急 DDL')
-    expect(wrapper.findAll('.v-slide-group-item')).toHaveLength(1)
-    expect(wrapper.find('.ddl-notice-bar__mobile').exists()).toBe(false)
+  it('只去掉今天要办的同一动作，保留个人改期前后日期和其他角色', () => {
+    const task = {
+      ...newTask(),
+      title: '我的考试',
+      noticeId: 'exam',
+      actionId: registration,
+      deadlines: [point],
+      proposed: [{ ...point, date: '2026-12-18' }],
+    }
+    const wrapper = bar(
+      [
+        deadline({ deadline: '2026-12-18' }),
+        deadline({ occurrenceId: submission, deadlineLabel: '交表' }),
+      ],
+      [task],
+    )
+    expect(wrapper.text()).toContain('时间有变')
+    expect(wrapper.text()).toContain('2026-12-14')
+    expect(wrapper.text()).toContain('2026-12-18')
+    expect(wrapper.get('.ddl-notice-bar').text()).not.toContain('报名')
+    expect(wrapper.get('.ddl-notice-bar').text()).toContain('交表')
   })
 
-  it('shows one slide per item on mobile, with title and source/deadline separated', () => {
-    setViewport(390)
-    const wrapper = mountBar([
-      makeNotice({ id: 'near', title: '选课通知', deadline: '2026-08-06' }),
-      makeNotice({ id: 'today', title: '今天截止', deadline: '2026-08-05' }),
-    ])
-
-    expect(wrapper.find('.ddl-notice-bar__mobile').exists()).toBe(true)
-    expect(wrapper.text()).not.toContain('紧急 DDL')
-    expect(wrapper.find('.v-slide-group').exists()).toBe(false)
-
-    const slides = wrapper.findAll('.ddl-notice-bar__slide')
-    expect(slides).toHaveLength(2)
-
-    // 按截止日期从近到远：今天截止在前
-    const firstTitle = slides[0].find('.ddl-notice-bar__slide-title')
-    const firstMeta = slides[0].find('.ddl-notice-bar__slide-meta')
-    expect(firstTitle.text()).toBe('今天截止')
-    expect(firstTitle.text()).not.toContain('教务处')
-    expect(firstMeta.text()).toContain('教务处')
-    expect(firstMeta.text()).toContain('今天截止')
+  it('个人日期不依赖公开结果；隐藏和完成的任务不占位', () => {
+    const task = { ...newTask(), title: '仅本机', personalDate: '2026-12-14' }
+    const wrapper = bar(
+      [],
+      [
+        task,
+        { ...task, title: '已完成', completedAt: '2026-12-01' },
+        { ...task, title: '已隐藏', hidden: true },
+      ],
+    )
+    expect(wrapper.text()).toContain('仅本机')
+    expect(wrapper.text()).not.toMatch(/已完成|已隐藏|近期截止/)
+    expect(bar([]).text()).not.toContain('今天要办')
   })
 
-  it('pages between mobile slides with prev/next controls', async () => {
-    setViewport(390)
-    const wrapper = mountBar([
-      makeNotice({ id: 'near', title: '选课通知', deadline: '2026-08-06' }),
-      makeNotice({ id: 'today', title: '今天截止', deadline: '2026-08-05' }),
+  it('按天再按星标来源优先，可展开全部，未完整加载时不宣称今日无截止', async () => {
+    const wrapper = bar([
+      deadline({ title: '普通来源', deadlineTime: '13:00' }),
+      deadline({
+        title: '星标来源',
+        sourceId: 'gradschool',
+        occurrenceId: submission,
+        deadlineTime: '18:00',
+      }),
+      deadline({
+        title: '明天',
+        occurrenceId: 'f'.repeat(32),
+        deadline: '2026-12-15',
+        sourceId: 'gradschool',
+      }),
     ])
-
-    const pager = wrapper.find('.ddl-notice-bar__pager')
-    expect(pager.exists()).toBe(true)
-    expect(pager.find('.ddl-notice-bar__pager-count').text()).toBe('1/2')
-
-    const buttons = pager.findAll('button')
-    expect(buttons).toHaveLength(2)
-    expect(buttons[0].attributes('disabled')).toBeDefined()
-    expect(buttons[1].attributes('disabled')).toBeUndefined()
-
-    await buttons[1].trigger('click')
-    expect(pager.find('.ddl-notice-bar__pager-count').text()).toBe('2/2')
-    expect(buttons[0].attributes('disabled')).toBeUndefined()
-    expect(buttons[1].attributes('disabled')).toBeDefined()
-
-    await buttons[0].trigger('click')
-    expect(pager.find('.ddl-notice-bar__pager-count').text()).toBe('1/2')
-  })
-
-  it('hides the mobile pager when only one notice is urgent', () => {
-    setViewport(390)
-    const wrapper = mountBar([
-      makeNotice({ id: 'today', title: '今天截止', deadline: '2026-08-05' }),
+    expect(wrapper.findAll('li').map((item) => item.text())).toEqual([
+      expect.stringContaining('星标来源'),
+      expect.stringContaining('普通来源'),
     ])
-
-    expect(wrapper.findAll('.ddl-notice-bar__slide')).toHaveLength(1)
-    expect(wrapper.find('.ddl-notice-bar__pager').exists()).toBe(false)
+    await wrapper.get('[aria-expanded="false"]').trigger('click')
+    expect(wrapper.text()).toContain('明天')
+    await wrapper.setProps({ notices: [], partial: true })
+    expect(wrapper.text()).toContain('已加载的事项中没有今日截止')
+    await wrapper
+      .findAll('button')
+      .find((item) => item.text() === '刷新截止项')!
+      .trigger('click')
+    expect(wrapper.emitted('retry')).toHaveLength(1)
   })
 })

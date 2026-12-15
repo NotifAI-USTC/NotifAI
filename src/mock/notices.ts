@@ -10,7 +10,11 @@ import type {
   NoticeListResponse,
 } from '../types/notice'
 import { getIsoWeek, getLocalToday } from '../utils/date'
-import type { FetchNoticesParams, FetchCalendarParams, FetchDeadlinesParams } from '../utils/request'
+import type {
+  FetchNoticesParams,
+  FetchCalendarParams,
+  FetchDeadlinesParams,
+} from '../utils/request'
 
 // 获取今天和未来几天的日期
 function getDate(daysFromNow: number): string {
@@ -74,6 +78,15 @@ const mockNoticeFixtures: Array<Omit<NoticeItem, 'categories'>> = [
     publishDate: getPastDate(2),
     aiSummary: '本学期选课即将开始，请同学们提前确认培养方案并规划课程。',
     deadline: getDate(5),
+    deadlineOccurrences: [
+      {
+        occurrenceId: 'a'.repeat(32),
+        label: '第一轮选课',
+        date: getDate(5),
+        time: '17:00',
+        audience: '全体本科生',
+      },
+    ],
     targetAudience: '全体本科生',
     coreAction: '登录教务系统进行选课',
     originUrl: 'https://www.ustc.edu.cn/notice/001',
@@ -1092,7 +1105,11 @@ export const mockNotices: NoticeItem[] = mockNoticeFixtures.map((notice) => {
   }
 })
 
-interface MockCursor { id: string; mode: string; snapshot?: string }
+interface MockCursor {
+  id: string
+  mode: string
+  snapshot?: string
+}
 
 function decodeMockCursor(cursor: string | undefined, mode: string): MockCursor | undefined {
   if (!cursor) return undefined
@@ -1102,7 +1119,12 @@ function decodeMockCursor(cursor: string | undefined, mode: string): MockCursor 
 }
 
 function mockPage(
-  filtered: NoticeItem[], page: number, pageSize: number, mode: string, cursor?: MockCursor, snapshot?: string,
+  filtered: NoticeItem[],
+  page: number,
+  pageSize: number,
+  mode: string,
+  cursor?: MockCursor,
+  snapshot?: string,
 ) {
   let start = (page - 1) * pageSize
   if (cursor) {
@@ -1112,24 +1134,37 @@ function mockPage(
   }
   const items = filtered.slice(start, start + pageSize)
   const last = items.at(-1)
-  const nextCursor = last && start + items.length < filtered.length
-    ? globalThis.btoa(JSON.stringify({ id: last.id, mode, snapshot }))
-    : null
+  const nextCursor =
+    last && start + items.length < filtered.length
+      ? globalThis.btoa(JSON.stringify({ id: last.id, mode, snapshot }))
+      : null
   return { items, nextCursor }
 }
 
-function matchesSource({ source, sources, sourceIds }: Pick<FetchNoticesParams, 'source' | 'sources' | 'sourceIds'>) {
+function matchesSource({
+  source,
+  sources,
+  sourceIds,
+}: Pick<FetchNoticesParams, 'source' | 'sources' | 'sourceIds'>) {
   const names = new Set(sources)
   if (source) names.add(source)
   const ids = new Set(sourceIds)
-  return (notice: NoticeItem) => (!names.size && !ids.size) || names.has(notice.source) ||
+  return (notice: NoticeItem) =>
+    (!names.size && !ids.size) ||
+    names.has(notice.source) ||
     (notice.sourceId !== undefined && ids.has(notice.sourceId))
 }
 
 const synonymGroups = [
-  ['保研', '推免', '推荐免试'], ['考研', '硕士研究生招生'], ['讲座', '学术报告'],
-  ['选课', '课程选择'], ['奖学金', '奖助学金'], ['就业', '招聘'], ['截止', '截至', 'ddl'],
-  ['英语四级', 'cet4', 'cet-4'], ['英语六级', 'cet6', 'cet-6'],
+  ['保研', '推免', '推荐免试'],
+  ['考研', '硕士研究生招生'],
+  ['讲座', '学术报告'],
+  ['选课', '课程选择'],
+  ['奖学金', '奖助学金'],
+  ['就业', '招聘'],
+  ['截止', '截至', 'ddl'],
+  ['英语四级', 'cet4', 'cet-4'],
+  ['英语六级', 'cet6', 'cet-6'],
   ['中国科学技术大学', '中国科大', '中科大', 'ustc'],
 ]
 const searchFields: NoticeMatchField[] = ['title', 'source', 'aiSummary', 'cleanContent']
@@ -1137,8 +1172,19 @@ const searchFields: NoticeMatchField[] = ['title', 'source', 'aiSummary', 'clean
 /** 不拼接字段；短词、通配符与标点也按单字段字面子串匹配。 */
 export function mockFetchNotices(params: FetchNoticesParams): NoticeListResponse {
   const {
-    categories, contentType, dateFrom, dateTo, rangeFrom, rangeTo, hasDeadline,
-    since, light, excludeIds, sort = 'latest', page = 1, pageSize = 15,
+    categories,
+    contentType,
+    dateFrom,
+    dateTo,
+    rangeFrom,
+    rangeTo,
+    hasDeadline,
+    since,
+    light,
+    excludeIds,
+    sort = 'latest',
+    page = 1,
+    pageSize = 15,
   } = params
   const cursor = decodeMockCursor(params.cursor, sort)
   const snapshot = params.snapshot ?? cursor?.snapshot
@@ -1155,7 +1201,9 @@ export function mockFetchNotices(params: FetchNoticesParams): NoticeListResponse
   const keyword = params.keyword?.trim().toLowerCase()
   const ranks = new Map<string, number>()
   if (keyword) {
-    const terms = (params.synonyms && synonymGroups.find((group) => group.includes(keyword))) || [keyword]
+    const terms = (params.synonyms && synonymGroups.find((group) => group.includes(keyword))) || [
+      keyword,
+    ]
     const matches: NoticeItem[] = []
     for (const notice of filtered) {
       for (const field of searchFields) {
@@ -1171,10 +1219,15 @@ export function mockFetchNotices(params: FetchNoticesParams): NoticeListResponse
         }
         if (start === Infinity) continue
         ranks.set(notice.id, searchFields.indexOf(field))
-        matches.push(params.includeSnippet ? {
-          ...notice, matchField: field,
-          matchSnippet: notice[field].slice(Math.max(0, start - 40), start + length + 40),
-        } : notice)
+        matches.push(
+          params.includeSnippet
+            ? {
+                ...notice,
+                matchField: field,
+                matchSnippet: notice[field].slice(Math.max(0, start - 40), start + length + 40),
+              }
+            : notice,
+        )
         break
       }
     }
@@ -1184,9 +1237,10 @@ export function mockFetchNotices(params: FetchNoticesParams): NoticeListResponse
     filtered = filtered.filter((notice) => notice.contentType === contentType)
   }
   if (categories?.length) {
-    filtered = filtered.filter((notice) =>
-      (params.includeUnanalyzed && !notice.categories.length) ||
-      notice.categories.some((category) => categories.includes(category)),
+    filtered = filtered.filter(
+      (notice) =>
+        (params.includeUnanalyzed && !notice.categories.length) ||
+        notice.categories.some((category) => categories.includes(category)),
     )
   }
   if (dateFrom) {
@@ -1222,7 +1276,9 @@ export function mockFetchNotices(params: FetchNoticesParams): NoticeListResponse
       return (a.deadline ?? '9999').localeCompare(b.deadline ?? '9999') || a.id.localeCompare(b.id)
     }
     const rank = sort === 'relevance' ? (ranks.get(a.id) ?? 0) - (ranks.get(b.id) ?? 0) : 0
-    return rank || (b.publishDate ?? '').localeCompare(a.publishDate ?? '') || a.id.localeCompare(b.id)
+    return (
+      rank || (b.publishDate ?? '').localeCompare(a.publishDate ?? '') || a.id.localeCompare(b.id)
+    )
   })
   const size = rangeFrom || rangeTo ? Math.min(500, pageSize) : pageSize
   const { items, nextCursor } = mockPage(filtered, page, size, sort, cursor, snapshot)
@@ -1306,17 +1362,50 @@ export function mockFetchCalendarNotices(params: FetchCalendarParams): CalendarL
   const endStr = formatLocalDate(end)
 
   const inRange = (date: string | null) => date !== null && date >= startStr && date <= endStr
-  const filtered = mockNotices.filter(matchesSource(params))
-    .filter((notice) => inRange(notice.deadline) || (!params.deadlineOnly && inRange(notice.publishDate)))
-    .sort((a, b) => params.deadlineOnly
-      ? a.deadline!.localeCompare(b.deadline!) || a.id.localeCompare(b.id)
-      : (b.publishDate ?? '').localeCompare(a.publishDate ?? '') || b.id.localeCompare(a.id))
+  const filtered = mockNotices
+    .filter(matchesSource(params))
+    .filter(
+      (notice) => inRange(notice.deadline) || (!params.deadlineOnly && inRange(notice.publishDate)),
+    )
+    .sort((a, b) =>
+      params.deadlineOnly
+        ? a.deadline!.localeCompare(b.deadline!) || a.id.localeCompare(b.id)
+        : (b.publishDate ?? '').localeCompare(a.publishDate ?? '') || b.id.localeCompare(a.id),
+    )
   const mode = params.deadlineOnly ? 'calendar-deadline' : 'calendar'
-  const { items, nextCursor } = mockPage(filtered, params.page ?? 1, params.pageSize ?? 500, mode, decodeMockCursor(params.cursor, mode))
+  const { items, nextCursor } = mockPage(
+    filtered,
+    params.page ?? 1,
+    params.pageSize ?? 500,
+    mode,
+    decodeMockCursor(params.cursor, mode),
+  )
   return {
-    items: items.map(({ id, title, source, sourceId, revision, metadataUpdatedAt, publishDate, deadline, contentType }) => ({
-      id, title, source, sourceId, revision, updatedAt: metadataUpdatedAt, publishDate, deadline, contentType,
-    })),
+    items: items.map(
+      ({
+        id,
+        title,
+        source,
+        sourceId,
+        revision,
+        metadataUpdatedAt,
+        publishDate,
+        deadline,
+        deadlineOccurrences,
+        contentType,
+      }) => ({
+        id,
+        title,
+        source,
+        sourceId,
+        revision,
+        updatedAt: metadataUpdatedAt,
+        publishDate,
+        deadline,
+        deadlineOccurrences,
+        contentType,
+      }),
+    ),
     total: filtered.length,
     truncated: nextCursor !== null,
     nextCursor,
@@ -1328,12 +1417,11 @@ export function mockFetchDeadlineNotices(params: FetchDeadlinesParams): Deadline
   const { days = 7, page = 1, pageSize = 50 } = params
   const today = getLocalToday()
   const end = getDate(days)
-  const filtered = mockNotices.filter(matchesSource(params))
+  const filtered = mockNotices
+    .filter(matchesSource(params))
     .filter(
       (notice): notice is NoticeItem & { deadline: string } =>
-        notice.deadline !== null &&
-        notice.deadline >= today &&
-        notice.deadline <= end,
+        notice.deadline !== null && notice.deadline >= today && notice.deadline <= end,
     )
     .sort((a, b) => a.deadline.localeCompare(b.deadline) || a.id.localeCompare(b.id))
 
@@ -1346,6 +1434,9 @@ export function mockFetchDeadlineNotices(params: FetchDeadlinesParams): Deadline
       source: notice.source,
       publishDate: notice.publishDate,
       deadline: notice.deadline,
+      occurrenceId: notice.deadlineOccurrences?.[0]?.occurrenceId,
+      deadlineTime: notice.deadlineOccurrences?.[0]?.time,
+      deadlineLabel: notice.deadlineOccurrences?.[0]?.label,
       contentType: notice.contentType,
       aiSummary: notice.aiSummary,
       targetAudience: notice.targetAudience,

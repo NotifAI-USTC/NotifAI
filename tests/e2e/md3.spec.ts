@@ -65,8 +65,13 @@ const notices: NoticeItem[] = Array.from({ length: 8 }, (_, index) => ({
 function virtualNotice(id: string) {
   const match = /^virtual-([1-9]\d*)$/.exec(id)
   if (!match) return undefined
-  return { ...notices[0], id, title: '虚拟通知 ' + match[1], deadline: null,
-    originUrl: 'https://www.teach.ustc.edu.cn/notice/virtual.html' }
+  return {
+    ...notices[0],
+    id,
+    title: '虚拟通知 ' + match[1],
+    deadline: null,
+    originUrl: 'https://www.teach.ustc.edu.cn/notice/virtual.html',
+  }
 }
 
 interface ApiState {
@@ -98,7 +103,7 @@ async function installApi(page: Page): Promise<ApiState> {
   })
   await page.addInitScript(() => {
     window.addEventListener('error', (event) => {
-        void window.__reportMigrationError(location.hash + ': ' + event.message)
+      void window.__reportMigrationError(location.hash + ': ' + event.message)
     })
   })
   await page.route('**/api/**', async (route: Route) => {
@@ -114,10 +119,22 @@ async function installApi(page: Page): Promise<ApiState> {
       const item = notices.find((notice) => notice.id === id) ?? virtualNotice(id)
       if (!item) throw new Error('Unknown related notice in preview')
       const notice = {
-        ...item, sourceId: item.source === '教务处' ? 'teach' : 'cs', score: 1,
-        matchField: 'title', matchSnippet: item.title, reasons: [], places: [],
+        ...item,
+        sourceId: item.source === '教务处' ? 'teach' : 'cs',
+        score: 1,
+        matchField: 'title',
+        matchSnippet: item.title,
+        reasons: [],
+        places: [],
       }
-      response = { notice, timeline: [notice], history: [], differences: [], patterns: [], truncated: false }
+      response = {
+        notice,
+        timeline: [notice],
+        history: [],
+        differences: [],
+        patterns: [],
+        truncated: false,
+      }
     } else if (path === 'sources') {
       response = [
         { name: '教务处', group: '校级部门', noticeCount: 4 },
@@ -134,14 +151,58 @@ async function installApi(page: Page): Promise<ApiState> {
         last24hNew: 8,
         lastCrawlAt: '2026-10-13T04:00:00Z',
       }
+    } else if (path === 'discovery/feed') {
+      response = {
+        query: '',
+        literal: false,
+        mode: 'activities',
+        filters: {},
+        items: [],
+        pending: [],
+        expanded: [],
+        total: 0,
+        pendingTotal: 0,
+        expandedTotal: 0,
+        suggestions: [],
+        truncated: false,
+      }
+    } else if (path.startsWith('schedule/')) {
+      response = { items: [], total: 0 }
     } else if (path === 'notices/deadlines') {
-      response = { items: notices.filter((notice) => notice.deadline), total: 2 }
+      response = {
+        items: notices
+          .filter((notice) => notice.deadline)
+          .map((item, index) => ({
+            ...item,
+            occurrenceId: String(index + 1).repeat(32),
+            deadlineTime: '17:00',
+            deadlineLabel: '交表',
+          })),
+        total: 2,
+      }
     } else if (path === 'notices/calendar') {
       if (state.failCalendar) {
         await route.fulfill({ status: 503, json: { message: '暂时不可用' } })
         return
       }
-      response = { items: notices, total: notices.length, truncated: false }
+      response = {
+        items: notices.map((item, index) => ({
+          ...item,
+          deadlineOccurrences: item.deadline
+            ? [
+                {
+                  occurrenceId: String(index + 1).repeat(32),
+                  label: '交表',
+                  date: item.deadline,
+                  time: '17:00',
+                  audience: item.targetAudience,
+                },
+              ]
+            : [],
+        })),
+        total: notices.length,
+        truncated: false,
+      }
     } else if (path === 'notices/batch') {
       const body: { ids: string[] } = route.request().postDataJSON()
       response = { items: notices.filter((notice) => body.ids.includes(notice.id)), missing: [] }
@@ -291,34 +352,24 @@ for (const width of [320, 390, 768, 960, 1280, 1440]) {
       page.on('pageerror', (error) => problems.push(error.message))
       page.on('console', (message) => {
         // Chromium logs the expected guest response as a network error.
-        if (message.location().url.endsWith('/api/auth/session') && message.text().includes('401 (Unauthorized)')) return
+        if (
+          message.location().url.endsWith('/api/auth/session') &&
+          message.text().includes('401 (Unauthorized)')
+        )
+          return
         if (['error', 'warning'].includes(message.type())) problems.push(message.text())
       })
       const state = await installApi(page)
       await openApp(page, width, theme)
       await expect(page.getByRole('link', { name: /^打开通知：/ })).toHaveCount(8)
       const banner = page.locator('.ddl-notice-bar')
-      await expectNaturalBannerHeight(banner)
-      expect((await banner.boundingBox())!.height).toBeLessThanOrEqual(72)
-      if (width < 960) {
-        // 移动端：单条展示，标题/来源与截止时间分两行，右下角翻页
-        const slides = banner.locator('.ddl-notice-bar__slides')
-        await expect(banner.locator('.ddl-notice-bar__slide-title')).toHaveCount(2)
-        const title = await banner.locator('.ddl-notice-bar__slide-title').first().boundingBox()
-        const slideArea = await slides.boundingBox()
-        expect(title!.x + title!.width).toBeLessThanOrEqual(slideArea!.x + slideArea!.width)
-        await expect(banner.locator('.ddl-notice-bar__pager-count')).toHaveText('1/2')
-        await banner.getByRole('button', { name: '下一条紧急 DDL' }).click()
-        await expect(banner.locator('.ddl-notice-bar__pager-count')).toHaveText('2/2')
-        await expect(banner.getByRole('button', { name: '下一条紧急 DDL' })).toBeDisabled()
-      } else {
-        const deadline = await banner
-          .locator('.ddl-notice-bar__chip-deadline')
-          .first()
-          .boundingBox()
-        const slider = await banner.locator('.v-slide-group__container').boundingBox()
-        expect(deadline!.x + deadline!.width).toBeLessThanOrEqual(slider!.x + slider!.width)
-      }
+      await expect(banner.getByRole('link')).toHaveCount(2)
+      await expect(banner.getByRole('link').first()).toContainText('今天 17:00截止')
+      await expect(banner.getByRole('link').last()).toContainText('明天 17:00截止')
+      await expect(banner.getByRole('link').first()).toHaveAttribute('href', /action=1{32}/)
+      expect(
+        await banner.evaluate((element) => element.scrollWidth - element.clientWidth),
+      ).toBeLessThanOrEqual(1)
       await expect
         .poll(() =>
           page.locator('.notice-col').evaluateAll((cols) => {
@@ -545,23 +596,12 @@ for (const theme of ['light', 'dark'] as const) {
           .evaluate((header) => header.scrollWidth - header.clientWidth),
       )
       .toBeLessThanOrEqual(1)
-    await page.getByRole('button', { name: '开始个性化配置' }).click()
     const choices = page.locator('.identity-option')
     await expect(choices).toHaveCount(4)
-    await page.getByRole('button', { name: /^本科生/ }).click()
-    await expect(page.getByRole('button', { name: /^本科生/ })).toHaveAttribute(
-      'aria-pressed',
-      'true',
-    )
-    expect(
-      await choices.evaluateAll(
-        (buttons) =>
-          buttons.filter(
-            (button) =>
-              button.classList.contains('text-primary') || button.classList.contains('bg-primary'),
-          ).length,
-      ),
-    ).toBe(1)
+    await expectNoOverflow(page)
+    await page.getByRole('button', { name: /^本科生/ }).press('Enter')
+    await expect(page.locator('.onboarding-header')).toHaveCount(0)
+    await expect(page.getByRole('link', { name: '学院与屏蔽词' })).toBeVisible()
     await expectNoOverflow(page)
     expect(problems).toEqual([])
     expect(state.nativeErrors).toEqual([])
@@ -712,7 +752,9 @@ for (const width of [320, 1280]) {
         .poll(() => new URL(state.listUrls.at(-1)!).searchParams.has('contentType'))
         .toBe(false)
 
-      await cardFor(page, 3).getByRole('link').click()
+      await cardFor(page, 3)
+        .getByRole('link', { name: /^打开通知：/ })
+        .click()
       await expect(page.locator('.clean-content')).toContainText('通知正文')
       await expect(page.getByLabel('内容类型：通知/公告')).toBeVisible()
       await page.screenshot({ path: testInfo.outputPath(`type-detail-${width}-${theme}.png`) })
@@ -741,7 +783,7 @@ test('ordinary and advanced search keep body-only matches from light API results
   const response = page.waitForResponse(
     (response) => new URL(response.url()).searchParams.get('keyword') === '量子芯片',
   )
-  await page.getByPlaceholder('搜索通知...').fill('量子芯片')
+  await page.getByPlaceholder(/搜索通知/).fill('量子芯片')
   const result = await (await response).json()
   expect(result.items.map((notice: NoticeItem) => notice.id)).toEqual(['migration-3'])
   expect(result.items[0].cleanContent).toBe('')
@@ -755,13 +797,17 @@ test('ordinary and advanced search keep body-only matches from light API results
     .poll(() => new URL(state.listUrls.at(-1)!).searchParams.get('keyword'))
     .toBe('实验室安排')
   await expectCards(page, [3])
-  const quick = page.getByPlaceholder('搜索通知...')
+  const quick = page.getByPlaceholder(/搜索通知/)
   await expect(quick).toHaveValue('实验室安排')
   await quick.fill('量子芯片')
   await quick.press('Enter')
-  await expect.poll(() => new URL(state.listUrls.at(-1)!).searchParams.get('keyword')).toBe('量子芯片')
+  await expect
+    .poll(() => new URL(state.listUrls.at(-1)!).searchParams.get('keyword'))
+    .toBe('量子芯片')
   await expectCards(page, [3])
-  await cardFor(page, 3).getByRole('link').click()
+  await cardFor(page, 3)
+    .getByRole('link', { name: /^打开通知：/ })
+    .click()
   await expect(page.locator('.clean-content')).toContainText('量子芯片实验室安排')
   expect(state.nativeErrors).toEqual([])
 })
@@ -771,13 +817,17 @@ test('opens empty and mirror origin notices without an unsafe official link', as
   await openApp(page, 390, 'light')
   await expectCards(page, [1, 2, 3, 4, 5, 6, 7, 8])
 
-  await cardFor(page, 5).getByRole('link').click()
+  await cardFor(page, 5)
+    .getByRole('link', { name: /^打开通知：/ })
+    .click()
   await expect(page).toHaveURL(/#\/detail\/migration-5$/)
   await expect(page.locator('.clean-content')).toContainText('通知正文')
   await expect(page.getByRole('link', { name: '查看来源页面' })).toHaveCount(0)
 
   await page.goto('/#/')
-  await cardFor(page, 6).getByRole('link').click()
+  await cardFor(page, 6)
+    .getByRole('link', { name: /^打开通知：/ })
+    .click()
   await expect(page).toHaveURL(/#\/detail\/migration-6$/)
   await expect(page.getByRole('link', { name: '查看来源页面' })).toHaveAttribute(
     'href',
@@ -855,7 +905,9 @@ test('keeps notices with an empty publication date and marks the date unknown', 
   await expectCards(page, [1, 2, 3, 4, 5, 6, 7, 8])
   await expect(page.getByText(/通知数据格式异常/)).toHaveCount(0)
 
-  await cardFor(page, 8).getByRole('link').click()
+  await cardFor(page, 8)
+    .getByRole('link', { name: /^打开通知：/ })
+    .click()
   await expect(page).toHaveURL(/#\/detail\/migration-8$/)
   await expect(page.locator('.v-card-subtitle').filter({ hasText: '计算机学院' })).toContainText(
     '未知',
@@ -870,8 +922,8 @@ test('calendar failure keeps the previous range visible and retries the target',
 }) => {
   const state = await installApi(page)
   await openApp(page, 1280, 'light')
-  await expect(page.getByPlaceholder('搜索通知...')).toBeVisible()
-  await page.getByRole('navigation', { name: '主导航' }).getByText('日历', {exact:true}).click()
+  await expect(page.getByPlaceholder(/搜索通知/)).toBeVisible()
+  await page.getByRole('navigation', { name: '主导航' }).getByText('日历', { exact: true }).click()
   await expect(page.locator('.month-grid')).toBeVisible()
   const oldEvents = page.locator('.event-chip')
   await expect(oldEvents.first()).toBeVisible()
@@ -905,7 +957,9 @@ test('detail return retains feed filters but switching sections resets the visit
   await page.getByRole('button', { name: '搜索', exact: true }).click()
   await expectCards(page, [3, 7])
   const requestsBefore = state.listUrls.length
-  await cardFor(page, 7).getByRole('link').click()
+  await cardFor(page, 7)
+    .getByRole('link', { name: /^打开通知：/ })
+    .click()
   await expect(page.locator('.clean-content')).toContainText('通知正文')
   await page.getByRole('button', { name: '返回上一页' }).click()
   await expectCards(page, [3, 7])
@@ -943,7 +997,7 @@ test('legacy IndexedDB feed and detail without content type update from the netw
         try {
           return await new Promise<boolean>((resolve, reject) => {
             const request = db.transaction('notice-feeds').objectStore('notice-feeds').get(cacheKey)
-            request.onsuccess = () => resolve(request.result?.schemaVersion === 2)
+            request.onsuccess = () => resolve(request.result?.schemaVersion === 3)
             request.onerror = () => reject(request.error)
           })
         } finally {
@@ -966,6 +1020,7 @@ test('legacy IndexedDB feed and detail without content type update from the netw
           const request = feeds.get(cacheKey)
           request.onsuccess = () => {
             const entry = request.result
+            entry.schemaVersion = 2
             for (const item of entry.items) delete item.contentType
             feeds.put(entry)
             const oldNotice: Partial<typeof notice> = { ...notice }
@@ -1001,7 +1056,9 @@ test('legacy IndexedDB feed and detail without content type update from the netw
     state.resumeList()
     state.pauseList = null
     await expect(cardFor(page, 3).getByLabel('内容类型：通知/公告')).toBeVisible()
-    await cardFor(page, 3).getByRole('link').click()
+    await cardFor(page, 3)
+      .getByRole('link', { name: /^打开通知：/ })
+      .click()
     await expect(page.locator('.clean-content')).toContainText('通知正文')
     await expect(page.locator('[aria-label^="内容类型："]')).toHaveCount(0)
     state.resumeDetail()

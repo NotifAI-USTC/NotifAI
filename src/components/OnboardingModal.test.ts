@@ -1,144 +1,87 @@
-import { flushPromises, shallowMount } from '@vue/test-utils'
+/// <reference lib="es2024.promise" />
+import { flushPromises, shallowMount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useUserSettingsStore } from '../stores/userSettings'
+import { useCampusPreferences } from '../composables/useCampusPreferences'
 import { resetSourceCatalogStateForTests } from '../composables/useSourceCatalog'
 import { clearSourceCatalogCache } from '../utils/sourceCatalogCache'
 import OnboardingModal from './OnboardingModal.vue'
 
-vi.mock('../utils/request', () => ({
-  fetchSources: vi.fn().mockResolvedValue([
-    { name: '教务处', group: '校级部门', noticeCount: 10 },
-    { name: '学生事务中心', group: '校级部门', noticeCount: 3 },
-    { name: '计算机学院', group: '二级学院', noticeCount: 2 },
-    { name: '大数据学院', group: '二级学院', noticeCount: 1 },
-  ]),
-}))
-
-const stubs = {
-  VDefaultsProvider: { template: '<div><slot /></div>' },
-  AppBanner: {
-    template: '<div v-bind="$attrs"><slot /><slot name="prepend" /><slot name="append" /></div>',
-  },
-  VDialog: {
-    name: 'VDialogStub',
-    props: { persistent: Boolean },
-    template: '<div v-bind="$attrs"><slot /></div>',
-  },
-  VCard: { template: '<div><slot /></div>' },
-  VCardTitle: { template: '<div><slot /></div>' },
-  VCardText: { template: '<div><slot /></div>' },
-  VCardActions: { template: '<div><slot /></div>' },
-  VAvatar: { template: '<span><slot /></span>' },
-  VIcon: { template: '<span><slot /></span>' },
-  VChip: { template: '<button v-bind="$attrs"><slot /></button>' },
-  VBtn: {
-    props: ['disabled'],
-    template: '<button v-bind="$attrs" :disabled="disabled"><slot /></button>',
-  },
-  VProgressLinear: true,
-  VProgressCircular: true,
-  VSpacer: { template: '<span />' },
-  VTextField: true,
-  VAlert: { template: '<div><slot /></div>' },
-}
-
-function mountModal() {
+const fetchSources = vi.hoisted(() => vi.fn())
+vi.mock('../utils/request', () => ({ fetchSources }))
+const slot = { template: '<div><slot /></div>' }
+function modal() {
   return shallowMount(OnboardingModal, {
     global: {
-      plugins: [createPinia()],
-      stubs,
+      stubs: {
+        VDialog: { name: 'VDialog', ...slot },
+        VCard: slot,
+        VCardText: slot,
+        AppBanner: slot,
+        VBtn: { template: '<button><slot /></button>' },
+      },
     },
   })
 }
-
-function findButton(wrapper: ReturnType<typeof mountModal>, text: string) {
-  const button = wrapper.findAll('button').find((item) => item.text().includes(text))
-  if (!button) throw new Error(`未找到按钮：${text}`)
-  return button
+function button(wrapper: VueWrapper, text: string) {
+  return wrapper.findAll('button').find((item) => item.text().includes(text))!
 }
 
 describe('OnboardingModal', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
+    fetchSources.mockReset().mockResolvedValue([
+      { id: 'teach', name: '本科教学中心', group: '校级部门', noticeCount: 5 },
+      { id: 'cs', name: '计算机学院', group: '二级学院', noticeCount: 1 },
+    ])
   })
-
   afterEach(async () => {
     resetSourceCatalogStateForTests()
     await clearSourceCatalogCache()
     window.localStorage.clear()
   })
-
-  it('is persistent and commits the selected onboarding profile', async () => {
-    const wrapper = mountModal()
-    const dialog = wrapper.findComponent({ name: 'VDialogStub' })
-
-    expect(dialog.props('persistent')).toBe(true)
-    expect(wrapper.text()).toContain('欢迎使用 NotifAI-USTC')
-
-    await findButton(wrapper, '开始个性化配置').trigger('click')
+  it('一次选择后进入首页，按稳定来源 ID 采用新名称，保留分类和新旧身份', async () => {
+    const wrapper = modal()
     await flushPromises()
-    expect(wrapper.text()).toContain('学生事务中心')
-    await findButton(wrapper, '本科生关注教务与质量工程等本科培养信息').trigger('click')
-    expect(wrapper.text()).toContain('该身份预设自动关注的通知分类')
-    expect(wrapper.text()).toContain('选课通知')
-    await findButton(wrapper, '下一步：选择二级学院').trigger('click')
-    await flushPromises()
-    await findButton(wrapper, '下一步：AI 过滤设置').trigger('click')
-    await flushPromises()
-    await findButton(wrapper, '开启我的智能看板').trigger('click')
-    await flushPromises()
-
+    await button(wrapper, '本科生').trigger('click')
     const store = useUserSettingsStore()
     expect(store.hasOnboarded).toBe(true)
     expect(store.userIdentity).toBe('undergraduate')
-    expect(store.subscribedChannels).toEqual(['教务处'])
-    expect(store.subscribedCategories).toEqual([
-      'course_selection',
-      'exam',
-      'scholarship',
-      'internship_job',
-      'competition',
-      'abroad',
-    ])
+    expect(useCampusPreferences().role.value).toBe('本科生')
+    expect(store.subscribedChannels).toEqual(['本科教学中心'])
+    expect(store.subscribedCategories).toContain('course_selection')
+    wrapper.unmount()
   })
-
-  it('loads secondary schools from the API and supports multiple selections', async () => {
-    const wrapper = mountModal()
-
-    await findButton(wrapper, '开始个性化配置').trigger('click')
-    await findButton(wrapper, '新生').trigger('click')
-    await findButton(wrapper, '下一步：选择二级学院').trigger('click')
-    await flushPromises()
-
-    expect(wrapper.text()).toContain('计算机学院')
-    expect(wrapper.text()).toContain('大数据学院')
-    await findButton(wrapper, '计算机学院').trigger('click')
-    await findButton(wrapper, '大数据学院').trigger('click')
-    await findButton(wrapper, '下一步：AI 过滤设置').trigger('click')
-    await findButton(wrapper, '开启我的智能看板').trigger('click')
-    await flushPromises()
-
+  it('目录超时后重试不清空用户已有条件，跳过身份也可直接浏览', async () => {
+    fetchSources.mockRejectedValueOnce(new Error('来源请求超时'))
     const store = useUserSettingsStore()
-    expect(store.subscribedChannels).toEqual(['教务处', '计算机学院', '大数据学院'])
-  })
-
-  it('allows continuing without selecting any secondary school', async () => {
-    const wrapper = mountModal()
-
-    await findButton(wrapper, '开始个性化配置').trigger('click')
-    await findButton(wrapper, '全部').trigger('click')
-    await findButton(wrapper, '下一步：选择二级学院').trigger('click')
+    store.addKeyword('宣讲会')
+    const wrapper = modal()
     await flushPromises()
-    await findButton(wrapper, '下一步：AI 过滤设置').trigger('click')
+    expect(wrapper.text()).toContain('已展示内置来源')
+    await button(wrapper, '重试加载来源列表').trigger('click')
     await flushPromises()
-    await findButton(wrapper, '开启我的智能看板').trigger('click')
-    await flushPromises()
-
-    const store = useUserSettingsStore()
+    expect(wrapper.text()).not.toContain('超时')
+    await button(wrapper, '暂不设置').trigger('click')
     expect(store.subscriptionMode).toBe('all')
-    expect(store.subscribedChannels).toEqual([])
-    expect(store.categoryMode).toBe('all')
-    expect(store.subscribedCategories).toEqual([])
+    expect(store.blacklistKeywords).toEqual(['宣讲会'])
+    expect(store.hasOnboarded).toBe(true)
+    expect(useCampusPreferences().role.value).toBe('暂不设置')
+    wrapper.unmount()
+  })
+  it('目录仍在请求中时可立即使用内置来源，后台请求不会覆盖手选结果', async () => {
+    const { promise, resolve: finish } = Promise.withResolvers<unknown[]>()
+    fetchSources.mockReturnValue(promise)
+    const wrapper = modal()
+    await flushPromises()
+    await button(wrapper, '研究生').trigger('click')
+    const store = useUserSettingsStore()
+    expect(store.hasOnboarded).toBe(true)
+    expect(store.subscribedChannels).toEqual(['研究生院'])
+    finish([{ id: 'gradschool', name: '研究生院', group: '校级部门', noticeCount: 1 }])
+    await flushPromises()
+    expect(store.subscribedChannels).toEqual(['研究生院'])
+    wrapper.unmount()
   })
 })

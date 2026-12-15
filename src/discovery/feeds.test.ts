@@ -2,7 +2,14 @@ import { effectScope, ref, type EffectScope } from 'vue'
 import { flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { createFeed, listFeeds, publicLinks, revokeFeed, type FeedOptions } from './feeds'
+import {
+  createFeed,
+  listFeeds,
+  publicLinks,
+  publicPreview,
+  revokeFeed,
+  type FeedOptions,
+} from './feeds'
 import { usePrivateCalendar } from './usePrivateCalendar'
 
 const network = vi.fn<(request: Request) => Promise<Response>>()
@@ -37,7 +44,22 @@ afterEach(() => {
 })
 
 it('uses only backend-supported public filters and never copies account fields', () => {
-  const links = publicLinks({ ...feed, path, user } as FeedOptions)
+  const privateSettings = {
+    ...feed,
+    path,
+    user,
+    keyword: `  ${options.keyword}  `,
+    role: '新生',
+    notes: '私人备注',
+    blocked: ['屏蔽词'],
+  }
+  expect(publicPreview(privateSettings)).toEqual({
+    source: options.source,
+    category: options.category,
+    keyword: options.keyword,
+    calendar: expect.stringContaining('30'),
+  })
+  const links = publicLinks(privateSettings)
   const atom = new URL(links.atom)
   expect(atom.pathname).toBe('/api/atom.xml')
   const common = { source: 'teach', category: 'campus_event', keyword: options.keyword }
@@ -131,6 +153,26 @@ it('exposes a private URL only for explicit copy, clears it on success and retai
   network.mockResolvedValueOnce(new Response(null, { status: 204 }))
   await state.run({ type: 'revoke', id: feed.id })
   expect(state.feeds.value).toEqual([])
+  expect(state.message.value).toContain('移除旧订阅')
+})
+
+it('clears even a manually exposed capability when its feed is revoked', async () => {
+  vi.stubGlobal('navigator', {
+    clipboard: { writeText: vi.fn().mockRejectedValue(new Error('denied')) },
+  })
+  network
+    .mockResolvedValueOnce(Response.json({ items: [] }))
+    .mockResolvedValueOnce(Response.json({ ...feed, path }, { status: 201 }))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }))
+  const state = effects.run(() => usePrivateCalendar(ref(user)))!
+  await flushPromises()
+  await state.run({ type: 'create', scope: 'filtered', options })
+  await state.copy()
+  expect(state.manual.value).toContain(path)
+  await state.run({ type: 'revoke', id: feed.id })
+  await state.copy()
+  expect(state.manual.value).toBe('')
+  expect(state.issued.value).toBe('')
 })
 
 it('never commits a late capability after switching accounts or requests private feeds as guest', async () => {

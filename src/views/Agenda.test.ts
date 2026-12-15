@@ -27,6 +27,8 @@ vi.mock('../utils/request', () => ({
   fetchNotices: async () => ({ items: [], invalidItemCount: 0 }),
   fetchNoticesByIds: async () => ({ items: [current], missing: [] }),
 }))
+const route = vi.hoisted(() => ({ query: {} as { task?: string } }))
+vi.mock('vue-router', () => ({ useRoute: () => route }))
 const slot = { template: '<div><slot /></div>' }
 const field = {
   props: ['modelValue', 'label'],
@@ -49,6 +51,9 @@ const stubs = {
   VAlert: slot,
   VBtn: { template: '<button><slot /></button>' },
   VDivider: true,
+  VExpandTransition: slot,
+  VSlideGroup: slot,
+  VSlideGroupItem: slot,
   VExpansionPanels: slot,
   VExpansionPanel: { ...slot, provide: () => ({ expanded: ref(false) }) },
   VExpansionPanelTitle: {
@@ -69,10 +74,38 @@ const stubs = {
 }
 
 afterEach(() => {
+  delete route.query.task
   vi.useRealTimers()
   vi.unstubAllEnvs()
 })
 describe('Agenda editing and filtering', () => {
+  it('opens the requested archived task and keeps export and foreground guidance available to guests', async () => {
+    const pinia = createPinia()
+    const agenda = useAgenda(pinia)
+    const saved = {
+      ...newTask(),
+      title: '选课',
+      completedAt: new Date().toISOString(),
+      personalDate: '2027-01-01',
+      notes: '保留草稿',
+    }
+    agenda.save(saved, agenda.scope)
+    route.query.task = saved.id
+    const wrapper = mount(Agenda, { global: { plugins: [pinia], stubs } })
+    try {
+      await flushPromises()
+      expect(wrapper.get('form').text()).toContain('导出 ICS')
+      expect(wrapper.get('form').text()).toContain('文件不会自动更新')
+      expect(wrapper.get('form').text()).toContain('没有通知权限时仍有页内提示')
+      expect(wrapper.get('[aria-label="个人备注"]').element).toHaveProperty('value', saved.notes)
+      expect(wrapper.get('[aria-label="时间和状态"] [aria-pressed="true"]').text()).toContain(
+        '已完成',
+      )
+    } finally {
+      wrapper.unmount()
+      disposePinia(pinia)
+    }
+  })
   it('keeps old dates until confirmation, then retains manual fields and checklist state through archive and restore', async () => {
     vi.stubEnv('VITE_API_BASE_URL', '/api')
     vi.stubEnv('VITE_USE_MOCK', 'false')
@@ -100,8 +133,8 @@ describe('Agenda editing and filtering', () => {
       expect(wrapper.text()).toContain('新日期：通知截止 2027-01-04')
       await click('已关注')
       expect(wrapper.text()).toContain('已加载内容中暂无记录')
-      await click('本机待办')
-      await click('课程报告')
+      expect(wrapper.text()).toContain('旧版日期，待核对')
+      await click('重新安排')
       await click('采用新日期')
       await click('取消')
       expect(wrapper.find('[aria-label="重新安排：课程报告"]').exists()).toBe(true)
@@ -114,6 +147,7 @@ describe('Agenda editing and filtering', () => {
       await wrapper.get('form').trigger('submit')
       expect(wrapper.find('[aria-label="重新安排：课程报告"]').exists()).toBe(false)
       await click('明天')
+      await click('筛选')
       await click('只看重要')
       await wrapper.get('[aria-label="类型"]').setValue('活动')
       expect(wrapper.find('article').exists()).toBe(false)

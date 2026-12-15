@@ -89,6 +89,10 @@ import {
 
 export default createVuetify({
   blueprint: md3,
+  defaults: {
+    VBtn: { color: null },
+    VCheckbox: { color: 'primary' },
+  },
   icons: {
     defaultSet: 'mdi',
     aliases: {

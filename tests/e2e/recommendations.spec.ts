@@ -17,7 +17,10 @@ const nextGeneration = 'b2'.repeat(16)
 function echo(route: Route, json: object, reasons = '') {
   const generation = route.request().headers()[generationHeader]!
   expect(generation).toMatch(/^[a-f0-9]{32}$/)
-  return route.fulfill({ headers: { [generationHeader]: generation, [reasonsHeader]: reasons }, json })
+  return route.fulfill({
+    headers: { [generationHeader]: generation, [reasonsHeader]: reasons },
+    json,
+  })
 }
 
 // Recommended notices are distinct from the ordinary feed so presence is unambiguous.
@@ -29,7 +32,9 @@ const recommendedLinks = recommended.map(({ title }) => `打开通知：${title}
 const feedbackButtons = (page: Page) => page.getByRole('button', { name: /^(不)?感兴趣$/ })
 const cards = (page: Page) => page.locator('.notice-grid .notice-card')
 const cardLabels = (page: Page) =>
-  cards(page).locator('.notice-card__open').evaluateAll((links) => links.map((l) => l.getAttribute('aria-label')))
+  cards(page)
+    .locator('.notice-card__open')
+    .evaluateAll((links) => links.map((l) => l.getAttribute('aria-label')))
 
 function pausedResponse() {
   const { promise: pending, resolve: release } = Promise.withResolvers<void>()
@@ -39,19 +44,36 @@ function pausedResponse() {
 const switchControl = (page: Page) => page.getByRole('switch', { name: '个性化通知推荐' })
 
 function tab(page: Page, name: '首页' | '我的') {
-  return page.locator('.app-nav .v-list-item').filter({ hasText: name })
+  return page
+    .locator('.app-nav .v-list-item')
+    .filter({ hasText: name })
     .or(page.locator('.v-bottom-navigation').getByRole('link', { name, exact: true }))
 }
 
-async function installAccount(page: Page, initialUser: typeof alice | null = alice, enabled = false) {
-  const state = { user: initialUser, enabled, available: true, generation: firstGeneration, listCalls: [] as string[] }
+async function installAccount(
+  page: Page,
+  initialUser: typeof alice | null = alice,
+  enabled = false,
+) {
+  const state = {
+    user: initialUser,
+    enabled,
+    available: true,
+    generation: firstGeneration,
+    listCalls: [] as string[],
+  }
   await page.addInitScript(() => localStorage.setItem('notifai_has_onboarded', 'true'))
-  await page.route('**/api/auth/session', (route) => state.user
-    ? route.fulfill({ json: state.user })
-    : route.fulfill({ status: 401, json: { detail: 'AUTH_REQUIRED' } }))
-  await page.route('**/api/me/settings', (route) => route.fulfill({
-    headers: { etag: '"0"' }, json: { schemaVersion: 1, revision: 0, settings: null },
-  }))
+  await page.route('**/api/auth/session', (route) =>
+    state.user
+      ? route.fulfill({ json: state.user })
+      : route.fulfill({ status: 401, json: { detail: 'AUTH_REQUIRED' } }),
+  )
+  await page.route('**/api/me/settings', (route) =>
+    route.fulfill({
+      headers: { etag: '"0"' },
+      json: { schemaVersion: 1, revision: 0, settings: null },
+    }),
+  )
   await page.route(preferencesUrl, (route) => {
     if (route.request().method() === 'PUT') {
       expect(route.request().headers()[generationHeader]).toBe(state.generation)
@@ -63,9 +85,12 @@ async function installAccount(page: Page, initialUser: typeof alice | null = ali
       json: { available: state.available, enabled: state.enabled },
     })
   })
-  await page.route(feedbackQueryUrl, (route) => echo(route, {
-    enabled: state.available && state.enabled, items: {},
-  }))
+  await page.route(feedbackQueryUrl, (route) =>
+    echo(route, {
+      enabled: state.available && state.enabled,
+      items: {},
+    }),
+  )
   page.on('request', (request) => {
     if (new URL(request.url()).pathname === '/api/me/recommendations') {
       state.listCalls.push(request.headers()['x-notifai-account'] ?? '')
@@ -82,7 +107,9 @@ function checkPreferencesOnVisibility(page: Page) {
   return page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
 }
 
-test('does not request recommendations for guests or accounts that have not opted in', async ({ page }) => {
+test('does not request recommendations for guests or accounts that have not opted in', async ({
+  page,
+}) => {
   const state = await installAccount(page, null)
   const session = page.waitForResponse('**/api/auth/session')
   await page.goto('/#/')
@@ -146,11 +173,14 @@ test('merges recommendations into the single home list after keyboard opt-in', a
   expect(state.listCalls).toEqual([alice.id])
 })
 
-test('keeps strict subscriptions local to each account and pairs reasons with ranked notices', async ({ page }) => {
+test('keeps strict subscriptions local to each account and pairs reasons with ranked notices', async ({
+  page,
+}) => {
   const state = await installAccount(page, alice, true)
   const modes: string[] = []
   page.on('request', (request) => {
-    if (new URL(request.url()).pathname === '/api/me/recommendations') modes.push(request.headers()[modeHeader]!)
+    if (new URL(request.url()).pathname === '/api/me/recommendations')
+      modes.push(request.headers()[modeHeader]!)
   })
   await page.goto('/#/user')
   const strict = page.getByRole('switch', { name: '严格按订阅推荐' })
@@ -159,8 +189,12 @@ test('keeps strict subscriptions local to each account and pairs reasons with ra
   await page.reload()
   await expect(strict).toBeChecked()
   await tab(page, '首页').click()
-  await expect(cards(page).filter({ hasText: '推荐通知一' }).getByText('推荐理由：与你感兴趣的通知相似')).toBeVisible()
-  await expect(cards(page).filter({ hasText: '推荐通知二' }).getByText('推荐理由：来自你订阅的来源')).toBeVisible()
+  await expect(
+    cards(page).filter({ hasText: '推荐通知一' }).getByText('推荐理由：与你感兴趣的通知相似'),
+  ).toBeVisible()
+  await expect(
+    cards(page).filter({ hasText: '推荐通知二' }).getByText('推荐理由：来自你订阅的来源'),
+  ).toBeVisible()
   expect(modes).toEqual(['strict'])
   state.user = bob
   await page.reload()
@@ -168,7 +202,9 @@ test('keeps strict subscriptions local to each account and pairs reasons with ra
   expect(modes).toEqual(['strict', 'discover'])
 })
 
-test('can revoke without cloud settings and retry verification after a lost response', async ({ page }) => {
+test('can revoke without cloud settings and retry verification after a lost response', async ({
+  page,
+}) => {
   const state = await installAccount(page, alice, true)
   await page.route('**/api/me/settings', (route) => route.fulfill({ status: 503 }))
   let writes = 0
@@ -191,13 +227,19 @@ test('can revoke without cloud settings and retry verification after a lost resp
   await expect(page.getByText(/无法确认推荐是否已关闭/)).toBeVisible()
   await expect(switchControl(page)).toHaveCount(0)
   failVerification = false
-  await page.getByRole('alert').filter({ hasText: '无法确认推荐' }).getByRole('button', { name: '重试' }).click()
+  await page
+    .getByRole('alert')
+    .filter({ hasText: '无法确认推荐' })
+    .getByRole('button', { name: '重试' })
+    .click()
   await expect(switchControl(page)).not.toBeChecked()
   await expect(switchControl(page)).toBeDisabled()
   expect(writes).toBe(1)
 })
 
-test('drops a stale feedback action and visible recommendations without replaying either', async ({ page }) => {
+test('drops a stale feedback action and visible recommendations without replaying either', async ({
+  page,
+}) => {
   const state = await installAccount(page, alice, true)
   let writes = 0
   await page.route('**/api/me/recommendation-feedback/rec-1', (route) => {
@@ -220,26 +262,45 @@ test('drops a stale feedback action and visible recommendations without replayin
   expect(state.listCalls).toEqual([alice.id])
 })
 
-test('shows a notice once when it is both recommended and in the ordinary feed', async ({ page }) => {
+test('shows a notice once when it is both recommended and in the ordinary feed', async ({
+  page,
+}) => {
   const shared = mockNotices[2]!
   await installAccount(page, alice, true)
-  await page.route(recommendationsUrl, (route) => echo(route, {
-    source: 'gorse', items: [{ ...shared }, recommended[0]!],
-  }, 'topic,recent'))
+  await page.route(recommendationsUrl, (route) =>
+    echo(
+      route,
+      {
+        source: 'gorse',
+        items: [{ ...shared }, recommended[0]!],
+      },
+      'topic,recent',
+    ),
+  )
   await page.goto('/#/')
   const label = `打开通知：${shared.title}`
   await expect(page.getByRole('link', { name: label, exact: true })).toHaveCount(1)
   expect((await cardLabels(page)).slice(0, 2)).toEqual([label, recommendedLinks[0]])
 })
 
-test('refresh hides read and dismissed notices but search and filters can find them', async ({ page }) => {
+test('refresh hides read and dismissed notices but search and filters can find them', async ({
+  page,
+}) => {
   const [read, dismissed, unread] = mockFetchNotices({}).items
   await installAccount(page, alice, true)
-  const open = (title: string) => page.getByRole('link', { name: `打开通知：${title}`, exact: true })
+  const open = (title: string) =>
+    page.getByRole('link', { name: `打开通知：${title}`, exact: true })
   let interest: 'not_interested' | null = null
-  await page.route(recommendationsUrl, (route) => echo(route, {
-    source: 'gorse', items: [read, dismissed, unread],
-  }, 'recent,source,topic'))
+  await page.route(recommendationsUrl, (route) =>
+    echo(
+      route,
+      {
+        source: 'gorse',
+        items: [read, dismissed, unread],
+      },
+      'recent,source,topic',
+    ),
+  )
   await page.route(feedbackQueryUrl, (route) => {
     const { ids } = route.request().postDataJSON() as { ids: string[] }
     return echo(route, {
@@ -255,8 +316,13 @@ test('refresh hides read and dismissed notices but search and filters can find t
   await page.goto('/#/')
   const dismissedCard = cards(page).filter({ has: open(dismissed!.title) })
   await dismissedCard.getByRole('button', { name: '不感兴趣', exact: true }).press('Enter')
-  await page.getByRole('dialog', { name: '为什么不感兴趣？' }).getByRole('button', { name: '跳过原因' }).click()
-  await expect(dismissedCard.getByRole('button', { name: '不感兴趣', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await page
+    .getByRole('dialog', { name: '为什么不感兴趣？' })
+    .getByRole('button', { name: '跳过原因' })
+    .click()
+  await expect(
+    dismissedCard.getByRole('button', { name: '不感兴趣', exact: true }),
+  ).toHaveAttribute('aria-pressed', 'true')
   await open(read!.title).press('Enter')
   await expect(page.locator('.detail-title')).toHaveText(read!.title)
   await page.getByRole('button', { name: '返回上一页' }).press('Enter')
@@ -264,7 +330,11 @@ test('refresh hides read and dismissed notices but search and filters can find t
 
   await page.locator('.notice-grid').evaluate((grid) => {
     grid.scrollTop = 0
-    for (const [type, clientY] of [['touchstart', 0], ['touchmove', 100], ['touchend', 100]] as const) {
+    for (const [type, clientY] of [
+      ['touchstart', 0],
+      ['touchmove', 100],
+      ['touchend', 100],
+    ] as const) {
       const touch = new Touch({ identifier: 1, target: grid, clientY })
       grid.dispatchEvent(new TouchEvent(type, { touches: type === 'touchend' ? [] : [touch] }))
     }
@@ -296,7 +366,9 @@ test('refresh hides read and dismissed notices but search and filters can find t
 
 test('keeps a pinned notice above the recommendations', async ({ page }) => {
   await installAccount(page, alice, true)
-  const target = mockFetchNotices({}).items.find(({ id }) => !recommended.some((item) => item.id === id))!
+  const target = mockFetchNotices({}).items.find(
+    ({ id }) => !recommended.some((item) => item.id === id),
+  )!
   const title = `打开通知：${target.title}`
   await page.goto('/#/')
   const card = cards(page).filter({ has: page.getByRole('link', { name: title, exact: true }) })
@@ -311,7 +383,9 @@ test('drops a pending recommendation after the account revokes consent', async (
   const pending = pausedResponse()
   await page.route(recommendationsUrl, async (route) => {
     await pending.pending
-    await echo(route, { source: 'gorse', items: recommended }, 'similar,source').catch(() => undefined)
+    await echo(route, { source: 'gorse', items: recommended }, 'similar,source').catch(
+      () => undefined,
+    )
   })
   await page.goto('/#/')
   await expect(cards(page).first()).toBeVisible()
@@ -337,19 +411,31 @@ test('never shows a late recommendation response for the previous account', asyn
   await page.route(recommendationsUrl, async (route) => {
     if (route.request().headers()['x-notifai-account'] === alice.id) {
       await late.pending
-      await echo(route, { source: 'gorse', items: recommended }, 'similar,source').catch(() => undefined)
+      await echo(route, { source: 'gorse', items: recommended }, 'similar,source').catch(
+        () => undefined,
+      )
     } else {
-      await echo(route, { source: 'gorse', items: [{ ...mockNotices[2]!, id: 'rec-bob', title: 'Bob 的推荐' }] }, 'topic')
+      await echo(
+        route,
+        { source: 'gorse', items: [{ ...mockNotices[2]!, id: 'rec-bob', title: 'Bob 的推荐' }] },
+        'topic',
+      )
     }
   })
   await page.goto('/#/')
   await expect(cards(page).first()).toBeVisible()
   try {
     state.user = bob
-    await page.evaluate(() => window.dispatchEvent(new StorageEvent('storage', {
-      key: 'notifai-account-session-change',
-    })))
-    await expect(page.getByRole('link', { name: '打开通知：Bob 的推荐', exact: true })).toBeVisible()
+    await page.evaluate(() =>
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key: 'notifai-account-session-change',
+        }),
+      ),
+    )
+    await expect(
+      page.getByRole('link', { name: '打开通知：Bob 的推荐', exact: true }),
+    ).toBeVisible()
   } finally {
     late.release()
   }
@@ -357,18 +443,24 @@ test('never shows a late recommendation response for the previous account', asyn
   expect(state.listCalls).toEqual([alice.id, bob.id])
 })
 
-test('recommendation failures leave the ordinary list and urgent deadlines untouched', async ({ page }) => {
+test('recommendation failures leave the ordinary list and urgent deadlines untouched', async ({
+  page,
+}) => {
   await installAccount(page, alice, true)
   await page.route(recommendationsUrl, (route) => route.fulfill({ status: 503 }))
   await page.goto('/#/')
-  await expect(page.locator('.ddl-notice-bar')).toBeVisible()
+  await expect(
+    page.locator('.ddl-notice-bar').getByRole('link', { name: /第一轮选课/ }),
+  ).toBeVisible()
   await expect(cards(page).first()).toBeVisible()
   await expect(page.getByRole('link', { name: recommendedLinks[0], exact: true })).toHaveCount(0)
   await expect(page.getByText('推荐暂时无法加载。')).toHaveCount(0)
   expect(await cards(page).count()).toBeGreaterThan(1)
 })
 
-test('keeps the scroll position when recommendations arrive above the virtual feed', async ({ page }) => {
+test('keeps the scroll position when recommendations arrive above the virtual feed', async ({
+  page,
+}) => {
   const state = await installAccount(page)
   const asyncCards = pausedResponse()
   await page.route(recommendationsUrl, async (route) => {
@@ -378,12 +470,22 @@ test('keeps the scroll position when recommendations arrive above the virtual fe
   await page.goto('/#/')
   const grid = page.locator('.notice-grid')
   const virtual = page.getByRole('list', { name: '通知列表' })
-  await expect.poll(async () => {
-    if (await virtual.isVisible()) return true
-    await grid.evaluate((element) => { element.scrollTop = element.scrollHeight })
-    return false
-  }, { timeout: 15000, intervals: [100, 250, 500] }).toBe(true)
-  const label = (await virtual.getByRole('link').nth(3).getAttribute('aria-label'))!
+  await expect
+    .poll(
+      async () => {
+        if (await virtual.isVisible()) return true
+        await grid.evaluate((element) => {
+          element.scrollTop = element.scrollHeight
+        })
+        return false
+      },
+      { timeout: 15000, intervals: [100, 250, 500] },
+    )
+    .toBe(true)
+  const label = (await virtual
+    .getByRole('link', { name: /^打开通知：/ })
+    .nth(3)
+    .getAttribute('aria-label'))!
   const regular = virtual.getByRole('link', { name: label, exact: true })
   await regular.scrollIntoViewIfNeeded()
   await expect(regular).toBeInViewport()
@@ -404,14 +506,18 @@ test('keeps the scroll position when recommendations arrive above the virtual fe
   // 返回后仍在原处阅读，而不是被重置回列表顶部。
   await expect(virtual.getByRole('link', { name: label, exact: true })).toBeInViewport()
 
-  await grid.evaluate((element) => { element.scrollTop = 0 })
+  await grid.evaluate((element) => {
+    element.scrollTop = 0
+  })
   await expect(page.getByRole('link', { name: recommendedLinks[0], exact: true })).toBeVisible()
   expect(state.listCalls).toEqual([alice.id])
 })
 
 test('saves, changes and undoes feedback from an ordinary home card', async ({ page }) => {
   const state = await installAccount(page, alice, true)
-  const target = mockFetchNotices({}).items.find(({ id }) => !recommended.some((item) => item.id === id))!
+  const target = mockFetchNotices({}).items.find(
+    ({ id }) => !recommended.some((item) => item.id === id),
+  )!
   const title = `打开通知：${target.title}`
   type Interest = 'interested' | 'not_interested' | null
   let interest: Interest = null
@@ -448,7 +554,9 @@ test('saves, changes and undoes feedback from an ordinary home card', async ({ p
   await expect(negative).toHaveAttribute('aria-pressed', 'false')
   const [up, down, pin, star] = await actions.evaluate((row) =>
     ['感兴趣', '不感兴趣', '置顶通知', '收藏通知'].map((label) => {
-      const { x, y, height } = row.querySelector(`button[aria-label="${label}"]`)!.getBoundingClientRect()
+      const { x, y, height } = row
+        .querySelector(`button[aria-label="${label}"]`)!
+        .getBoundingClientRect()
       return { x, y, height }
     }),
   )
@@ -489,7 +597,12 @@ test('saves, changes and undoes feedback from an ordinary home card', async ({ p
   await keyword.fill('   ')
   await expect(submit).toBeDisabled()
   await keyword.fill('  科研  ')
-  const reasons = { source: true, categories: target.categories.slice(0, 1), keyword: '科研', other: true }
+  const reasons = {
+    source: true,
+    categories: target.categories.slice(0, 1),
+    keyword: '科研',
+    other: true,
+  }
 
   rejectWrite = true
   const failed = page.waitForResponse(writeUrl)
@@ -515,8 +628,10 @@ test('saves, changes and undoes feedback from an ordinary home card', async ({ p
   await expect(positive).toHaveAttribute('aria-pressed', 'false')
   await expect(open).toBeVisible()
   expect(writes).toEqual([
-    { interest: 'interested' }, { interest: 'not_interested', reasons },
-    { interest: 'not_interested', reasons }, { interest: null },
+    { interest: 'interested' },
+    { interest: 'not_interested', reasons },
+    { interest: 'not_interested', reasons },
+    { interest: null },
   ])
   expect(state.listCalls).toEqual([alice.id])
 
@@ -524,8 +639,14 @@ test('saves, changes and undoes feedback from an ordinary home card', async ({ p
   await expect(page).toHaveURL(new RegExp(`#/detail/${target.id}$`))
   await expect(page.locator('.detail-title')).toHaveText(target.title)
   // 详情页的操作区同样提供反馈按钮，并保持已确认的状态。
-  await expect(page.getByRole('button', { name: '感兴趣', exact: true })).toHaveAttribute('aria-pressed', 'false')
-  await expect(page.getByRole('button', { name: '不感兴趣', exact: true })).toHaveAttribute('aria-pressed', 'false')
+  await expect(page.getByRole('button', { name: '感兴趣', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'false',
+  )
+  await expect(page.getByRole('button', { name: '不感兴趣', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'false',
+  )
 })
 
 test('replaces the page navigation with notice actions on the detail page', async ({ page }) => {
@@ -555,7 +676,12 @@ test('replaces the page navigation with notice actions on the detail page', asyn
     [positive, negative, pin, favorite, share].map((button) => button.boundingBox()),
   )
   const desktop = page.viewportSize()!.width >= 960
-  for (const [first, second] of [[up!, down!], [down!, pinned!], [pinned!, starred!], [starred!, shared!]] as const) {
+  for (const [first, second] of [
+    [up!, down!],
+    [down!, pinned!],
+    [pinned!, starred!],
+    [starred!, shared!],
+  ] as const) {
     if (desktop) {
       expect(first.y + first.height).toBeLessThanOrEqual(second.y)
       expect(first.x).toBeCloseTo(second.x, 0)
@@ -570,7 +696,10 @@ test('replaces the page navigation with notice actions on the detail page', asyn
   await page.setViewportSize(desktop ? { width: 390, height: 780 } : { width: 1280, height: 800 })
   const resizedBar = page.locator(desktop ? '.v-bottom-navigation' : '.app-nav')
   await expect(resizedBar.getByRole('button', { name: '分享通知' })).toBeInViewport()
-  await expect(resizedBar.getByRole('button', { name: '感兴趣', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await expect(resizedBar.getByRole('button', { name: '感兴趣', exact: true })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  )
   await negative.press('Enter')
   const dismissal = page.getByRole('dialog', { name: '为什么不感兴趣？' })
   await dismissal.getByRole('checkbox', { name: '其他' }).check()
@@ -596,7 +725,9 @@ test('replaces the page navigation with notice actions on the detail page', asyn
   await expect(actions).toHaveCount(0)
 })
 
-test('offers only pin, favorite and share in the detail action bar for a guest', async ({ page }) => {
+test('offers only pin, favorite and share in the detail action bar for a guest', async ({
+  page,
+}) => {
   await installAccount(page, null)
   const session = page.waitForResponse('**/api/auth/session')
   await page.goto(`/#/detail/${mockNotices[0]!.id}`)
@@ -618,7 +749,9 @@ test('keeps a recommended card visible after either feedback button', async ({ p
     await echo(route, { enabled: true, interest })
   })
   await page.goto('/#/')
-  const card = cards(page).filter({ has: page.getByRole('link', { name: recommendedLinks[0], exact: true }) })
+  const card = cards(page).filter({
+    has: page.getByRole('link', { name: recommendedLinks[0], exact: true }),
+  })
   const positive = card.getByRole('button', { name: '感兴趣', exact: true })
   const negative = card.getByRole('button', { name: '不感兴趣', exact: true })
 
@@ -626,7 +759,10 @@ test('keeps a recommended card visible after either feedback button', async ({ p
   await expect(positive).toHaveAttribute('aria-pressed', 'true')
   await expect(page.getByRole('link', { name: recommendedLinks[0], exact: true })).toBeVisible()
   await negative.press('Enter')
-  await page.getByRole('dialog', { name: '为什么不感兴趣？' }).getByRole('button', { name: '跳过原因' }).click()
+  await page
+    .getByRole('dialog', { name: '为什么不感兴趣？' })
+    .getByRole('button', { name: '跳过原因' })
+    .click()
   await expect(negative).toHaveAttribute('aria-pressed', 'true')
   await expect(page.getByRole('link', { name: recommendedLinks[0], exact: true })).toBeVisible()
 
@@ -641,7 +777,9 @@ test('does not offer a mark-as-read action on home cards', async ({ page }) => {
   await expect(page.getByRole('button', { name: '标记通知为已读' })).toHaveCount(0)
 })
 
-test('does not offer home feedback to guests or accounts that have not opted in', async ({ page }) => {
+test('does not offer home feedback to guests or accounts that have not opted in', async ({
+  page,
+}) => {
   const state = await installAccount(page, null)
   const session = page.waitForResponse('**/api/auth/session')
   let queries = 0

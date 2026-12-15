@@ -3,16 +3,34 @@ import { createPinia, disposePinia, setActivePinia, type Pinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { NoticeItem } from '../types/notice'
+import type { Action, Session } from '../schedule/api'
+import type * as ScheduleApi from '../schedule/api'
 import { clearNoticeDetailCache, writeNoticeDetailCache } from '../utils/noticeFeedCache'
 
 const mocks = vi.hoisted(() => ({
   fetchNoticeById: vi.fn(),
+  fetchSchedule: vi.fn(),
+  copyText: vi.fn(),
+  addAction: vi.fn(),
+  showInfo: vi.fn(),
   getCachedNotice: vi.fn(),
   cacheNotice: vi.fn(),
   markRead: vi.fn(),
   showError: vi.fn(),
   showSuccess: vi.fn(),
 }))
+
+vi.mock('../schedule/api', async (load) => ({
+  ...(await load<typeof ScheduleApi>()),
+  fetchSchedule: mocks.fetchSchedule,
+}))
+vi.mock('../composables/useAgenda', () => ({
+  useAgenda: () => ({ ready: true, snapshot: { tasks: [] }, addAction: mocks.addAction }),
+}))
+vi.mock('../composables/useCampusPreferences', () => ({
+  useCampusPreferences: () => ({ role: { value: '本科生' } }),
+}))
+vi.mock('../utils/share', () => ({ copyText: mocks.copyText }))
 
 vi.mock('../utils/request', () => ({
   ApiConfigurationError: class ApiConfigurationError extends Error {},
@@ -30,6 +48,7 @@ vi.mock('../stores/userSettings', () => ({
 vi.mock('../composables/useSnackbar', () => ({
   useSnackbar: () => ({
     showError: mocks.showError,
+    showInfo: mocks.showInfo,
     showSuccess: mocks.showSuccess,
   }),
 }))
@@ -68,12 +87,65 @@ function createNotice(id: string): NoticeItem {
   }
 }
 
+function scheduleFixture(id: string, overrides: Partial<Action>[] = []): Session {
+  const notice = createNotice('course')
+  const source = {
+    noticeId: notice.id,
+    source: notice.source,
+    sourceId: 'teach',
+    originUrl: notice.originUrl,
+  }
+  return {
+    ...source,
+    id,
+    title: '学术交流会',
+    publishDate: '2026-12-01',
+    category: '交流',
+    campus: '东校区',
+    location: '第一教学楼',
+    organizer: '计算机学院',
+    speaker: '',
+    mode: '线下',
+    audience: '',
+    cover: '',
+    registration: '尚未到截止日',
+    status: 'active',
+    sources: [source],
+    updatedAt: '2026-12-12T00:00:00Z',
+    actions: overrides.map((override, i): Action => ({
+      id: (i + 1).toString().repeat(32),
+      sessionId: id,
+      noticeId: 'course',
+      kind: 'registration',
+      label: '报名',
+      audience: '项目学生',
+      date: '2026-12-14',
+      time: '24:00',
+      startDate: '',
+      startTime: '',
+      endDate: '',
+      endTime: '',
+      verification: 'explicit',
+      status: 'active',
+      evidence: '请于 2026-12-14 24:00 前报名',
+      reason: '',
+      previousDate: '',
+      previousTime: '',
+      version: 2,
+      before: false,
+      capacityLimited: false,
+      ...override,
+    })),
+  }
+}
+
 function createTestRouter() {
   return createRouter({
     history: createMemoryHistory(),
     routes: [
       { path: '/', component: { template: '<div />' } },
       { path: '/detail/:id', component: Detail },
+      { path: '/agenda', component: { template: '<div />' } },
     ],
   })
 }
@@ -82,12 +154,13 @@ const slotStub = { template: '<div><slot /></div>' }
 
 const componentStubs = {
   AnalysisPanel: false,
+  SessionActions: false,
   AppBanner: {
     template: '<div v-bind="$attrs"><slot /><slot name="prepend" /><slot name="append" /></div>',
   },
   VAppBar: true,
   VAppBarTitle: true,
-  VBtn: true,
+  VBtn: { template: '<button><slot /></button>' },
   VIcon: true,
   VSpacer: true,
   VContainer: slotStub,
@@ -120,13 +193,192 @@ describe('Detail request lifecycle', () => {
     setActivePinia(pinia)
     vi.clearAllMocks()
     mocks.getCachedNotice.mockReturnValue(undefined)
+    mocks.fetchSchedule.mockResolvedValue([])
+    mocks.copyText.mockResolvedValue(true)
+    mocks.addAction.mockReturnValue('saved-task')
   })
 
   afterEach(async () => {
     for (const wrapper of wrappers.splice(0)) wrapper.unmount()
     disposePinia(pinia)
     setActivePinia(undefined)
+    vi.useRealTimers()
+    vi.unstubAllEnvs()
     await clearNoticeDetailCache()
+  })
+
+  async function renderSchedule(items: Session[], query = '', notice = createNotice('course')) {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-14T12:00:00+08:00'))
+    const router = createTestRouter()
+    mocks.fetchSchedule.mockResolvedValue(items)
+    mocks.fetchNoticeById.mockResolvedValue(notice)
+    await router.push('/detail/course' + query)
+    const wrapper = shallowMount(Detail, {
+      global: { plugins: [router], stubs: componentStubs },
+      attachTo: document.body,
+    })
+    wrappers.push(wrapper)
+    await flushPromises()
+    return { wrapper, router }
+  }
+
+  it('keeps the legacy date visibly uncertain when the schedule service fails, then retries in place', async () => {
+    mocks.fetchSchedule.mockRejectedValueOnce(new Error('offline'))
+    const session = scheduleFixture('a'.repeat(32), [
+      { verification: 'conflict', reason: '报名晚于面试' },
+    ])
+    const { wrapper } = await renderSchedule([session], '', {
+      ...createNotice('course'),
+      deadline: '2027-09-10',
+    })
+    expect(wrapper.text()).toContain('旧版日期，待核对：2027-09-10')
+    expect(wrapper.text()).toContain('Notice content')
+    await wrapper.get('[role="alert"] button').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('2027-09-10')
+    expect(wrapper.text()).toContain('报名晚于面试')
+    expect(wrapper.text()).not.toContain('加入报名待办')
+    expect(wrapper.text()).not.toContain('个人确认日期')
+  })
+
+  it('separates role-specific windows, an explicit before date and a date without a clock', async () => {
+    const session = scheduleFixture('a'.repeat(32), [
+      { audience: '各学院', label: '录入成绩', kind: 'submission', before: true, time: '' },
+      { audience: '项目学生', label: '交材料', kind: 'submission', time: '' },
+      {
+        audience: '已答辩学生',
+        label: '选择是否录入成绩',
+        kind: 'window',
+        time: '',
+        date: '2026-12-31',
+        startDate: '2026-12-24',
+      },
+    ])
+    const { wrapper, router } = await renderSchedule([session], '', {
+      ...createNotice('course'),
+      cleanContent: '成绩一经确认后不可修改。',
+    })
+    const groups = wrapper.findAll('.session > details')
+    expect(groups.at(-1)!.attributes('open')).toBeUndefined()
+    expect(groups.at(-1)!.text()).toContain('各学院')
+    expect(groups.at(-1)!.text()).toContain('2026-12-14前')
+    expect(groups[0]!.text()).toContain('今日截止，具体时刻请核对')
+    expect(groups[1]!.text()).toContain('2026-12-24 至 2026-12-31')
+    expect(groups[1]!.text()).toContain('成绩一经确认后不可修改')
+    expect(wrapper.text()).not.toContain('23:59')
+    await groups[1]!.get('button').trigger('click')
+    await flushPromises()
+    expect(mocks.addAction).toHaveBeenCalledWith(
+      session,
+      session.actions[2],
+      false,
+      expect.objectContaining({ id: 'course' }),
+    )
+    expect(router.currentRoute.value.fullPath).toBe('/agenda?task=saved-task')
+  })
+
+  it('opens a deep-linked role and its evidence without leaking the action or personal query into a single session share', async () => {
+    vi.stubEnv('VITE_API_BASE_URL', '/api')
+    const first = scheduleFixture('a'.repeat(32), [{ date: '2026-12-12' }])
+    const second = scheduleFixture('b'.repeat(32), [
+      { audience: '各学院', id: 'c'.repeat(32), previousDate: '2026-12-13', capacityLimited: true },
+      { kind: 'event', date: '2026-12-18', label: '开场', time: '19:00', endTime: '20:30' },
+    ])
+    second.sources.unshift({
+      noticeId: 'other',
+      source: '主办单位',
+      originUrl: 'https://cs.ustc.edu.cn/n',
+      sourceId: 'cs',
+    })
+    const { wrapper } = await renderSchedule(
+      [first, second],
+      `?session=${second.id}&action=${second.actions[0]!.id}&role=private`,
+    )
+    const sessions = wrapper.findAll('.session')
+    expect(sessions[0]!.text()).toContain('今日截止')
+    expect(sessions[0]!.text()).toContain('余量请查主办方')
+    expect(sessions[0]!.text()).toContain('原 2026-12-13')
+    expect(sessions[1]!.text()).toContain('报名已截止')
+    expect(sessions[0]!.get('button').attributes('href')).toBe('https://cs.ustc.edu.cn/n')
+    expect(sessions[0]!.get('details[open] article[aria-current] details[open]').text()).toContain(
+      '24:00 前报名',
+    )
+    const buttons = sessions[0]!.findAll('button')
+    await buttons.find((button) => button.text() === '复制单场链接')!.trigger('click')
+    const shared = new URL(mocks.copyText.mock.calls[0]![0])
+    expect(shared.hash).toBe(`#/detail/course?session=${second.id}`)
+    expect(shared.search).toBe('')
+    await buttons.find((button) => button.text() === '复制订阅地址')!.trigger('click')
+    expect(mocks.copyText).toHaveBeenLastCalledWith(
+      `${window.location.origin}/api/schedule/events.ics?id=${second.id}`,
+    )
+  })
+
+  it('requires an explicit personal decision for a missing year and offers no reminder on cancellation', async () => {
+    const session = scheduleFixture('d'.repeat(32), [
+      { verification: 'inferred', reason: '年份据发布日推断' },
+    ])
+    const cancelled = {
+      ...scheduleFixture('e'.repeat(32), [{ kind: 'event', status: 'cancelled' }]),
+      status: 'cancelled' as const,
+    }
+    const { wrapper, router } = await renderSchedule(
+      [session, cancelled],
+      `?session=${cancelled.id}`,
+    )
+    expect(wrapper.get('h1').text()).toContain('已取消')
+    expect(wrapper.get('.session').text()).not.toContain('加入活动日历')
+    expect(wrapper.text()).not.toContain('订阅本场活动')
+    expect(wrapper.text()).toContain('年份据发布日推断')
+    expect(wrapper.text()).not.toContain('加入报名待办')
+    expect(mocks.addAction).not.toHaveBeenCalled()
+    mocks.addAction.mockReturnValueOnce(null)
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text() === '已核对，加入个人待办')!
+      .trigger('click')
+    expect(mocks.addAction).toHaveBeenCalledWith(
+      session,
+      session.actions[0],
+      true,
+      expect.anything(),
+    )
+    expect(router.currentRoute.value.path).toBe('/detail/course')
+    expect(mocks.showError).toHaveBeenCalled()
+  })
+
+  it('rechecks the 24:00 cutoff when a background tab is restored and never offers registration for ordinary news', async () => {
+    const second = scheduleFixture('a'.repeat(32), [{}])
+    const news = { ...scheduleFixture('b'.repeat(32), []), category: '', registration: '待核对' }
+    const { wrapper } = await renderSchedule([second, news])
+    expect(wrapper.findAll('.session')[1]!.text()).not.toContain('查看报名方式')
+    expect(wrapper.get('.session').text()).toContain('今日截止')
+    vi.setSystemTime(new Date('2026-12-15T00:00:00+08:00'))
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    expect(wrapper.get('.session').text()).toContain('报名已截止')
+    expect(wrapper.get('.session').text()).not.toContain('今日截止')
+  })
+
+  it('locates an evidence quote across inline markup in the sanitized body', async () => {
+    const session = scheduleFixture('a'.repeat(32), [{}])
+    const notice = {
+      ...createNotice('course'),
+      cleanContent: '通知：请于 **2026-12-14** 24:00 前报名。',
+    }
+    const { wrapper } = await renderSchedule([session], '', notice)
+    const original = HTMLElement.prototype.scrollIntoView
+    HTMLElement.prototype.scrollIntoView = vi.fn()
+    try {
+      await wrapper
+        .findAll('button')
+        .find((button) => button.text() === '定位原文')!
+        .trigger('click')
+      expect(window.getSelection()?.toString()).toBe('请于 2026-12-14 24:00 前报名')
+    } finally {
+      HTMLElement.prototype.scrollIntoView = original
+    }
   })
 
   it('shows a fresh content type without categories and omits unknown cached type', async () => {

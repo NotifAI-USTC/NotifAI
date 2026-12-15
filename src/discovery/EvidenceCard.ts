@@ -20,7 +20,6 @@ export const EvidenceCard: FunctionalComponent<{
 }> = ({ hit, current, ranked }) => {
   const tags = hit.categories.map(getNoticeCategoryName)
   if (hit.contentType) tags.unshift(getNoticeContentTypeName(hit.contentType))
-  const reasons = ranked ? [...hit.reasons, `排序分 ${hit.score}`] : hit.reasons
   return h(
     'article',
     {
@@ -74,9 +73,14 @@ export const EvidenceCard: FunctionalComponent<{
           hit.matchSnippet,
         ]),
       hit.places.length ? h('p', { class: 'mt-2' }, '提及：' + hit.places.join('、')) : null,
-      reasons.length
-        ? h('p', { class: 'text-body-small text-on-surface-variant mt-2' }, reasons.join(' · '))
+      hit.reasons.length
+        ? h('p', { class: 'text-body-small text-on-surface-variant mt-2' }, hit.reasons.join(' · '))
         : null,
+      ranked &&
+        h('details', { class: 'mt-2 text-body-small' }, [
+          h('summary', '排序说明'),
+          h('p', `排序分 ${hit.score}，仅用于本次检索。`),
+        ]),
     ],
   )
 }

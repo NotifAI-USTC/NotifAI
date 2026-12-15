@@ -10,7 +10,9 @@ const props = defineProps<{ notice: NoticeItem }>()
 const agenda = useAgenda()
 const snackbar = useSnackbar()
 const editor = ref<InstanceType<typeof AgendaEditor>>()
-const task = computed(() => agenda.snapshot.tasks.find((item) => item.noticeId === props.notice.id))
+const task = computed(() =>
+  agenda.snapshot.tasks.find((item) => !item.actionId && item.noticeId === props.notice.id),
+)
 watch(
   () => props.notice.id,
   () => editor.value?.close(),
@@ -18,7 +20,7 @@ watch(
 function addOrEdit() {
   if (!agenda.ready) return
   if (task.value) editor.value?.edit(task.value)
-  else if (agenda.save(newTask(props.notice), agenda.scope))
+  else if (agenda.save({ ...newTask(props.notice), manualOnly: true, deadlines: [] }, agenda.scope))
     snackbar.showSuccess('已加入本机待办，可继续编辑提醒和材料')
 }
 </script>
@@ -32,7 +34,7 @@ function addOrEdit() {
       :disabled="!agenda.ready"
       @click="addOrEdit"
     >
-      {{ task ? '编辑个人事项' : '加入待办' }}
+      {{ task ? '编辑个人事项' : '手动加入待办（不带日期）' }}
     </v-btn>
     <v-btn
       v-if="task"

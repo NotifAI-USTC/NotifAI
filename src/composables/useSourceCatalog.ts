@@ -12,6 +12,7 @@ import {
 type SourceCatalogOrigin = 'fallback' | 'cache' | 'network'
 
 const SOURCE_REQUEST_COOLDOWN_MS = 5 * 60 * 1000
+const SOURCE_REQUEST_TIMEOUT_MS = 6000
 
 /**
  * 旧来源名先归一化再合并，避免同一来源以别名重复出现；合并时保留
@@ -24,6 +25,7 @@ function normalizeSources(sources: readonly SourceItem[]): SourceItem[] {
     const existing = merged.get(name)
     if (existing) {
       existing.noticeCount += source.noticeCount
+      if (!existing.id && source.id) existing.id = source.id
       continue
     }
     merged.set(name, { ...source, name })
@@ -94,7 +96,12 @@ async function loadCatalog(
 
     const controller = new AbortController()
     activeController = controller
-    const loadedSources = await fetchSources(controller.signal)
+    const timeout = window.setTimeout(() => {
+      controller.abort(new Error('来源目录更新超时'))
+    }, SOURCE_REQUEST_TIMEOUT_MS)
+    const loadedSources = await fetchSources(controller.signal).finally(() =>
+      window.clearTimeout(timeout),
+    )
     if (controller.signal.aborted) return false
 
     sourceItems.value = normalizeSources(loadedSources)
@@ -107,20 +114,16 @@ async function loadCatalog(
     })
     return true
   } catch (requestError) {
-    if (
-      requestError instanceof Error &&
-      (requestError.name === 'AbortError' || activeController?.signal.aborted)
-    ) {
-      return false
-    }
+    const reason = activeController?.signal.reason ?? requestError
+    if (reason instanceof Error && reason.name === 'AbortError') return false
 
     // Keep either the persisted snapshot or the checked-in /sources snapshot;
     // a failed refresh must never turn a valid directory into an empty list.
     syncSourcesToStore(store)
     const fallbackLabel = origin.value === 'fallback' ? '内置来源' : '缓存来源'
     error.value =
-      requestError instanceof Error
-        ? `${requestError.message}，已展示${fallbackLabel}`
+      reason instanceof Error
+        ? `${reason.message}，已展示${fallbackLabel}`
         : `来源列表加载失败，已展示${fallbackLabel}`
     return false
   } finally {

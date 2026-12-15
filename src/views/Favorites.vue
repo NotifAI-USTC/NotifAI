@@ -308,72 +308,104 @@ onBeforeUnmount(() => {
 <template>
   <div class="favorites-page">
     <h1 class="sr-only">我的收藏</h1>
-    <v-app-bar color="surface" elevation="1">
+    <v-app-bar color="surface" elevation="1" class="favorites-bar">
       <v-app-bar-title>我的收藏</v-app-bar-title>
-      <v-btn variant="text" aria-haspopup="dialog" @click="folderDialog = 'manage'"
-        >管理收藏夹</v-btn
+      <v-btn
+        variant="text"
+        aria-haspopup="dialog"
+        aria-label="管理收藏夹"
+        title="管理收藏夹"
+        min-height="44"
+        @click="folderDialog = 'manage'"
       >
+        <v-icon icon="$folderCog" />
+        <span class="manage-label ms-2">管理收藏夹</span>
+      </v-btn>
     </v-app-bar>
-    <v-container fluid class="pa-0">
-      <div
-        v-if="store.starredIds.length"
-        class="actions px-4 pt-3"
-        role="tablist"
-        aria-label="按收藏夹筛选"
-      >
-        <v-chip
-          v-for="(tab, i) in folderTabs"
-          :key="tab.id ?? 'all'"
-          role="tab"
-          variant="tonal"
-          :aria-controls="panelId"
-          :aria-selected="selectedFolder === tab.id"
-          :tabindex="selectedFolder === tab.id ? 0 : -1"
-          :color="selectedFolder === tab.id ? 'primary' : 'default'"
-          @keydown="navigateTabs($event, i)"
-          @click="selectedFolder = tab.id"
-          >{{ tab.name }}</v-chip
-        >
-      </div>
-      <div :id="panelId" role="tabpanel" :aria-label="folderName">
-        <section v-if="store.starredIds.length" class="px-4 pt-3" aria-label="收藏工作区">
-          <form class="actions" role="search" @submit.prevent="!busy && start('search')">
-            <v-text-field
-              v-model="keyword"
-              label="收藏夹内搜索"
-              placeholder="标题、来源、摘要、事项、标签或备注"
-              class="query"
-              density="compact"
-              variant="outlined"
-              hide-details
-              maxlength="100"
-            />
-            <v-btn
-              type="submit"
-              color="primary"
-              variant="tonal"
-              :disabled="!folderIds.length || busy"
-              >搜索</v-btn
+    <v-container fluid class="favorites-content">
+      <v-card v-if="store.starredIds.length" variant="flat" border rounded="lg" class="mb-4">
+        <div class="actions px-4 py-3" role="tablist" aria-label="按收藏夹筛选">
+          <v-chip
+            v-for="(tab, i) in folderTabs"
+            :key="tab.id ?? 'all'"
+            role="tab"
+            :variant="selectedFolder === tab.id ? 'flat' : 'tonal'"
+            :aria-controls="panelId"
+            :aria-selected="selectedFolder === tab.id"
+            :tabindex="selectedFolder === tab.id ? 0 : -1"
+            :color="selectedFolder === tab.id ? 'primary' : undefined"
+            @keydown="navigateTabs($event, i)"
+            @click="selectedFolder = tab.id"
+            >{{ tab.name }}</v-chip
+          >
+        </div>
+        <v-divider />
+        <section class="pa-4" aria-label="收藏工作区">
+          <div class="search-tools actions">
+            <form
+              class="actions"
+              role="search"
+              aria-label="收藏夹内搜索"
+              @submit.prevent="!busy && start('search')"
+            >
+              <v-text-field
+                v-model="keyword"
+                label="收藏夹内搜索"
+                type="search"
+                name="keyword"
+                prepend-inner-icon="$magnify"
+                placeholder="标题、来源、摘要、事项、标签或备注"
+                class="query"
+                density="comfortable"
+                variant="outlined"
+                hide-details
+                maxlength="100"
+              />
+              <v-btn
+                type="submit"
+                color="primary"
+                variant="flat"
+                min-height="48"
+                :disabled="!folderIds.length || busy"
+                >搜索</v-btn
+              >
+            </form>
+            <div class="actions" role="group" aria-label="筛选收藏">
+              <v-btn
+                prepend-icon="$calendarClock"
+                :variant="mode === 'due' ? 'flat' : 'tonal'"
+                :color="mode === 'due' ? 'primary' : undefined"
+                :aria-pressed="mode === 'due'"
+                :disabled="busy || !folderIds.length"
+                @click="mode === 'due' ? reset() : start('due')"
+                >未来 7 天截止</v-btn
+              >
+              <v-btn
+                :variant="showArchived ? 'flat' : 'tonal'"
+                :color="showArchived ? 'primary' : undefined"
+                :aria-pressed="showArchived"
+                :disabled="busy"
+                @click="showArchived = !showArchived"
+              >
+                {{ showArchived ? '返回未归档' : '已归档' }}
+              </v-btn>
+            </div>
+          </div>
+          <div class="actions folder-tools mt-2" role="group" aria-label="管理当前收藏夹">
+            <v-btn variant="text" prepend-icon="$pencil" @click="editNote(folderNote)"
+              >收藏夹备注</v-btn
             >
             <v-btn
               variant="text"
-              :aria-pressed="showArchived"
-              :disabled="busy"
-              @click="showArchived = !showArchived"
-            >
-              {{ showArchived ? '返回未归档' : '已归档' }}
-            </v-btn>
-          </form>
-          <div class="actions mt-2">
-            <v-btn variant="text" :disabled="busy || !folderIds.length" @click="start('due')"
-              >未来 7 天截止</v-btn
-            >
-            <v-btn variant="text" :disabled="busy || !folderIds.length" @click="start('export')"
+              prepend-icon="$fileDownload"
+              :disabled="busy || !folderIds.length"
+              @click="start('export')"
               >导出收藏夹</v-btn
             >
-            <v-btn variant="text" @click="editNote(folderNote)">收藏夹备注</v-btn>
             <v-btn
-              variant="tonal"
+              :variant="organizing ? 'flat' : 'outlined'"
+              :color="organizing ? 'primary' : undefined"
+              :prepend-icon="organizing ? '$check' : '$folderZip'"
               :aria-pressed="organizing"
               :disabled="busy"
               @click="organizing = !organizing"
@@ -382,7 +414,7 @@ onBeforeUnmount(() => {
             </v-btn>
           </div>
           <p v-if="notes[folderNote]" class="note mt-2">{{ notes[folderNote] }}</p>
-          <div v-if="active" class="actions mt-2">
+          <div v-if="active" class="actions preview mt-3 pt-3">
             <span role="status"
               >{{
                 mode === 'due' ? '未来 7 天截止' : mode === 'export' ? '导出预览' : '搜索结果'
@@ -393,12 +425,16 @@ onBeforeUnmount(() => {
               >
             </span>
             <v-btn v-if="scanning" variant="text" @click="cancel">停止检索</v-btn>
-            <v-btn v-else-if="scanned < folderIds.length" variant="text" @click="scan"
+            <v-btn
+              v-else-if="scanned < folderIds.length"
+              variant="tonal"
+              color="primary"
+              @click="scan"
               >继续检索</v-btn
             >
             <v-btn variant="text" @click="reset">退出预览</v-btn>
             <template v-if="mode === 'export'">
-              <span class="text-body-small"
+              <span class="text-body-medium text-on-surface-variant w-100"
                 >仅导出已加载通知，不含私密备注。日历优先使用截止日，无截止日时使用发布日期。</span
               >
               <v-btn
@@ -413,73 +449,88 @@ onBeforeUnmount(() => {
               </v-btn>
             </template>
           </div>
-          <div v-if="organizing" class="organizer mt-3 pa-3">
-            <p class="text-body-small">
-              归档、排序和备注只保存在本机。置顶优先，可拖动或用按钮调整本页顺序。
-            </p>
-            <div class="actions my-2">
-              <v-btn
-                variant="text"
-                :disabled="!pageIds.length || busy || scanning"
-                @click="selected = selected.length === pageIds.length ? [] : [...pageIds]"
-              >
-                {{
-                  selected.length && selected.length === pageIds.length ? '取消全选' : '全选本页'
-                }}（{{ selected.length }}）
-              </v-btn>
-              <v-btn
-                variant="tonal"
-                :disabled="!selected.length || busy"
-                @click="folderDialog = 'move'"
-                >批量移动</v-btn
-              >
-              <v-btn
-                variant="tonal"
-                :disabled="!selected.length || busy"
-                @click="archiveSelected"
-                >{{ showArchived ? '恢复归档' : '批量归档' }}</v-btn
-              >
-            </div>
-            <p class="text-body-small">
-              本页已缓存正文 {{ cachedCount }}/{{ pageIds.length }}。每次最多保存
-              {{ PAGE_SIZE }} 条，可翻页继续。不含远程图片和附件；浏览器空间不足时缓存可能失效。
-            </p>
-            <div class="actions mt-2">
-              <v-btn v-if="busy" variant="tonal" @click="stop">停止操作</v-btn>
-              <template v-else>
-                <v-btn
-                  variant="tonal"
-                  color="primary"
-                  :disabled="!targets.length || loading || scanning"
-                  @click="run(targets)"
-                  >保存{{
-                    selected.length ? '所选' : pageCount > 1 || active ? '本页' : '收藏夹'
-                  }}离线包</v-btn
-                >
+          <div v-if="organizing" class="organizer mt-3 pt-4">
+            <section>
+              <h2 class="text-title-medium mb-1">批量整理</h2>
+              <p class="text-body-medium text-on-surface-variant">
+                归档、排序和备注只保存在本机。置顶优先，可拖动或用按钮调整本页顺序。
+              </p>
+              <div class="actions mt-2">
                 <v-btn
                   variant="text"
-                  color="error"
-                  :disabled="!targets.length || loading || scanning"
-                  @click="confirmClear = true"
-                  >清理{{ selected.length ? '所选' : '本页' }}正文</v-btn
+                  :disabled="!pageIds.length || busy || scanning"
+                  @click="selected = selected.length === pageIds.length ? [] : [...pageIds]"
                 >
-              </template>
-            </div>
+                  {{
+                    selected.length && selected.length === pageIds.length ? '取消全选' : '全选本页'
+                  }}（{{ selected.length }}）
+                </v-btn>
+                <v-btn
+                  variant="tonal"
+                  :disabled="!selected.length || busy"
+                  @click="folderDialog = 'move'"
+                  >批量移动</v-btn
+                >
+                <v-btn
+                  variant="tonal"
+                  :disabled="!selected.length || busy"
+                  @click="archiveSelected"
+                  >{{ showArchived ? '恢复归档' : '批量归档' }}</v-btn
+                >
+              </div>
+            </section>
+            <section>
+              <h2 class="text-title-medium mb-1">离线阅读</h2>
+              <p class="text-body-medium text-on-surface-variant">
+                本页已缓存正文 {{ cachedCount }}/{{ pageIds.length }}。每次最多保存
+                {{ PAGE_SIZE }} 条，可翻页继续。不含远程图片和附件；浏览器空间不足时缓存可能失效。
+              </p>
+              <div class="actions mt-2">
+                <v-btn v-if="busy" variant="tonal" @click="stop">停止操作</v-btn>
+                <template v-else>
+                  <v-btn
+                    variant="tonal"
+                    color="primary"
+                    :disabled="!targets.length || loading || scanning"
+                    @click="run(targets)"
+                    >保存{{
+                      selected.length ? '所选' : pageCount > 1 || active ? '本页' : '收藏夹'
+                    }}离线包</v-btn
+                  >
+                  <v-btn
+                    variant="text"
+                    color="error"
+                    :disabled="!targets.length || loading || scanning"
+                    @click="confirmClear = true"
+                    >清理{{ selected.length ? '所选' : '本页' }}正文</v-btn
+                  >
+                </template>
+              </div>
+            </section>
           </div>
-          <p role="status" class="mt-2 text-body-small">
-            {{ showArchived ? '已归档' : '未归档' }} · {{ count }} 条 {{ message }} {{ status }}
-          </p>
-          <p v-if="busy" class="text-body-small">切换收藏夹会停止操作，已完成的更改会保留。</p>
+        </section>
+      </v-card>
+      <div :id="panelId" role="tabpanel" :aria-label="folderName">
+        <div v-if="store.starredIds.length" class="mb-3">
+          <div role="status" class="d-flex flex-wrap align-center ga-2">
+            <h2 class="text-title-medium">
+              {{ showArchived ? '已归档' : '未归档' }} · {{ count }} 条
+            </h2>
+            <span v-if="message || status" class="text-body-medium"
+              >{{ message }} {{ status }}</span
+            >
+          </div>
+          <p v-if="busy" class="text-body-medium">切换收藏夹会停止操作，已完成的更改会保留。</p>
           <p v-if="error || store.persistenceError" role="alert" class="text-error">
             {{ error || store.persistenceError }}
           </p>
-        </section>
+        </div>
         <AppBanner
           v-if="loadError"
           type="warning"
           variant="tonal"
           density="compact"
-          class="ma-3"
+          class="mb-3"
           role="status"
         >
           {{ loadError }}
@@ -489,7 +540,7 @@ onBeforeUnmount(() => {
         </AppBanner>
         <SkeletonLoader v-if="loading && !notices.length" type="card" />
         <div v-else-if="loading" role="status" class="text-center pt-3">正在更新收藏…</div>
-        <div v-if="notices.length" class="pa-4">
+        <div v-if="notices.length">
           <v-row>
             <v-col
               v-for="(notice, i) in notices"
@@ -509,11 +560,13 @@ onBeforeUnmount(() => {
                 @read="store.markRead"
                 @star="store.toggleStar"
               />
-              <div class="actions mt-1 text-body-small">
+              <div class="actions text-body-medium text-on-surface-variant px-1">
                 <span>{{ states.get(notice.id) ?? '检查缓存中' }}</span>
                 <span v-if="missing.has(notice.id)" class="text-error">原通知可能已失效</span>
                 <v-btn
                   variant="text"
+                  prepend-icon="$pencil"
+                  class="ms-auto"
                   :aria-label="`备注：${notice.title}`"
                   @click="editNote(`notice:${notice.id}`)"
                   >备注</v-btn
@@ -561,12 +614,21 @@ onBeforeUnmount(() => {
           </v-row>
         </div>
         <div v-else-if="!store.starredIds.length" class="empty-state">
-          <v-icon size="64" color="grey" class="mb-2">$starOutline</v-icon>
-          <div class="text-title-large text-medium-emphasis">暂无收藏通知</div>
-          <div class="text-body-small text-medium-emphasis mt-1">去首页点击星标收藏通知</div>
+          <v-icon size="48" icon="$folderStarOutline" class="text-on-surface-variant mb-3" />
+          <h2 class="text-title-large">暂无收藏通知</h2>
+          <p class="text-body-medium text-on-surface-variant mt-1">去首页点击星标收藏通知</p>
+          <v-btn :to="{ name: 'Home' }" color="primary" variant="flat" min-height="44" class="mt-4">
+            浏览通知
+          </v-btn>
         </div>
-        <div v-else-if="active" class="empty-state">
-          {{ scanning ? '正在检索…' : '暂无匹配的通知' }}
+        <div v-else-if="active" class="empty-state" role="status">
+          <v-progress-circular v-if="scanning" indeterminate class="mb-3" aria-hidden="true" />
+          <template v-if="scanning">正在检索…</template>
+          <template v-else-if="scanned > index.size"
+            >部分收藏未加载，已加载的通知中暂无匹配项</template
+          >
+          <template v-else-if="scanned < folderIds.length">暂未找到匹配的通知，可继续检索</template>
+          <template v-else>暂无匹配的通知</template>
         </div>
         <div v-else-if="!folderIds.length" class="empty-state">该收藏夹暂无通知</div>
         <div v-if="!loading && unavailable.length" class="pa-4">
@@ -607,9 +669,9 @@ onBeforeUnmount(() => {
           {{ targets.length }}
           条通知的本机详情缓存？收藏、卡片和备注将保留，离线时可能无法再阅读正文。</v-card-text
         >
-        <v-card-actions>
-          <v-btn @click="confirmClear = false">取消</v-btn>
-          <v-btn color="error" @click="clearPack">确认清理</v-btn>
+        <v-card-actions class="flex-wrap ga-2">
+          <v-btn min-height="44" @click="confirmClear = false">取消</v-btn>
+          <v-btn min-height="44" color="error" variant="tonal" @click="clearPack">确认清理</v-btn>
         </v-card-actions>
       </v-card>
     </v-dialog>
@@ -633,9 +695,9 @@ onBeforeUnmount(() => {
           />
           <p v-if="error" role="alert" class="text-error">{{ error }}</p>
         </v-card-text>
-        <v-card-actions>
-          <v-btn @click="noteKey = ''">取消</v-btn>
-          <v-btn color="primary" @click="saveNote">保存备注</v-btn>
+        <v-card-actions class="flex-wrap ga-2">
+          <v-btn min-height="44" @click="noteKey = ''">取消</v-btn>
+          <v-btn min-height="44" color="primary" variant="flat" @click="saveNote">保存备注</v-btn>
         </v-card-actions>
       </v-card>
     </v-dialog>
@@ -644,9 +706,9 @@ onBeforeUnmount(() => {
 
 <style scoped>
 @layer notifai-components {
-  .favorites-page {
-    min-height: 100vh;
-    background: rgb(var(--v-theme-background));
+  .favorites-bar,
+  .favorites-content {
+    container: favorites / inline-size;
   }
   .actions {
     display: flex;
@@ -654,10 +716,18 @@ onBeforeUnmount(() => {
     flex-wrap: wrap;
     gap: 8px;
   }
-  .query {
-    flex: 1 1 18rem;
-    min-width: 0;
+  .search-tools form {
+    flex: 1 1 22rem;
+    min-inline-size: 0;
   }
+  .query {
+    flex: 1 1 11rem;
+    min-inline-size: 0;
+  }
+  .folder-tools .v-btn:last-child {
+    margin-inline-start: auto;
+  }
+  .actions > .v-btn,
   .actions > [role='tab'] {
     max-width: 100%;
     height: auto;
@@ -665,13 +735,26 @@ onBeforeUnmount(() => {
     white-space: normal;
     overflow-wrap: anywhere;
   }
+  .actions > .v-btn {
+    padding-block: 8px;
+  }
+  .actions :deep(.v-chip__content),
+  .actions :deep(.v-btn__content) {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
   .actions > [role='tab']:focus-visible {
-    outline: 2px solid currentColor;
+    outline: 2px solid rgb(var(--v-theme-primary));
     outline-offset: 2px;
   }
+  .organizer,
+  .preview {
+    border-block-start: thin solid rgba(var(--v-border-color), var(--v-border-opacity));
+  }
   .organizer {
-    background: rgb(var(--v-theme-surface));
-    border-radius: 12px;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+    gap: 16px;
   }
   .note {
     white-space: pre-wrap;
@@ -700,8 +783,23 @@ onBeforeUnmount(() => {
     display: flex;
     flex-direction: column;
     align-items: center;
-    padding: 80px 24px;
+    padding: clamp(32px, 9vh, 80px) 16px;
     text-align: center;
+  }
+  @container favorites (max-width: 34rem) {
+    .folder-tools .v-btn,
+    .search-tools [role='group'] .v-btn {
+      flex: 1 1 auto;
+      padding-inline: 8px;
+    }
+    .search-tools [role='group'] {
+      inline-size: 100%;
+    }
+  }
+  @container favorites (max-width: 19rem) {
+    .manage-label {
+      display: none;
+    }
   }
 }
 </style>

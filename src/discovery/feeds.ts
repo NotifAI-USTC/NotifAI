@@ -11,7 +11,11 @@ import {
   timestamp,
 } from './boundary'
 
-export const kinds = { all: '发布与截止', deadline: '仅截止日期', campus: '校园活动' } as const
+export const kinds = {
+  all: '发布与截止',
+  deadline: '仅截止日期',
+  campus: '校园活动通知（发布与截止）',
+} as const
 export const scopes = { starred: '云端收藏', filtered: '云端订阅与屏蔽设置' } as const
 export type Scope = keyof typeof scopes
 export interface FeedOptions {
@@ -53,6 +57,17 @@ function feedParams(options: FeedOptions) {
     ...(keyword && { keyword }),
     kind,
     days,
+  }
+}
+
+/** 只展示实际会出现在公开链接里的条件，不从账号或个人设置补全。 */
+export function publicPreview(options: FeedOptions) {
+  const { source, category, keyword, kind, days } = feedParams(options)
+  return {
+    source: source ?? '',
+    category: category ?? ('' as const),
+    keyword: keyword ?? '',
+    calendar: `${kinds[kind]} · 前后各 ${days} 天`,
   }
 }
 

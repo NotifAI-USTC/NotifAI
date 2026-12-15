@@ -1,4 +1,5 @@
 import type { NoticeItem } from '../types/notice'
+import { beijingMinute, type Action, type Session } from '../schedule/api'
 import { isRecord } from '../stores/settingsPersistence'
 import { formatLocalDate, parseLocalDate, shiftLocalDays } from './date'
 import { buildMonthIcs, downloadIcs, type IcsEvent } from './ics'
@@ -9,7 +10,7 @@ import {
   isOccurrenceId,
   isDeadlineTime,
 } from './deadlines'
-import { isValidIsoTimestamp, isValidNoticeId } from './validation'
+import { isValidIsoTimestamp, isValidNoticeId, normalizeTrustedNoticeUrl } from './validation'
 
 export const taskTypes = ['报名与申请', '学业', '活动', '其他'] as const
 export const taskViews = [
@@ -31,8 +32,27 @@ export interface Milestone {
   label: string
   audience: string
   evidence: string
+  verification?: Action['verification']
+  reason?: string
+  startDate?: string
+  startTime?: string
+  endDate?: string
+  endTime?: string
+  before?: boolean
+  capacityLimited?: boolean
 }
 export interface AgendaTask {
+  actionId?: string
+  actionKind?: Action['kind']
+  sessionId?: string
+  originUrl?: string
+  location?: string
+  version?: number
+  cancelled?: boolean
+  changeReason?: string
+  personalConfirm?: boolean
+  autoRemind?: boolean
+  manualOnly?: boolean
   id: string
   noticeId: string | null
   source: string
@@ -77,6 +97,22 @@ function optionalMinute(value: unknown): boolean {
 function text(value: unknown, max = 2000): value is string {
   return typeof value === 'string' && value.length <= max && !!value.trim()
 }
+function optionalText(value: unknown, max = 4096) {
+  return value === undefined || (typeof value === 'string' && value.length <= max)
+}
+function optionalFlag(value: unknown) {
+  return value === undefined || typeof value === 'boolean'
+}
+const verificationStates = ['explicit', 'verified', 'inferred', 'conflict', 'legacy', 'unknown']
+const actionKinds = [
+  'registration',
+  'submission',
+  'event',
+  'window',
+  'result',
+  'publication',
+  'other',
+]
 function isMilestone(value: unknown): value is Milestone {
   return (
     isRecord(value) &&
@@ -84,8 +120,17 @@ function isMilestone(value: unknown): value is Milestone {
     (value.occurrenceId === undefined || isOccurrenceId(value.occurrenceId)) &&
     (value.time === '' || isDeadlineTime(value.time)) &&
     text(value.label) &&
-    (value.audience === '' || text(value.audience)) &&
-    (value.evidence === '' || text(value.evidence, 4000))
+    (value.audience === '' || text(value.audience, 4096)) &&
+    (value.evidence === '' || text(value.evidence, 4096)) &&
+    (value.verification === undefined ||
+      verificationStates.some((state) => value.verification === state)) &&
+    optionalText(value.reason) &&
+    optionalFlag(value.before) &&
+    optionalFlag(value.capacityLimited) &&
+    (value.startDate === undefined || value.startDate === '' || isDay(value.startDate)) &&
+    (value.endDate === undefined || value.endDate === '' || isDay(value.endDate)) &&
+    (value.startTime === undefined || value.startTime === '' || isDeadlineTime(value.startTime)) &&
+    (value.endTime === undefined || value.endTime === '' || isDeadlineTime(value.endTime))
   )
 }
 export function isTask(value: unknown): value is AgendaTask {
@@ -93,8 +138,29 @@ export function isTask(value: unknown): value is AgendaTask {
     isRecord(value) &&
     isValidNoticeId(value.id) &&
     (value.noticeId === null || isValidNoticeId(value.noticeId)) &&
-    text(value.source, 200) &&
-    text(value.title, 500) &&
+    (value.originUrl === undefined ||
+      value.originUrl === '' ||
+      !!normalizeTrustedNoticeUrl(value.originUrl)) &&
+    optionalText(value.location, 8195) &&
+    optionalText(value.changeReason) &&
+    optionalFlag(value.cancelled) &&
+    optionalFlag(value.personalConfirm) &&
+    optionalFlag(value.autoRemind) &&
+    optionalFlag(value.manualOnly) &&
+    (value.actionId === undefined
+      ? value.actionKind === undefined &&
+        value.sessionId === undefined &&
+        value.version === undefined
+      : !!value.noticeId &&
+        !value.manualOnly &&
+        isOccurrenceId(value.actionId) &&
+        isOccurrenceId(value.sessionId) &&
+        actionKinds.some((kind) => value.actionKind === kind) &&
+        typeof value.version === 'number' &&
+        Number.isSafeInteger(value.version) &&
+        value.version >= 0) &&
+    text(value.source, 240) &&
+    text(value.title, 800) &&
     taskTypes.some((type) => type === value.type) &&
     typeof value.important === 'boolean' &&
     typeof value.hidden === 'boolean' &&
@@ -116,6 +182,12 @@ export function isTask(value: unknown): value is AgendaTask {
       (Array.isArray(value.proposed) &&
         value.proposed.length <= 100 &&
         value.proposed.every(isMilestone))) &&
+    (!value.actionId ||
+      (value.deadlines.length === 1 &&
+        value.deadlines[0].occurrenceId === value.actionId &&
+        (value.proposed === null ||
+          value.proposed.length === 0 ||
+          (value.proposed.length === 1 && value.proposed[0].occurrenceId === value.actionId)))) &&
     (value.personalDate === '' || isDay(value.personalDate)) &&
     optionalMinute(value.remindAt) &&
     optionalMinute(value.snoozedUntil) &&
@@ -132,10 +204,10 @@ function strings(value: unknown): string[] {
 
 /** A light/legacy response may only carry the primary deadline. Never interpret missing analysis as a deletion. */
 export function noticeDates(notice: NoticeItem) {
-  const raw =
-    notice.deadlineOccurrences?.length === 0 ? undefined : notice.analysisDetails?.deadlines
+  const raw = notice.analysisDetails?.deadlines
   const dates: Milestone[] = []
   let reliable = !notice.analysisStatus || notice.analysisStatus === 'completed'
+  if (notice.deadlineOccurrences?.length === 0) return { dates, reliable }
   if (notice.deadlineOccurrences?.length) {
     for (const point of deadlinePoints(notice)) {
       // Evidence stays local and is only attached to an exact matching phase.
@@ -151,6 +223,8 @@ export function noticeDates(notice: NoticeItem) {
         : undefined
       dates.push({
         occurrenceId: point.occurrenceId!,
+        verification: reliable ? 'verified' : 'legacy',
+        before: point.before,
         date: point.date,
         time: point.time ?? '',
         label: point.label,
@@ -206,6 +280,7 @@ export function newTask(notice?: NoticeItem): AgendaTask {
       n.toString(16).padStart(8, '0'),
     ).join(''),
     noticeId: notice?.id ?? null,
+    originUrl: normalizeTrustedNoticeUrl(notice?.originUrl) ?? '',
     source: notice?.source ?? '个人',
     title: notice?.title ?? '',
     type: application
@@ -231,6 +306,132 @@ export function newTask(notice?: NoticeItem): AgendaTask {
   }
 }
 
+function actionDate(action: Action): Milestone {
+  const {
+    date,
+    time,
+    label,
+    audience,
+    evidence,
+    verification,
+    reason,
+    startDate,
+    startTime,
+    endDate,
+    endTime,
+    capacityLimited,
+    before,
+  } = action
+  return {
+    occurrenceId: action.id,
+    date,
+    time,
+    label,
+    audience,
+    evidence,
+    verification,
+    reason,
+    startDate,
+    startTime,
+    endDate,
+    endTime,
+    capacityLimited,
+    before,
+  }
+}
+
+export function taskLink(task: AgendaTask) {
+  return task.actionId
+    ? `action:${task.actionId}`
+    : task.noticeId
+      ? `notice:${task.noticeId}`
+      : null
+}
+
+function sessionLocation(session: Session) {
+  return session.location.includes(session.campus)
+    ? session.location
+    : [session.campus, session.location].filter(Boolean).join(' · ')
+}
+
+export function actionTask(
+  session: Session,
+  action: Action,
+  confirmed: boolean,
+  notice?: NoticeItem,
+): AgendaTask {
+  const task = newTask()
+  const kind = action.kind
+  return {
+    ...task,
+    title: session.title,
+    source: session.source,
+    type: kind === 'event' ? '活动' : kind === 'registration' ? '报名与申请' : '学业',
+    noticeId: session.noticeId,
+    originUrl: normalizeTrustedNoticeUrl(session.originUrl) ?? '',
+    location: sessionLocation(session),
+    actionId: action.id,
+    sessionId: session.id,
+    actionKind: kind,
+    version: action.version,
+    personalConfirm: action.verification === 'inferred' && confirmed,
+    autoRemind: action.verification === 'explicit' || action.verification === 'verified',
+    cancelled: false,
+    changeReason: '',
+    deadlines: [actionDate(action)],
+    materials: strings(notice?.analysisDetails?.materials).map((text) => ({
+      text,
+      checked: false,
+    })),
+  }
+}
+
+/** Compare with the last accepted arrangement, not the intermediate version returned by a poll. */
+export function reconcileAction(task: AgendaTask, sessions: Session[]): AgendaTask {
+  const session = sessions.find((s) => s.id === task.sessionId)
+  const action = session?.actions.find((a) => a.id === task.actionId)
+  if (action && action.version < task.version!) return task
+  const status = session?.status === 'active' ? action?.status : session?.status
+  const cancelled = status !== 'active'
+  const reason =
+    status === 'cancelled'
+      ? '已取消'
+      : status === 'withdrawn'
+        ? '原文已撤回'
+        : status === 'superseded'
+          ? '该版本已被替代'
+          : !status
+            ? '原文或该动作已移除'
+            : ''
+  const dates = action && isDay(action.date) ? [actionDate(action)] : []
+  const accepted = sameDates(task.deadlines, dates)
+  const proposed = accepted ? null : dates
+  const version = action?.version ?? task.version
+  const location = session ? sessionLocation(session) : task.location
+  const originUrl = normalizeTrustedNoticeUrl(session?.originUrl) || task.originUrl
+  if (
+    task.version === version &&
+    task.cancelled === cancelled &&
+    task.changeReason === reason &&
+    task.location === location &&
+    task.originUrl === originUrl &&
+    (task.proposed === proposed ||
+      (task.proposed && proposed && sameDates(task.proposed, proposed)))
+  )
+    return task
+  return {
+    ...task,
+    proposed,
+    version,
+    location,
+    originUrl,
+    cancelled,
+    changeReason: reason,
+    personalConfirm: !!task.personalConfirm && accepted && task.version === version && !cancelled,
+    updatedAt: new Date().toISOString(),
+  }
+}
+
 export function sameDates(a: Milestone[], b: Milestone[]): boolean {
   return (
     a.length === b.length &&
@@ -240,31 +441,95 @@ export function sameDates(a: Milestone[], b: Milestone[]): boolean {
         item.time === b[i].time &&
         item.occurrenceId === b[i].occurrenceId &&
         item.label === b[i].label &&
-        item.audience === b[i].audience,
+        item.audience === b[i].audience &&
+        item.verification === b[i].verification &&
+        item.evidence === b[i].evidence &&
+        item.reason === b[i].reason &&
+        item.before === b[i].before &&
+        item.capacityLimited === b[i].capacityLimited &&
+        item.startDate === b[i].startDate &&
+        item.startTime === b[i].startTime &&
+        item.endDate === b[i].endDate &&
+        item.endTime === b[i].endTime,
     )
   )
 }
 export function dateSummary(dates: Milestone[]): string {
-  return dates.map(deadlineText).join('、') || '未注明'
+  return (
+    dates
+      .map((point) => {
+        const from =
+          point.startDate &&
+          (point.startDate !== point.date || (point.startTime && point.startTime !== point.time))
+            ? `${[point.startDate, point.startTime].filter(Boolean).join(' ')} 至 `
+            : ''
+        const until =
+          point.endDate &&
+          (point.endDate !== point.date || (point.endTime && point.endTime !== point.time))
+            ? ` 至 ${[point.endDate, point.endTime].filter(Boolean).join(' ')}`
+            : ''
+        return `${from}${deadlineText(point)}${until}`
+      })
+      .join('、') || '未注明'
+  )
+}
+
+function trusted(point: Milestone) {
+  return point.verification === 'explicit' || point.verification === 'verified'
+}
+
+export function activeDates(task: AgendaTask): Milestone[] {
+  if (task.cancelled || task.manualOnly) return []
+  const dates = task.proposed ?? task.deadlines
+  if (dates.every(trusted)) return dates
+  if (task.proposed || !task.personalConfirm) return dates.filter(trusted)
+  return dates.filter(
+    (point) => point.verification !== 'conflict' && point.verification !== 'unknown',
+  )
+}
+
+/** Official times are Beijing civil times. Manual inputs and previously saved alarms stay device-local. */
+export function automaticReminder(task: AgendaTask): string {
+  if (!task.actionId || !task.autoRemind || task.cancelled) return ''
+  const point = (task.proposed ?? task.deadlines)[0]
+  if (!point || !trusted(point)) return ''
+  const start = Date.parse(`${point.date}T${point.time || '09:00'}:00+08:00`)
+  const minutes = task.actionKind === 'event' && point.time ? 60 : 1440
+  return localMinute(new Date(start - minutes * 60_000))
 }
 export function reminderTime(task: AgendaTask) {
-  return task.snoozedUntil || task.remindAt
+  if (task.cancelled || (task.actionId && !activeDates(task).length)) return ''
+  return task.snoozedUntil || task.remindAt || automaticReminder(task)
+}
+export function lateReminder(task: AgendaTask) {
+  if (!task.snoozedUntil && !task.remindAt) return false
+  const dates = activeDates(task)
+  return [task.snoozedUntil, task.remindAt].some((manual) => {
+    if (!manual || !optionalMinute(manual)) return false
+    const when = beijingMinute(new Date(manual))
+    return dates.some((point) => expired(point, when))
+  })
+}
+export function expired(point: Milestone, now: string) {
+  return (
+    point.date < now.slice(0, 10) ||
+    (point.date === now.slice(0, 10) && (point.time ? point.time <= now.slice(11) : !!point.before))
+  )
 }
 export function matchesView(task: AgendaTask, view: TaskView, now: string): boolean {
   if (task.hidden || view === '已隐藏') return task.hidden && view === '已隐藏'
   if (task.completedAt || view === '已完成') return !!task.completedAt && view === '已完成'
   if (view === '全部待办') return true
+  if (task.cancelled) return false
   const later = task.snoozedUntil > now
   if (view === '稍后') return later
-  const today = now.slice(0, 10)
+  const beijing = beijingMinute(new Date(now))
+  const today = beijing.slice(0, 10)
+  const dates = activeDates(task)
   if (view === '逾期') {
     return (
       (!!task.personalDate && task.personalDate < today) ||
-      task.deadlines.some(
-        (point) =>
-          point.date < today ||
-          (point.date === today && !!point.time && point.time < now.slice(11)),
-      )
+      dates.some((point) => expired(point, beijing))
     )
   }
   const inRange = (day: string) => {
@@ -280,30 +545,39 @@ export function matchesView(task: AgendaTask, view: TaskView, now: string): bool
     }
   }
   // Snooze defers attention, not official deadlines. Keep the latter visible even while snoozed.
+  const reminder = reminderTime(task)
   return !!(
     inRange(task.personalDate) ||
-    task.deadlines.some((point) => inRange(point.date)) ||
-    inRange(reminderTime(task).slice(0, 10))
+    dates.some((point) => inRange(point.date)) ||
+    (reminder && inRange(beijingMinute(new Date(reminder)).slice(0, 10)))
   )
 }
 
 export function agendaIcs(tasks: AgendaTask[]): string | null {
   const events: IcsEvent[] = []
   for (const task of tasks) {
-    for (const [index, point] of task.deadlines.entries()) {
+    const dates = task.cancelled ? task.deadlines.filter(trusted) : activeDates(task)
+    for (const [index, point] of dates.entries()) {
       const uid =
-        task.noticeId && (point.occurrenceId || task.deadlines.length === 1)
-          ? deadlineUid(task.noticeId, point.occurrenceId ?? null)
-          : `task-${task.id}-due-${index}`
+        task.actionKind === 'event' && task.sessionId
+          ? `session-${task.sessionId}`
+          : task.noticeId && (point.occurrenceId || task.deadlines.length === 1)
+            ? deadlineUid(task.noticeId, point.occurrenceId ?? null)
+            : `task-${task.id}-due-${index}`
       events.push({
         uid,
         start: point.date,
         beijingTime: point.time || null,
-        title: `${task.title} · ${point.label}`,
-        description: `${task.source}\n截止: ${deadlineText(point)}`,
+        title: `${task.cancelled ? '已取消 · ' : ''}${task.title} · ${point.label}`,
+        description: [task.source, dateSummary([point]), task.originUrl].filter(Boolean).join('\n'),
+        cancelled: task.cancelled,
+        location: task.location,
+        endDate: task.actionKind === 'event' ? point.endDate : undefined,
+        endTime: task.actionKind === 'event' ? point.endTime : undefined,
         updatedAt: task.updatedAt,
       })
     }
+    if (task.cancelled) continue
     const personal = { description: task.source, updatedAt: task.updatedAt }
     if (task.personalDate)
       events.push({
@@ -329,7 +603,7 @@ export function exportTasks(tasks: AgendaTask[]): string {
     const calendar = agendaIcs(tasks)
     if (!calendar) return '所选事项没有可导出的日期'
     downloadIcs('notifai-agenda.ics', calendar)
-    return ''
+    return '已下载一次性日历文件，文件不会自动更新。'
   } catch {
     return '无法导出日历，请检查浏览器下载权限后重试'
   }

@@ -10,6 +10,7 @@ import {
   watch,
 } from 'vue'
 import { useTheme } from 'vuetify'
+import { mdiAccountOutline, mdiCalendarCheckOutline, mdiHomeOutline } from '@mdi/js'
 import { useRouter } from 'vue-router'
 import { ACCOUNT_STARTUP_READY, useUserSettingsStore } from './stores/userSettings'
 import { useAccountStore } from './stores/account'
@@ -172,20 +173,36 @@ watch(
   { immediate: true },
 )
 
-// Retain the feed only while browsing a notice; other sections start a new feed visit.
+// Preserve the reading position through the dashboard's short action paths.
 const retainedPages = computed(() =>
-  ['Home', 'Detail'].includes(String(router.currentRoute.value.name)) ? ['Home'] : [],
+  ['Home', 'Detail', 'Discovery', 'Agenda', 'Subscription'].includes(
+    String(router.currentRoute.value.name),
+  )
+    ? ['Home']
+    : [],
 )
 
 const activeTab = ref('Home')
 const isDetailRoute = computed(() => router.currentRoute.value.name === 'Detail')
 const detailActionTarget = ref<HTMLElement | null>(null)
 const tabs = [
-  { name: 'Home', path: '/', icon: '$home', label: '首页' },
-  { name: 'Calendar', path: '/calendar', icon: '$calendar', label: '日历' },
-  { name: 'Agenda', path: '/agenda', icon: '$calendarCheck', label: '待办' },
-  { name: 'Favorites', path: '/favorites', icon: '$star', label: '收藏' },
-  { name: 'User', path: '/user', icon: '$account', label: '我的' },
+  { name: 'Home', path: '/', icon: '$home', outline: mdiHomeOutline, label: '首页' },
+  {
+    name: 'Calendar',
+    path: '/calendar',
+    icon: '$calendar',
+    outline: '$calendarBlankOutline',
+    label: '日历',
+  },
+  {
+    name: 'Agenda',
+    path: '/agenda',
+    icon: '$calendarCheck',
+    outline: mdiCalendarCheckOutline,
+    label: '待办',
+  },
+  { name: 'Favorites', path: '/favorites', icon: '$star', outline: '$starOutline', label: '收藏' },
+  { name: 'User', path: '/user', icon: '$account', outline: mdiAccountOutline, label: '我的' },
 ]
 
 function getActiveTab(path: string): string | undefined {
@@ -236,13 +253,13 @@ watch(
       class="app-nav"
     >
       <template v-if="!isDetailRoute" #prepend>
-        <img
-          src="/icons/icon.svg"
-          alt="NotifAI"
-          width="44"
-          height="44"
-          class="app-logo d-block mx-auto my-2"
-        />
+        <router-link
+          to="/"
+          class="d-flex align-center justify-center py-2"
+          aria-label="NotifAI 首页"
+        >
+          <img src="/icons/icon.svg" alt="" width="48" height="48" class="app-logo" />
+        </router-link>
         <v-divider class="mx-2" />
       </template>
       <!-- 详情页：侧栏改为当前通知的操作按钮 -->
@@ -257,7 +274,7 @@ watch(
           rounded="lg"
           @click="router.push(tab.path)"
         >
-          <v-icon :icon="tab.icon" size="23" />
+          <v-icon :icon="activeTab === tab.name ? tab.icon : tab.outline" size="24" />
           <v-list-item-title class="mt-1 text-label-medium">{{ tab.label }}</v-list-item-title>
         </v-list-item>
       </v-list>
@@ -315,7 +332,6 @@ watch(
     </v-main>
 
     <ForegroundDdlReminder v-if="store.scopeReady && !account.transitioning" />
-    <!-- 首次使用引导：持久化完成前不允许误触关闭。 -->
     <SsoSignupDialog v-if="showSsoSignup" @dismiss="dismissSsoSignup" />
     <OnboardingModal
       v-if="showGuestOverlays && router.currentRoute.value.name === 'Home' && !store.hasOnboarded"
@@ -330,6 +346,7 @@ watch(
     <v-bottom-navigation
       v-if="isMobile"
       v-model="activeTab"
+      class="primary-navigation"
       :grow="!isDetailRoute"
       color="primary"
       :aria-label="isDetailRoute ? '通知操作' : '主导航'"
@@ -337,7 +354,7 @@ watch(
       <div v-if="isDetailRoute" ref="detailActionTarget" class="detail-bottom-bar" />
       <template v-else>
         <v-btn v-for="tab in tabs" :key="tab.name" :to="tab.path" :value="tab.name">
-          <v-icon>{{ tab.icon }}</v-icon>
+          <v-icon :icon="activeTab === tab.name ? tab.icon : tab.outline" />
           <span>{{ tab.label }}</span>
         </v-btn>
       </template>
@@ -350,7 +367,7 @@ watch(
       :size="recordHeight"
     >
       <footer
-        class="d-flex flex-wrap align-center justify-center ga-2 text-body-small overflow-auto h-100 bg-surface px-2"
+        class="record-links d-flex flex-wrap align-center justify-center ga-2 overflow-auto h-100 bg-surface px-2"
       >
         <a
           v-if="icpRecordNumber"
@@ -382,7 +399,7 @@ watch(
     >
       {{ snackbar.text.value }}
       <template #actions>
-        <v-btn variant="text" @click="snackbar.hide()">关闭</v-btn>
+        <v-btn variant="text" color="inherit" @click="snackbar.hide()">关闭</v-btn>
       </template>
     </v-snackbar>
   </v-app>
@@ -396,6 +413,34 @@ watch(
     transition: none;
   }
 
+  .app-main .v-app-bar {
+    box-shadow: none;
+    border-block-end: thin solid rgba(var(--v-border-color), var(--v-border-opacity));
+  }
+  .app-main .v-app-bar-title {
+    font-weight: 650;
+  }
+  .app-nav .v-list-item:not(.v-list-item--active),
+  .primary-navigation .v-btn:not(.v-btn--active),
+  .record-links a {
+    color: rgb(var(--v-theme-on-surface-variant));
+  }
+  .record-links a:not(:hover, :focus-visible) {
+    text-decoration: none;
+  }
+  .record-links {
+    border-block-start: thin solid rgba(var(--v-border-color), var(--v-border-opacity));
+  }
+  .primary-navigation .v-btn {
+    min-inline-size: 0;
+    flex: 1 1 0;
+    padding-inline: 0;
+    font-size: min(0.75rem, 5vw);
+  }
+  .record-links {
+    font-size: min(0.75rem, 3.6vw);
+    line-height: 1.35;
+  }
   .v-theme--dark .app-logo {
     filter: brightness(1.6) contrast(0.4) saturate(1.6);
   }

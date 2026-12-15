@@ -12,7 +12,8 @@
 @layer notifai-components {
   body {
     font-family:
-      -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+      -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, 'PingFang SC',
+      'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif;
     font-size: 16px;
     color: rgb(var(--v-theme-on-surface));
     background: rgb(var(--v-theme-background));
@@ -20,6 +21,16 @@
     -moz-osx-font-smoothing: grayscale;
   }
 
+  .v-application {
+    font-family: inherit;
+  }
+  .v-application :where(.v-btn, .v-chip) {
+    letter-spacing: normal;
+  }
+  .v-application .v-field:is(.v-field--no-label, .v-field--active) input::placeholder {
+    color: rgb(var(--v-theme-on-surface-variant));
+    opacity: 1;
+  }
   :focus-visible {
     outline: 2px solid rgb(var(--v-theme-primary));
     outline-offset: 2px;

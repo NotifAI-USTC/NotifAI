@@ -1,7 +1,21 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { getActivePinia } from 'pinia'
+import { useAgenda } from '../composables/useAgenda'
+import { useCampusPreferences } from '../composables/useCampusPreferences'
+import { actionable, fetchSchedule } from '../schedule/api'
+import { features } from '../schedule/features'
+import { useCalendarSessions, useCalendarToday } from '../schedule/useCalendarSessions'
+import {
+  calendarEventsFor,
+  calendarExport,
+  eventLabel,
+  eventLocation,
+  eventSlot,
+  layerLabels,
+  type CalendarEvent,
+  type Layers,
+} from '../schedule/calendar'
 import { useUserSettingsStore } from '../stores/userSettings'
 import {
   ApiConfigurationError,
@@ -11,68 +25,79 @@ import {
 import {
   formatLocalDate,
   formatPublishDate,
-  formatRemaining,
   getIsoWeek,
-  isUrgent,
   parseLocalDate,
   shiftLocalDays,
   shiftLocalMonth,
 } from '../utils/date'
-import {
-  comparePoints,
-  deadlinePoints,
-  deadlineText,
-  deadlineUid,
-  type DeadlinePoint,
-} from '../utils/deadlines'
-import { getSourceColor } from '../types/notice'
-import { getContrastTextColor } from '../utils/color'
+import { deadlinePoints } from '../utils/deadlines'
+import { lateReminder } from '../utils/agenda'
 import type { CalendarItem, CalendarListResponse } from '../types/notice'
 import { useWindowSize } from '../composables/useWindowSize'
-import { useToday } from '../composables/useToday'
 import { buildMonthIcs, downloadIcs } from '../utils/ics'
 import AppBanner from '../components/AppBanner.vue'
 
 const router = useRouter()
 const { isMobile } = useWindowSize()
+const filtersOpen = ref<boolean>()
+const showFilters = computed(() => filtersOpen.value ?? !isMobile.value)
 const PAGE_SIZE = 500
-const settings = getActivePinia() ? useUserSettingsStore() : null
-const deadlineOnly = ref(false)
-const subscribedOnly = ref(false)
+const settings = useUserSettingsStore()
+const agenda = useAgenda()
+const preferences = useCampusPreferences()
+const defaults: Layers = {
+  event: features.calendar && features.events,
+  deadline: true,
+  personal: features.calendar,
+  publish: !features.calendar,
+}
+const layers = reactive({ ...defaults })
+const deadlineOnly = computed(
+  () => layers.deadline && !layers.publish && !layers.event && !layers.personal,
+)
+const subscribedOnly = ref(features.calendar && settings.subscriptionMode === 'custom')
+const role = ref('')
 const filters = computed<FetchCalendarParams>(() => ({
-  ...(deadlineOnly.value && { deadlineOnly: true }),
+  ...(!layers.publish && { deadlineOnly: true }),
   ...(subscribedOnly.value &&
-    settings?.subscriptionMode === 'custom' && {
+    settings.subscriptionMode === 'custom' && {
       sources: [...settings.effectiveSubscribedDepts],
     }),
 }))
-const filterKey = computed(() => JSON.stringify(filters.value))
-
-interface CalendarEvent {
-  name: string
-  start: string
-  color: string
-  textColor: string
-  uid: string
-  point: DeadlinePoint | null
-  source: string
-  type: 'publish' | 'deadline'
-  notice: CalendarItem
+const filterKey = computed(() =>
+  layers.publish || layers.deadline ? JSON.stringify(filters.value) : 'no-notices',
+)
+const visibleLayers = (Object.keys(layerLabels) as (keyof Layers)[]).filter(
+  (name) => name !== 'event' || defaults.event,
+)
+const selectedLayers = computed(() =>
+  visibleLayers
+    .filter((name) => layers[name])
+    .map((name) => layerLabels[name])
+    .join('、'),
+)
+const roles = computed(() => {
+  const values = new Set<string>()
+  if (role.value) values.add(role.value)
+  for (const notice of notices.value) {
+    for (const point of deadlinePoints(notice)) values.add(point.audience || '对象未注明')
+  }
+  const options = [...values].sort((a, b) => a.localeCompare(b, 'zh-CN'))
+  return [{ title: '全部角色', value: '' }, ...options.map((value) => ({ title: value, value }))]
+})
+function toggleDeadlines() {
+  Object.assign(
+    layers,
+    deadlineOnly.value
+      ? defaults
+      : { deadline: true, event: false, personal: false, publish: false },
+  )
 }
 
 interface CalendarCell {
   dateStr: string
   dayNumber: number
   inMonth: boolean
-  isToday: boolean
-  isSelected: boolean
-  events: CalendarEvent[]
-}
-
-interface WeekDay {
-  dateStr: string
-  dayNumber: number
-  weekdayLabel: string
   isToday: boolean
   isSelected: boolean
   events: CalendarEvent[]
@@ -111,8 +136,7 @@ const lastLoadedRange = ref<LoadedRange | null>(null)
 const notices = computed(() => lastLoadedRange.value?.items ?? [])
 const dayPages = ref<CalendarPages | null>(null)
 const failedTarget = ref<{ date: string; mode: 'month' | 'week'; label: string } | null>(null)
-const today = useToday()
-const todayStr = computed(() => formatLocalDate(today.value))
+const todayStr = useCalendarToday()
 const calendarDate = ref(todayStr.value)
 const selectedDate = ref<string | null>(null)
 let loadRequestId = 0
@@ -158,6 +182,22 @@ function getWeekRange(dateStr: string): { start: string; end: string } | null {
 const visibleRange = computed(() =>
   viewMode.value === 'week' ? getWeekRange(calendarDate.value) : getMonthRange(calendarDate.value),
 )
+const activityRange = computed(() =>
+  layers.event ||
+  (defaults.event &&
+    layers.personal &&
+    agenda.snapshot.tasks.some(
+      (task) => task.actionKind === 'event' && !task.hidden && !task.completedAt,
+    ))
+    ? visibleRange.value
+    : null,
+)
+const {
+  sessions,
+  loading: eventsLoading,
+  error: eventsError,
+  retry: retryEvents,
+} = useCalendarSessions(activityRange)
 const visibleRangeKey = computed(() => {
   const range = visibleRange.value
   return range ? `${viewMode.value}:${range.start}:${filterKey.value}` : ''
@@ -184,7 +224,7 @@ function noticeTouchesRange(notice: CalendarItem, start: string, end: string): b
     (point) => point.date >= start && point.date <= end,
   )
   return (
-    (deadlineInRange || (!deadlineOnly.value && publishInRange)) &&
+    (deadlineInRange || (layers.publish && publishInRange)) &&
     (!filters.value.sources || filters.value.sources.includes(notice.source))
   )
 }
@@ -199,64 +239,41 @@ function navigate(delta: number): void {
 
 function switchView(mode: 'month' | 'week'): void {
   if (viewMode.value === mode) return
+  if (selectedDate.value) calendarDate.value = selectedDate.value
   viewMode.value = mode
-  selectedDate.value = null
 }
 
 const loadedVisibleRange = computed(() => lastLoadedRange.value?.key === visibleRangeKey.value)
 function rangeEvents(items: CalendarItem[], start: string, end: string) {
-  const events: CalendarEvent[] = []
-  for (const notice of items) {
-    function add(date: string, point: DeadlinePoint | null) {
-      if (date < start || date > end) return
-      const color = !point
-        ? getSourceColor(notice.source)
-        : isUrgent(date, 3, today.value)
-          ? '#ef4444'
-          : '#f59e0b'
-      events.push({
-        name: [point?.time, point?.label, point?.audience, notice.title]
-          .filter(Boolean)
-          .join(' · '),
-        start: date,
-        color,
-        textColor: getContrastTextColor(color),
-        uid: point ? deadlineUid(notice.id, point.occurrenceId) : `${notice.id}-publish`,
-        point,
-        source: notice.source,
-        type: point ? 'deadline' : 'publish',
-        notice,
-      })
-    }
-    const points = deadlinePoints(notice)
-    for (const point of points) add(point.date, point)
-    const published = notice.publishDate
-    if (published && !deadlineOnly.value && !points.some((point) => point.date === published)) {
-      add(published, null)
-    }
-  }
-  return events.sort((a, b) => {
-    const dateOrder = a.start.localeCompare(b.start)
-    if (dateOrder !== 0) return dateOrder
-    if (a.type !== b.type) return a.point ? -1 : 1
-    const order = a.point && b.point ? comparePoints(a.point, b.point) : 0
-    return order || a.name.localeCompare(b.name) || a.uid.localeCompare(b.uid)
+  return calendarEventsFor({
+    start,
+    end,
+    notices: items,
+    sessions: sessions.value,
+    tasks: agenda.snapshot.tasks,
+    layers,
+    role: role.value,
+    sources: filters.value.sources,
+    starred: preferences.starredSources.value,
+    blocked: settings.blacklistKeywords,
   })
 }
-
 const calendarEvents = computed(() => {
   const range = visibleRange.value
-  return range && loadedVisibleRange.value ? rangeEvents(notices.value, range.start, range.end) : []
+  return range
+    ? rangeEvents(loadedVisibleRange.value ? notices.value : [], range.start, range.end)
+    : []
 })
 
 const canExport = computed(
   () =>
     !loading.value &&
+    !(loadError.value && loadedVisibleRange.value) &&
+    !eventsLoading.value &&
     !paging.value &&
     !exporting.value &&
-    !loadError.value &&
-    loadedVisibleRange.value &&
-    (calendarEvents.value.length > 0 || !!lastLoadedRange.value?.nextCursor),
+    (calendarEvents.value.length > 0 ||
+      (loadedVisibleRange.value && !!lastLoadedRange.value?.nextCursor)),
 )
 
 // 同日发布和截止只计截止，和导出一致；统计仅覆盖已经加载的页。
@@ -269,25 +286,33 @@ const eventsByDate = computed(() => {
   }
   return grouped
 })
-const selectedEvents = computed(() => {
-  const day = selectedDate.value
-  if (!day) return []
-  return dayPages.value
-    ? rangeEvents(dayPages.value.items, day, day)
-    : (eventsByDate.value.get(day) ?? [])
-})
-const selectedNoticeCount = computed(
-  () => new Set(selectedEvents.value.map((event) => event.notice.id)).size,
+const panelDay = computed(
+  () => selectedDate.value || (viewMode.value === 'month' ? calendarDate.value : ''),
 )
-const selectedDeadlineCount = computed(
-  () => selectedEvents.value.filter((event) => event.point).length,
-)
-
-const selectedDateLabel = computed(() => {
-  if (!selectedDate.value) return ''
-  return formatPublishDate(selectedDate.value)
+function dayTimeline(date: string, events: CalendarEvent[]) {
+  return {
+    date,
+    notices: new Set(events.filter((e) => e.notice).map((e) => e.noticeId)).size,
+    deadlines: events.filter((e) => e.type === 'deadline').length,
+    groups: [
+      { title: '按时段', items: events.filter((e) => e.time) },
+      { title: '具体时段待定', items: events.filter((e) => !e.time && e.type === 'event') },
+      { title: '仅注明日期', items: events.filter((e) => !e.time && e.type !== 'event') },
+    ].filter((group) => group.items.length),
+  }
+}
+const timeline = computed(() => {
+  const day = panelDay.value
+  if (!day) return [...eventsByDate.value].map(([date, events]) => dayTimeline(date, events))
+  const events =
+    dayPages.value && visibleRange.value
+      ? rangeEvents(dayPages.value.items, visibleRange.value.start, visibleRange.value.end).filter(
+          (event) => event.start === day,
+        )
+      : (eventsByDate.value.get(day) ?? [])
+  return [dayTimeline(day, events)]
 })
-
+const panel = ref<HTMLElement>()
 function handleDayClick(dateStr: string): void {
   if (
     visibleRange.value &&
@@ -295,7 +320,9 @@ function handleDayClick(dateStr: string): void {
   ) {
     calendarDate.value = dateStr
   }
-  selectedDate.value = selectedDate.value === dateStr ? null : dateStr
+  selectedDate.value = dateStr
+  focusDay.value = dateStr
+  void nextTick(() => panel.value?.focus())
 }
 
 /** 42 格（6 周）月网格，周一开头，覆盖所有月份布局。 */
@@ -305,6 +332,21 @@ const monthGrid = computed<CalendarCell[][]>(() => {
   const first = parseLocalDate(range.start)
   if (!first) return []
 
+  if (viewMode.value === 'week') {
+    return [
+      WEEKDAY_LABELS.map((_, i) => {
+        const dateStr = shiftLocalDays(range.start, i)!
+        return {
+          dateStr,
+          dayNumber: Number(dateStr.slice(-2)),
+          inMonth: true,
+          isToday: dateStr === todayStr.value,
+          isSelected: dateStr === panelDay.value,
+          events: eventsByDate.value.get(dateStr) ?? [],
+        }
+      }),
+    ]
+  }
   const year = first.getFullYear()
   const month = first.getMonth()
   const leadingOffset = (first.getDay() + 6) % 7 // 周一=0 ... 周日=6
@@ -323,7 +365,7 @@ const monthGrid = computed<CalendarCell[][]>(() => {
       dayNumber: date.getDate(),
       inMonth: date.getMonth() === month && date.getFullYear() === year,
       isToday: dateStr === todayStr.value,
-      isSelected: dateStr === selectedDate.value,
+      isSelected: dateStr === panelDay.value,
       events: eventsByDate.value.get(dateStr) ?? [],
     })
   }
@@ -335,45 +377,109 @@ const monthGrid = computed<CalendarCell[][]>(() => {
   return weeks
 })
 
-/** 当前周的 7 天数据（周一开头）。 */
-const weekGrid = computed<WeekDay[]>(() => {
-  const range = visibleRange.value
-  if (!range) return []
-  const start = parseLocalDate(range.start)
-  if (!start) return []
+const focusDay = ref('')
+watch(
+  visibleRangeKey,
+  () => {
+    focusDay.value = calendarDate.value
+  },
+  { immediate: true },
+)
+const gridClass = computed(() => (viewMode.value === 'month' ? 'month-grid' : 'week-grid'))
+const cellClass = computed(() =>
+  viewMode.value === 'month' ? 'month-grid__cell' : 'week-grid__day',
+)
+const listClass = computed(() => (viewMode.value === 'month' ? 'mobile-agenda' : 'week-agenda'))
+const mobileDays = computed(() =>
+  monthGrid.value
+    .flat()
+    .filter(
+      (d) =>
+        d.inMonth &&
+        (viewMode.value === 'week' ||
+          d.isSelected ||
+          d.isToday ||
+          d.events.length ||
+          lastLoadedRange.value?.nextCursor),
+    ),
+)
 
-  const days: WeekDay[] = []
-  for (let index = 0; index < 7; index += 1) {
-    const date = new Date(start.getFullYear(), start.getMonth(), start.getDate() + index)
-    const dateStr = formatLocalDate(date)
-    days.push({
-      dateStr,
-      dayNumber: date.getDate(),
-      weekdayLabel: WEEKDAY_LABELS[index],
-      isToday: dateStr === todayStr.value,
-      isSelected: dateStr === selectedDate.value,
-      events: eventsByDate.value.get(dateStr) ?? [],
-    })
-  }
-  return days
-})
-
-function dayAriaLabel(day: WeekDay | CalendarCell): string {
-  const deadlines = day.events.filter((event) => event.type === 'deadline').length
-  const eventSummary =
-    day.events.length > 0
-      ? `，${new Set(day.events.map((event) => event.notice.id)).size} 项通知，${deadlines} 项截止`
-      : ''
-  return `${formatPublishDate(day.dateStr)}${eventSummary}`
+function dayAriaLabel(day: CalendarCell): string {
+  return `${formatPublishDate(day.dateStr)}，${day.events.length} 项日程`
 }
-
+function moveFocus(e: KeyboardEvent) {
+  if (e.altKey || e.metaKey || e.ctrlKey || e.shiftKey || !(e.target instanceof HTMLElement)) return
+  const day = e.target.dataset.date
+  if (!day) return
+  const offset = (
+    { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 } as Record<string, number>
+  )[e.key]
+  if (!offset) return
+  const target = (e.currentTarget as HTMLElement).querySelector<HTMLElement>(
+    `[data-date="${shiftLocalDays(day, offset)}"]`,
+  )
+  if (!target) return
+  e.preventDefault()
+  target.focus()
+}
 function goToToday() {
   calendarDate.value = todayStr.value
-  selectedDate.value = todayStr.value
+  handleDayClick(todayStr.value)
 }
-
-function goToDetail(id: string) {
-  void router.push({ name: 'Detail', params: { id } })
+function goToTask(id: string) {
+  void router.push({ path: '/agenda', query: { task: id } })
+}
+function openEvent(event: CalendarEvent) {
+  if (!event.noticeId || (!event.session && !event.notice)) {
+    if (event.task) goToTask(event.task.id)
+    return
+  }
+  const session = event.session?.id ?? event.point?.sessionId
+  const action = event.action?.id ?? event.point?.occurrenceId
+  void router.push({
+    name: 'Detail',
+    params: { id: event.noticeId },
+    ...(session && { query: { session, action } }),
+  })
+}
+const adding = ref('')
+const addError = ref('')
+let addController: AbortController | null = null
+watch([visibleRangeKey, panelDay, () => agenda.scope, layers, role], () => {
+  addController?.abort()
+  adding.value = addError.value = ''
+})
+async function addEvent(event: CalendarEvent) {
+  if (!event.noticeId || adding.value) return
+  adding.value = event.uid
+  addError.value = ''
+  const controller = new AbortController()
+  addController = controller
+  try {
+    // 轻量日历不含证据，点击时回查场次，防止改期后仍导入旧日期或误加同文的另一项。
+    const list = await fetchSchedule(event.noticeId, controller.signal)
+    if (controller.signal.aborted) return
+    const id = event.action?.id ?? event.point?.occurrenceId
+    const session = list.find((s) => s.actions.some((a) => a.id === id))
+    const action = session?.actions.find((a) => a.id === id)
+    if (
+      session?.status !== 'active' ||
+      !action ||
+      !actionable(action) ||
+      action.date !== event.start ||
+      action.time !== event.time
+    ) {
+      addError.value = '日期或场次有变，未加入。请打开详情核对最新依据。'
+      return
+    }
+    const task = agenda.addAction(session, action)
+    if (task) goToTask(task)
+    else addError.value = agenda.error || '未能保存到本机，请检查待办设置。'
+  } catch {
+    if (!controller.signal.aborted) addError.value = '无法核对场次，请检查网络后重试。'
+  } finally {
+    if (controller === addController) adding.value = ''
+  }
 }
 
 function collectPage(
@@ -446,30 +552,30 @@ async function loadMore(exportAll = false): Promise<void> {
 
 async function handleExportIcs(): Promise<void> {
   const loaded = lastLoadedRange.value
-  if (!canExport.value || !visibleRange.value || !loaded) return
+  const key = visibleRangeKey.value
+  const scope = agenda.scope
+  if (!canExport.value || !visibleRange.value) return
   exporting.value = true
+  pagingError.value = ''
   try {
-    if (loaded.nextCursor) await loadMore(true)
+    if (loadedVisibleRange.value && loaded?.nextCursor) await loadMore(true)
     if (
+      key !== visibleRangeKey.value ||
       loaded !== lastLoadedRange.value ||
-      !loadedVisibleRange.value ||
-      loaded.nextCursor ||
-      pagingError.value
+      scope !== agenda.scope ||
+      (loadedVisibleRange.value && loaded?.nextCursor) ||
+      pagingError.value ||
+      eventsLoading.value
     )
       return
-    const events = calendarEvents.value.map((event) => ({
-      uid: event.uid,
-      beijingTime: event.point?.time,
-      revision: event.notice.revision,
-      updatedAt: event.notice.updatedAt,
-      start: event.start,
-      title: `${event.type === 'deadline' ? '截止' : '发布'} · ${event.name}`,
-      description: `来源: ${event.source}\n${event.point ? '截止日期: ' + deadlineText(event.point) : '发布日期: ' + event.start}`,
-    }))
+    const events = calendarEvents.value.map(calendarExport)
     if (events.length)
       downloadIcs(`notifai-calendar-${visibleRange.value.start}.ics`, buildMonthIcs(events))
+    else pagingError.value = '当前筛选没有可导出的日程。'
+  } catch {
+    pagingError.value = '无法导出日历，请检查浏览器下载权限后重试。'
   } finally {
-    if (loaded === lastLoadedRange.value) exporting.value = false
+    if (key === visibleRangeKey.value) exporting.value = false
   }
 }
 
@@ -516,8 +622,9 @@ watch(
 )
 
 function eventAriaLabel(event: CalendarEvent): string {
-  const type = event.type === 'deadline' ? '截止' : '发布'
-  return `${formatPublishDate(event.start)}${type}：${event.name}`
+  const status = event.cancelled ? '已取消 · ' : event.conflict ? '时间冲突 · ' : ''
+  const slot = event.type === 'event' ? `${eventSlot(event)} · ` : ''
+  return `${formatPublishDate(event.start)}${eventLabel(event)}：${status}${slot}${event.name}`
 }
 
 async function loadVisibleRange() {
@@ -555,7 +662,7 @@ async function loadVisibleRange() {
 
     params = { ...params, ...filters.value, pageSize: PAGE_SIZE }
     const response =
-      params.sources?.length === 0
+      params.sources?.length === 0 || (!layers.deadline && !layers.publish)
         ? { items: [], total: 0, truncated: false }
         : await fetchCalendarNotices(params, controller.signal)
     if (controller.signal.aborted || requestId !== loadRequestId || key !== visibleRangeKey.value) {
@@ -612,7 +719,12 @@ watch(
     const restoring = restoredRangeKey === visibleRangeKey.value
     restoredRangeKey = null
     if (restoring) return
-    if (selectedDate.value !== calendarDate.value) selectedDate.value = null
+    if (
+      selectedDate.value &&
+      visibleRange.value &&
+      (selectedDate.value < visibleRange.value.start || selectedDate.value > visibleRange.value.end)
+    )
+      selectedDate.value = null
     void loadVisibleRange()
   },
   { immediate: typeof window !== 'undefined' },
@@ -636,6 +748,7 @@ function retryVisibleRange(): void {
 
 onBeforeUnmount(() => {
   loadRequestId += 1
+  addController?.abort()
   loadController?.abort()
   dayController?.abort()
   loadController = null
@@ -644,55 +757,22 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="calendar-page">
-    <h1 class="sr-only">通知日历</h1>
-    <v-app-bar color="surface" elevation="1">
-      <v-app-bar-title>通知日历</v-app-bar-title>
-      <v-spacer />
-      <v-btn size="small" variant="tonal" prepend-icon="$calendarToday" @click="goToToday">
+    <v-app-bar color="surface" elevation="0" border="b">
+      <v-app-bar-title><h1 class="calendar-bar-title">通知日历</h1></v-app-bar-title>
+      <v-btn class="me-3" variant="tonal" prepend-icon="$calendarToday" @click="goToToday">
         回到今天
       </v-btn>
-      <v-btn
-        size="small"
-        variant="tonal"
-        prepend-icon="$fileDownload"
-        class="ml-2"
-        :disabled="!canExport"
-        :loading="exporting"
-        :aria-label="viewMode === 'week' ? '导出当周日历' : '导出当月日历'"
-        @click="handleExportIcs"
-      >
-        导出 ICS
-      </v-btn>
     </v-app-bar>
-
-    <div class="d-flex ga-2 flex-wrap align-center px-3 py-2" role="group" aria-label="日历筛选">
-      <v-btn
-        :aria-pressed="deadlineOnly"
-        :variant="deadlineOnly ? 'flat' : 'outlined'"
-        color="primary"
-        @click="deadlineOnly = !deadlineOnly"
-        >仅看截止</v-btn
-      >
-      <v-btn
-        :aria-pressed="subscribedOnly"
-        :variant="subscribedOnly ? 'flat' : 'outlined'"
-        color="primary"
-        @click="subscribedOnly = !subscribedOnly"
-        >仅看订阅</v-btn
-      >
-      <span v-if="filters.sources?.length === 0" role="status">当前没有可用的订阅来源</span>
-    </div>
-
-    <!-- 首次加载遮罩；已有数据时只显示轻量进度条，不遮挡旧日历。 -->
-    <v-card
-      v-if="loading && notices.length === 0"
-      flat
-      class="d-flex justify-center pa-8 bg-transparent"
-      aria-live="polite"
-    >
-      <v-progress-circular indeterminate color="primary" />
-    </v-card>
-    <v-progress-linear v-else-if="loading" indeterminate color="primary" />
+    <AppBanner v-if="layers.personal && agenda.error" role="alert" type="warning" class="ma-3">
+      {{ agenda.error
+      }}<template #append><v-btn variant="text" @click="agenda.reload">重新读取</v-btn></template>
+    </AppBanner>
+    <AppBanner v-if="eventsError" role="alert" type="warning" class="ma-3">
+      {{ eventsError
+      }}<template #append><v-btn variant="text" @click="retryEvents">重试活动</v-btn></template>
+    </AppBanner>
+    <v-progress-linear v-if="eventsLoading" indeterminate aria-label="加载活动" />
+    <v-progress-linear v-if="loading" indeterminate color="primary" aria-label="加载日历通知" />
 
     <AppBanner
       v-if="loadError"
@@ -732,7 +812,7 @@ onBeforeUnmount(() => {
 
     <div
       v-if="loadedVisibleRange && lastLoadedRange?.nextCursor"
-      class="d-flex ga-2 align-center flex-wrap px-3 pb-2"
+      class="d-flex ga-2 align-center flex-wrap px-3 py-2"
     >
       <span role="status"
         >已加载 {{ notices.length }} /
@@ -752,700 +832,719 @@ onBeforeUnmount(() => {
     }}</AppBanner>
 
     <v-card
-      v-if="loadError && notices.length === 0 && !loading"
-      flat
-      class="text-center pa-8 bg-transparent"
+      tag="section"
+      variant="flat"
+      border
+      rounded="lg"
+      class="calendar-wrapper"
+      :aria-busy="loading || eventsLoading"
     >
-      <v-icon size="48" color="grey">$calendarRemoveOutline</v-icon>
-      <v-card-title class="text-medium-emphasis">当前范围暂无可用日历数据</v-card-title>
-    </v-card>
-
-    <template v-if="!loadError || notices.length > 0">
-      <!-- VCalendar 月视图 -->
-      <div class="calendar-wrapper" :aria-busy="loading">
-        <!-- 月份导航 -->
-        <div class="calendar-header">
+      <header class="calendar-header">
+        <div class="range-nav">
           <v-btn
-            icon
+            icon="$chevronLeft"
             variant="text"
-            size="small"
             :aria-label="viewMode === 'week' ? '上一周' : '上一个月'"
             :title="viewMode === 'week' ? '上一周' : '上一个月'"
             @click="navigate(-1)"
-          >
-            <v-icon>$chevronLeft</v-icon>
-          </v-btn>
-          <div class="calendar-header__center">
-            <h2 class="header-title" aria-live="polite">{{ visibleLabel }}</h2>
-            <v-btn-toggle
-              :model-value="viewMode"
-              mandatory
-              density="compact"
-              variant="tonal"
-              aria-label="日历视图切换"
-              @update:model-value="switchView($event as 'month' | 'week')"
-            >
-              <v-btn value="month" :aria-pressed="viewMode === 'month'">月</v-btn>
-              <v-btn value="week" :aria-pressed="viewMode === 'week'">周</v-btn>
-            </v-btn-toggle>
-          </div>
+          />
+          <h2 class="header-title" aria-live="polite">{{ visibleLabel }}</h2>
           <v-btn
-            icon
+            icon="$chevronRight"
             variant="text"
-            size="small"
             :aria-label="viewMode === 'week' ? '下一周' : '下一个月'"
             :title="viewMode === 'week' ? '下一周' : '下一个月'"
             @click="navigate(1)"
+          />
+        </div>
+        <div class="view-tools">
+          <v-btn-toggle
+            :model-value="viewMode"
+            mandatory
+            border
+            divided
+            rounded="lg"
+            variant="tonal"
+            color="primary"
+            role="group"
+            aria-label="日历视图切换"
+            @update:model-value="switchView($event as 'month' | 'week')"
           >
-            <v-icon>$chevronRight</v-icon>
+            <v-btn value="month" :aria-pressed="viewMode === 'month'">月</v-btn>
+            <v-btn value="week" :aria-pressed="viewMode === 'week'">周</v-btn>
+          </v-btn-toggle>
+          <v-btn
+            prepend-icon="$filterVariant"
+            :variant="showFilters ? 'tonal' : 'text'"
+            :aria-expanded="showFilters"
+            aria-controls="calendar-filters"
+            @click="filtersOpen = !showFilters"
+          >
+            {{ showFilters ? '收起筛选' : '筛选' }}
           </v-btn>
         </div>
-
-        <template v-if="viewMode === 'month'">
-          <!-- 自研月网格（替代弃用的 v-calendar） -->
-          <div v-if="!isMobile" class="month-grid" role="grid" aria-label="月份日历">
-            <div class="month-grid__head" role="row">
-              <div
-                v-for="label in WEEKDAY_LABELS"
-                :key="label"
-                class="month-grid__weekday"
-                role="columnheader"
-              >
-                {{ label }}
-              </div>
-            </div>
-            <div
-              v-for="(week, weekIndex) in monthGrid"
-              :key="weekIndex"
-              class="month-grid__row"
-              role="row"
-            >
-              <div
-                v-for="cell in week"
-                :key="cell.dateStr"
-                class="month-grid__cell"
-                :class="{
-                  'month-grid__cell--outside': !cell.inMonth,
-                  'month-grid__cell--today': cell.isToday,
-                  'month-grid__cell--selected': cell.isSelected,
-                }"
-                role="gridcell"
-                :aria-label="dayAriaLabel(cell)"
-                :aria-current="cell.isToday ? 'date' : undefined"
-                :aria-selected="cell.isSelected"
-                tabindex="0"
-                @click="handleDayClick(cell.dateStr)"
-                @keydown.enter.self.prevent="handleDayClick(cell.dateStr)"
-                @keydown.space.self.prevent="handleDayClick(cell.dateStr)"
-              >
-                <div class="d-flex align-center ga-1">
-                  <span class="month-grid__date">{{ cell.dayNumber }}</span>
-                  <small v-if="cell.events.length">{{ cell.events.length }} 项</small>
-                </div>
-                <div class="month-grid__events">
-                  <template
-                    v-for="event in cell.events.slice(0, MAX_EVENTS_PER_CELL)"
-                    :key="event.uid"
-                  >
-                    <v-btn
-                      variant="flat"
-                      size="small"
-                      height="26"
-                      class="event-chip px-2"
-                      :class="{ 'event-chip--deadline': event.type === 'deadline' }"
-                      :style="{ backgroundColor: event.color, color: event.textColor }"
-                      :aria-label="eventAriaLabel(event)"
-                      :title="event.name"
-                      @click.stop="goToDetail(event.notice.id)"
-                    >
-                      <v-icon v-if="event.type === 'deadline'" size="10" class="mr-1">
-                        $clockAlert
-                      </v-icon>
-                      <span class="text-truncate">{{ event.name }}</span>
-                    </v-btn>
-                  </template>
-                  <v-btn
-                    v-if="cell.events.length > MAX_EVENTS_PER_CELL"
-                    variant="text"
-                    size="small"
-                    color="primary"
-                    class="px-1"
-                    :aria-label="`查看 ${formatPublishDate(cell.dateStr)} 更多通知`"
-                    @click.stop="handleDayClick(cell.dateStr)"
-                  >
-                    +{{ cell.events.length - MAX_EVENTS_PER_CELL }} 项
-                  </v-btn>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div v-else class="mobile-agenda" aria-label="当月议程">
-            <v-list v-if="calendarEvents.length > 0 || lastLoadedRange?.nextCursor" lines="two">
-              <v-list-subheader>当月议程</v-list-subheader>
-              <template v-for="cell in monthGrid.flat()" :key="cell.dateStr">
-                <v-list-item
-                  v-if="cell.inMonth && (cell.events.length || lastLoadedRange?.nextCursor)"
-                  :title="formatPublishDate(cell.dateStr)"
-                  :subtitle="`${cell.events.length} 项`"
-                  :aria-label="dayAriaLabel(cell)"
-                  :active="cell.isSelected"
-                  @click="handleDayClick(cell.dateStr)"
-                />
-                <v-list-item
-                  v-for="event in cell.events"
-                  :key="event.uid"
-                  :title="event.name"
-                  :aria-label="eventAriaLabel(event)"
-                  :subtitle="`${formatPublishDate(event.start)} · ${event.source}`"
-                  @click="goToDetail(event.notice.id)"
-                >
-                  <template #prepend>
-                    <v-icon :color="event.color">
-                      {{ event.type === 'deadline' ? '$clockAlertOutline' : '$bullhornOutline' }}
-                    </v-icon>
-                  </template>
-                  <template #append>
-                    <v-chip
-                      size="x-small"
-                      :color="event.type === 'deadline' ? 'warning' : 'on-surface-variant'"
-                      variant="tonal"
-                    >
-                      {{ event.type === 'deadline' ? '截止' : '发布' }}
-                    </v-chip>
-                  </template>
-                </v-list-item>
-              </template>
-            </v-list>
-            <div v-else-if="!loading" class="mobile-agenda-empty">
-              <v-icon size="36" color="grey">$calendarBlankOutline</v-icon>
-              <span>当月暂无通知</span>
-            </div>
-          </div>
-        </template>
-
-        <!-- 周视图 -->
-        <template v-else>
-          <div v-if="!isMobile" class="week-grid" role="grid" aria-label="周历">
-            <div class="week-grid__row" role="row">
-              <div
-                v-for="day in weekGrid"
-                :key="day.dateStr"
-                class="week-grid__day"
-                :class="{
-                  'week-grid__day--today': day.isToday,
-                  'week-grid__day--selected': day.isSelected,
-                }"
-                role="gridcell"
-                :aria-label="dayAriaLabel(day)"
-                :aria-selected="day.isSelected"
-                :aria-current="day.isToday ? 'date' : undefined"
-                tabindex="0"
-                @click="handleDayClick(day.dateStr)"
-                @keydown.enter.self.prevent="handleDayClick(day.dateStr)"
-                @keydown.space.self.prevent="handleDayClick(day.dateStr)"
-              >
-                <div class="week-grid__date">
-                  <span class="week-grid__weekday">{{ day.weekdayLabel }}</span>
-                  <small v-if="day.events.length">{{ day.events.length }} 项</small>
-                  <span
-                    class="week-grid__daynum"
-                    :class="{ 'week-grid__daynum--today': day.isToday }"
-                  >
-                    {{ day.dayNumber }}
-                  </span>
-                </div>
-                <div class="week-grid__events">
-                  <template v-if="day.events.length > 0">
-                    <v-btn
-                      v-for="event in day.events"
-                      :key="event.uid"
-                      variant="flat"
-                      size="small"
-                      height="26"
-                      class="event-chip px-2"
-                      :class="{ 'event-chip--deadline': event.type === 'deadline' }"
-                      :style="{ backgroundColor: event.color, color: event.textColor }"
-                      :aria-label="eventAriaLabel(event)"
-                      :title="event.name"
-                      @click.stop="goToDetail(event.notice.id)"
-                    >
-                      <v-icon v-if="event.type === 'deadline'" size="10" class="mr-1">
-                        $clockAlert
-                      </v-icon>
-                      <span class="text-truncate">{{ event.name }}</span>
-                    </v-btn>
-                  </template>
-                  <div v-else class="week-grid__empty">—</div>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div v-else class="week-agenda" aria-label="本周议程">
-            <div v-for="day in weekGrid" :key="day.dateStr" class="week-agenda__day">
-              <v-btn
-                block
-                variant="text"
-                class="week-agenda__header px-2"
-                height="44"
-                :color="day.isToday || day.isSelected ? 'primary' : 'on-surface'"
-                :active="day.isSelected"
-                :aria-label="dayAriaLabel(day)"
-                :aria-current="day.isToday ? 'date' : undefined"
-                :aria-pressed="day.isSelected"
-                @click="handleDayClick(day.dateStr)"
-              >
-                {{ day.weekdayLabel }} · {{ formatPublishDate(day.dateStr) }}
-                <v-chip v-if="day.events.length > 0" size="x-small" color="primary" variant="tonal">
-                  {{ day.events.length }} 项
-                </v-chip>
-              </v-btn>
-              <v-list
-                v-if="day.events.length"
-                bg-color="transparent"
-                class="pa-0"
-                density="comfortable"
-              >
-                <v-list-item
-                  v-for="event in day.events"
-                  :key="event.uid"
-                  tag="button"
-                  rounded="lg"
-                  class="w-100 text-start px-2"
-                  :aria-label="eventAriaLabel(event)"
-                  @click="goToDetail(event.notice.id)"
-                >
-                  <template #prepend>
-                    <v-icon
-                      :icon="event.type === 'deadline' ? '$clockAlert' : '$bullhornOutline'"
-                      size="18"
-                      :color="event.color"
-                    />
-                  </template>
-                  <v-list-item-title class="text-wrap text-body-medium">{{
-                    event.name
-                  }}</v-list-item-title>
-                  <template #append>
-                    <v-chip
-                      class="ml-2"
-                      size="small"
-                      :color="event.type === 'deadline' ? 'warning' : 'on-surface-variant'"
-                      >{{ event.type === 'deadline' ? '截止' : '发布' }}</v-chip
-                    >
-                  </template>
-                </v-list-item>
-              </v-list>
-              <div v-else class="week-agenda__empty">暂无通知</div>
-            </div>
-          </div>
-        </template>
-      </div>
-
-      <!-- 图例 -->
-      <div class="d-flex justify-center ga-3 pa-3">
-        <v-chip size="small" variant="tonal" color="primary">
-          <template #prepend>
-            <v-icon size="12" start>$circle</v-icon>
-          </template>
-          发布通知
-        </v-chip>
-        <v-chip size="small" variant="tonal" color="error">
-          <template #prepend>
-            <v-icon size="12" start>$circle</v-icon>
-          </template>
-          紧急截止
-        </v-chip>
-        <v-chip size="small" variant="tonal" color="warning">
-          <template #prepend>
-            <v-icon size="12" start>$circle</v-icon>
-          </template>
-          即将截止
-        </v-chip>
-      </div>
-
-      <!-- 选中日期的通知面板 -->
-      <v-progress-linear v-if="dayLoading" indeterminate aria-label="加载当日通知" />
-      <AppBanner v-if="dayError" role="alert" type="warning" class="ma-3">
-        {{ dayError }}
-        <template #append><v-btn variant="text" @click="loadSelectedDay">重试</v-btn></template>
-      </AppBanner>
-      <AppBanner v-if="dayPages?.warning" role="status" type="warning" class="ma-3">{{
-        dayPages.warning
-      }}</AppBanner>
+      </header>
       <v-expand-transition>
-        <div v-if="selectedDate && selectedEvents.length > 0" class="selected-panel">
-          <div class="selected-header">
-            <span class="selected-label">{{ selectedDateLabel }}</span>
-            <v-chip size="small" color="primary" variant="tonal">
-              {{ selectedNoticeCount }} 条通知 · {{ selectedDeadlineCount }} 项截止
-            </v-chip>
-          </div>
-          <v-list density="compact" class="selected-list">
-            <v-list-item
-              v-for="event in selectedEvents"
-              :key="event.uid"
-              @click="goToDetail(event.notice.id)"
+        <div v-show="showFilters" role="search" id="calendar-filters" aria-label="日历筛选">
+          <div v-if="features.calendar" class="layer-options" role="group" aria-label="日历图层">
+            <v-btn
+              v-for="name in visibleLayers"
+              :key="name"
+              :aria-pressed="layers[name]"
+              :prepend-icon="layers[name] ? '$check' : undefined"
+              :variant="layers[name] ? 'tonal' : 'outlined'"
+              color="on-surface"
               rounded="lg"
-              class="selected-item"
+              @click="layers[name] = !layers[name]"
+              >{{ layerLabels[name] }}</v-btn
             >
-              <template #prepend>
-                <div class="source-bar" :style="{ background: getSourceColor(event.source) }" />
-              </template>
-              <v-list-item-title class="text-body-medium font-weight-medium text-wrap">
-                {{ event.name }}
-              </v-list-item-title>
-              <v-list-item-subtitle class="d-flex align-center ga-2 mt-1">
-                <span>{{ event.source }}</span>
-                <v-chip
-                  v-if="event.point"
-                  size="x-small"
-                  :color="isUrgent(event.start, 3, today) ? 'error' : 'default'"
-                  variant="flat"
-                  density="compact"
-                >
-                  {{ formatRemaining(event.start, today) }}
-                </v-chip>
-              </v-list-item-subtitle>
-              <template #append>
-                <v-icon size="small" color="grey">$chevronRight</v-icon>
-              </template>
-            </v-list-item>
-          </v-list>
+          </div>
+          <div class="filter-options">
+            <v-btn
+              :aria-pressed="deadlineOnly"
+              :variant="deadlineOnly ? 'tonal' : 'text'"
+              :color="deadlineOnly ? 'primary-darken-1' : undefined"
+              @click="toggleDeadlines"
+              >仅看截止</v-btn
+            >
+            <v-btn
+              :aria-pressed="subscribedOnly"
+              :variant="subscribedOnly ? 'tonal' : 'text'"
+              :color="subscribedOnly ? 'primary-darken-1' : undefined"
+              @click="subscribedOnly = !subscribedOnly"
+              >仅看订阅</v-btn
+            >
+            <v-select
+              v-if="features.calendar && layers.deadline"
+              v-model="role"
+              class="role-filter"
+              label="办理角色"
+              :items="roles"
+              variant="outlined"
+              density="comfortable"
+              hide-details
+            />
+          </div>
         </div>
       </v-expand-transition>
-
-      <v-btn
-        v-if="dayPages?.nextCursor && !dayError"
-        class="mx-3"
-        :loading="dayLoading"
-        :disabled="dayLoading"
-        @click="loadSelectedDay"
-        >加载更多当日通知（{{ dayPages.items.length }}/{{ dayPages.total }}）</v-btn
+      <div class="calendar-context text-body-small text-on-surface-variant">
+        <span v-if="filters.sources?.length === 0" role="status">当前没有可用的订阅来源</span>
+        <span v-else>{{ filters.sources ? '已订阅来源' : '全校公开信息' }} · 北京时间</span>
+        <span v-if="!selectedLayers" role="status">请选择至少一个日历图层。</span>
+        <span v-else-if="!showFilters">
+          {{ selectedLayers }}{{ layers.deadline && role ? ` · ${role}` : '' }}
+        </span>
+        <span v-else-if="layers.personal">公开筛选不会隐藏个人安排。</span>
+      </div>
+      <div
+        v-if="!isMobile"
+        :class="gridClass"
+        role="grid"
+        :aria-label="viewMode === 'month' ? '月份日历' : '周历'"
+        @keydown="moveFocus"
       >
-
-      <!-- 选中日期无通知 -->
-      <v-expand-transition>
-        <v-card
-          v-if="selectedDate && !loading && !dayLoading && !dayError && selectedEvents.length === 0"
-          flat
-          class="mx-3 mt-2 text-center pa-4 bg-transparent"
+        <div class="grid-row grid-head" role="row">
+          <div v-for="label in WEEKDAY_LABELS" :key="label" role="columnheader">周{{ label }}</div>
+        </div>
+        <div v-for="(week, i) in monthGrid" :key="i" class="grid-row" role="row">
+          <div
+            v-for="cell in week"
+            :key="cell.dateStr"
+            :class="[
+              cellClass,
+              'grid-day',
+              {
+                outside: !cell.inMonth,
+                selected: cell.isSelected,
+                [cellClass + '--today']: cell.isToday,
+              },
+            ]"
+            role="gridcell"
+            :aria-label="dayAriaLabel(cell)"
+            :aria-selected="cell.isSelected"
+            :aria-current="cell.isToday ? 'date' : undefined"
+            :data-date="cell.dateStr"
+            :tabindex="cell.dateStr === focusDay ? 0 : -1"
+            @focus.self="focusDay = cell.dateStr"
+            @click="handleDayClick(cell.dateStr)"
+            @keydown.enter.self.prevent="handleDayClick(cell.dateStr)"
+            @keydown.space.self.prevent
+            @keyup.space.self.prevent="handleDayClick(cell.dateStr)"
+          >
+            <div class="d-flex flex-wrap align-center ga-1 day-label">
+              <span class="day-number">{{ cell.dayNumber }}</span>
+              <small v-if="cell.events.length">{{ cell.events.length }} 项</small>
+            </div>
+            <button
+              v-for="event in cell.events.slice(0, MAX_EVENTS_PER_CELL)"
+              :key="event.uid"
+              type="button"
+              class="event-chip"
+              :class="[event.type, { mine: event.task }]"
+              :aria-label="eventAriaLabel(event)"
+              :title="event.name"
+              :tabindex="cell.dateStr === focusDay ? 0 : -1"
+              @click.stop="openEvent(event)"
+            >
+              <span v-if="event.cancelled">已取消 · </span
+              ><span v-else-if="event.conflict">冲突 · </span><span v-if="event.task">我的 · </span
+              ><span v-if="event.type === 'event'">{{ event.time || '时段待定' }} · </span
+              >{{ event.name }}
+            </button>
+            <small v-if="cell.events.length > MAX_EVENTS_PER_CELL"
+              >另有 {{ cell.events.length - MAX_EVENTS_PER_CELL }} 项</small
+            >
+          </div>
+        </div>
+      </div>
+      <div v-else :class="listClass">
+        <div v-for="day in mobileDays" :key="day.dateStr" class="week-agenda__day">
+          <v-btn
+            class="day-heading"
+            :variant="day.isSelected ? 'tonal' : 'text'"
+            :color="day.isSelected ? 'primary-darken-1' : undefined"
+            :aria-current="day.isToday ? 'date' : undefined"
+            :aria-pressed="day.isSelected"
+            append-icon="$chevronRight"
+            rounded="0"
+            block
+            @click="handleDayClick(day.dateStr)"
+          >
+            <time :datetime="day.dateStr">
+              {{ formatPublishDate(day.dateStr) }}{{ day.isToday ? ' · 今天' : '' }}
+            </time>
+            <span class="text-body-small">{{ day.events.length }} 项</span>
+          </v-btn>
+          <v-list-item
+            v-for="event in day.events.slice(0, MAX_EVENTS_PER_CELL)"
+            :key="event.uid"
+            tag="button"
+            type="button"
+            class="event-chip w-100 text-start py-2"
+            :class="[event.type, { mine: event.task }]"
+            :aria-label="eventAriaLabel(event)"
+            @click="openEvent(event)"
+          >
+            <span class="d-block text-body-small text-on-surface-variant">
+              <strong v-if="event.cancelled" class="text-warning">已取消 · </strong>
+              <strong v-else-if="event.conflict" class="text-warning">冲突 · </strong>
+              {{ eventLabel(event) }}{{ event.type === 'event' ? ` · ${eventSlot(event)}` : '' }}
+            </span>
+            <span class="text-body-medium">{{ event.name }}</span>
+          </v-list-item>
+          <v-btn
+            v-if="day.events.length > MAX_EVENTS_PER_CELL"
+            variant="text"
+            block
+            :aria-label="`查看${formatPublishDate(day.dateStr)}全部 ${day.events.length} 项日程`"
+            @click="handleDayClick(day.dateStr)"
+            >查看全部 {{ day.events.length }} 项日程</v-btn
+          >
+        </div>
+      </div>
+      <v-divider />
+      <footer class="calendar-export">
+        <div class="d-flex flex-wrap ga-2">
+          <v-btn
+            variant="tonal"
+            prepend-icon="$fileDownload"
+            :disabled="!canExport"
+            :loading="exporting"
+            :aria-label="viewMode === 'week' ? '导出当周日历' : '导出当月日历'"
+            aria-describedby="calendar-export-note"
+            @click="handleExportIcs"
+            >导出 ICS</v-btn
+          >
+          <v-btn variant="text" prepend-icon="$rss" to="/user/feeds">日历订阅</v-btn>
+        </div>
+        <div class="text-body-small text-on-surface-variant">
+          <p id="calendar-export-note">
+            仅导出所选图层{{ layers.personal ? '（含我的安排）' : '' }}，文件不会自动更新。
+          </p>
+          <p v-if="layers.personal">我的安排保存在本设备，网页打开时检查提醒。</p>
+        </div>
+      </footer>
+    </v-card>
+    <v-progress-linear v-if="dayLoading" indeterminate aria-label="加载当日通知" />
+    <AppBanner v-if="dayError" role="alert" type="warning" class="ma-3">
+      {{ dayError }}
+      <template #append><v-btn variant="text" @click="loadSelectedDay">重试</v-btn></template>
+    </AppBanner>
+    <AppBanner v-if="dayPages?.warning" role="status" type="warning" class="ma-3">{{
+      dayPages.warning
+    }}</AppBanner>
+    <v-card tag="section" variant="flat" border rounded="lg" class="selected-panel">
+      <div class="d-flex flex-wrap align-center justify-space-between ga-2 px-4 py-3">
+        <h2 ref="panel" tabindex="-1" class="panel-title">
+          {{ panelDay ? '当日时间轴' : '本周时间轴' }}
+        </h2>
+        <v-btn v-if="viewMode === 'week' && panelDay" variant="tonal" @click="selectedDate = null"
+          >查看整周</v-btn
         >
-          <v-icon size="32" color="grey">$calendarCheck</v-icon>
-          <v-card-subtitle>{{ selectedDateLabel }} 暂无通知</v-card-subtitle>
-        </v-card>
-      </v-expand-transition>
-    </template>
+      </div>
+      <AppBanner v-if="addError" role="alert" type="warning" class="ma-3">{{ addError }}</AppBanner>
+      <p
+        v-if="!timeline.length && !loading && !eventsLoading && !loadError && !eventsError"
+        class="empty-day"
+      >
+        已加载的日程中没有符合条件的安排。
+      </p>
+      <div v-for="day in timeline" :key="day.date">
+        <header class="timeline-date">
+          <h3 class="text-title-medium">
+            <time :datetime="day.date">{{ formatPublishDate(day.date) }}</time>
+          </h3>
+          <span v-if="day.notices" class="text-body-small text-on-surface-variant">
+            {{ day.notices }} 条通知 · {{ day.deadlines }} 项截止
+          </span>
+        </header>
+        <p
+          class="empty-day"
+          v-if="
+            !day.groups.length &&
+            !loading &&
+            !eventsLoading &&
+            !dayLoading &&
+            !loadError &&
+            !dayError &&
+            !eventsError
+          "
+        >
+          已加载的日程中没有当天的安排。
+        </p>
+        <div v-for="group in day.groups" :key="group.title" class="timeline-group">
+          <h4 class="text-label-large text-on-surface-variant">{{ group.title }}</h4>
+          <ol class="timeline" role="list">
+            <li v-for="event in group.items" :key="event.uid" class="timeline-item">
+              <div class="time-slot">
+                <strong v-if="event.time"
+                  >{{ eventSlot(event) }}{{ event.point?.before ? '前' : '' }}</strong
+                >
+                <v-chip size="small" label>{{ eventLabel(event) }}</v-chip>
+              </div>
+              <div class="entry">
+                <p v-if="event.cancelled" class="text-warning font-weight-bold">已取消</p>
+                <p v-else-if="event.conflict" class="text-warning font-weight-bold">
+                  时间冲突 · 与其他活动时段重叠
+                </p>
+                <v-btn variant="text" class="entry-title px-0" @click="openEvent(event)">
+                  {{ event.notice?.title ?? event.name }}
+                </v-btn>
+                <p>
+                  {{
+                    [event.source, event.point?.label, event.point?.audience]
+                      .filter(Boolean)
+                      .join(' · ')
+                  }}
+                </p>
+                <p v-if="event.type === 'event'">
+                  {{
+                    event.session
+                      ? eventLocation(event.session) || '地点待核对'
+                      : event.task?.location || '地点待核对'
+                  }}
+                </p>
+                <p v-if="event.action?.previousDate">
+                  原定 {{ event.action.previousDate }} {{ event.action.previousTime }}，现为
+                  {{ event.start }} {{ event.time }}
+                </p>
+                <p v-if="event.point?.before && !event.time">
+                  {{ event.start }} 前，具体时刻请核对原文。
+                </p>
+                <p v-else-if="event.type === 'deadline' && !event.time">
+                  仅注明截止日，具体时刻请核对原文。
+                </p>
+                <p v-if="event.task" class="font-weight-medium">
+                  我的安排{{ event.personalDate ? ' · 个人截止' : ''
+                  }}{{ event.reminder ? ' · 个人提醒' : ''
+                  }}{{ event.task.proposed ? ' · 时间有变，请核对' : '' }}
+                </p>
+                <p v-if="event.task?.proposed && event.task.deadlines.length">
+                  原定
+                  {{
+                    event.task.deadlines.map((d) => `${d.date} ${d.time}`).join('、')
+                  }}，请在个人安排中核对。
+                </p>
+                <p
+                  v-if="
+                    event.type === 'deadline' &&
+                    event.milestone?.startDate &&
+                    event.milestone.startDate !== event.start
+                  "
+                >
+                  办理开始：{{ event.milestone.startDate }} {{ event.milestone.startTime }}
+                </p>
+                <p v-if="event.task && lateReminder(event.task)">
+                  个人提醒不早于当前期限，请核对是否需要调整。
+                </p>
+                <div class="d-flex flex-wrap ga-2 mt-2">
+                  <v-btn
+                    v-if="event.task"
+                    variant="tonal"
+                    prepend-icon="$pencil"
+                    @click="goToTask(event.task.id)"
+                    >编辑个人安排</v-btn
+                  >
+                  <v-btn
+                    v-else-if="
+                      features.calendar &&
+                      features.dates &&
+                      !event.cancelled &&
+                      (event.action || event.point?.occurrenceId)
+                    "
+                    variant="tonal"
+                    color="primary-darken-1"
+                    prepend-icon="$plus"
+                    :disabled="!!adding"
+                    :loading="adding === event.uid"
+                    @click="addEvent(event)"
+                    >{{ event.type === 'event' ? '加入日历' : '加入待办' }}</v-btn
+                  >
+                  <v-btn
+                    v-if="event.session"
+                    variant="text"
+                    :to="{ path: '/user/feeds', query: { session: event.session.id } }"
+                    >订阅此场</v-btn
+                  >
+                  <v-btn
+                    v-if="event.notice || event.session"
+                    variant="text"
+                    @click="openEvent(event)"
+                    >查看依据{{
+                      event.session && event.session.sources.length > 1
+                        ? `（${event.session.sources.length} 个来源）`
+                        : ''
+                    }}</v-btn
+                  >
+                </div>
+              </div>
+            </li>
+          </ol>
+        </div>
+      </div>
+      <div v-if="dayPages?.nextCursor && !dayError" class="pa-3">
+        <v-btn
+          block
+          variant="tonal"
+          :loading="dayLoading"
+          :disabled="dayLoading"
+          @click="loadSelectedDay"
+          >加载更多当日通知（{{ dayPages.items.length }}/{{ dayPages.total }}）</v-btn
+        >
+      </div>
+    </v-card>
   </div>
 </template>
 
 <style scoped>
 @layer notifai-components {
   .calendar-page {
-    min-height: 100vh;
-    background: rgb(var(--v-theme-background));
-    padding-bottom: 24px;
+    max-width: 90rem;
+    margin-inline: auto;
+    padding-bottom: 16px;
+    overflow-wrap: anywhere;
+    --calendar-line: 1px solid rgba(var(--v-theme-on-surface), 0.13);
   }
-
-  .calendar-wrapper {
-    margin: 0 12px;
-    border-radius: 8px;
-    overflow: hidden;
-    background: rgb(var(--v-theme-surface));
-  }
-
-  /* ---- 自研月网格 ---- */
-  .month-grid {
-    display: block;
-    user-select: none;
-  }
-
-  .month-grid__head,
-  .month-grid__row {
-    display: grid;
-    grid-template-columns: repeat(7, minmax(0, 1fr));
-  }
-
-  .month-grid__head {
-    background: rgb(var(--v-theme-background));
-    border-bottom: 1px solid rgb(var(--v-theme-surface-variant));
-  }
-
-  .month-grid__weekday {
-    font-size: 12px;
+  .calendar-bar-title,
+  .header-title,
+  .panel-title {
+    font-size: 1.25rem;
     font-weight: 600;
-    color: rgb(var(--v-theme-on-surface-variant));
-    padding: 8px 0;
-    text-align: center;
+    line-height: 1.35;
   }
-
-  .month-grid__cell {
-    min-height: 84px;
-    border-right: 1px solid rgb(var(--v-theme-surface-variant));
-    border-bottom: 1px solid rgb(var(--v-theme-surface-variant));
-    padding: 2px;
-    cursor: pointer;
-    outline: none;
-    overflow: hidden;
-    display: flex;
-    flex-direction: column;
+  .calendar-bar-title {
+    font-size: min(1.25rem, 6vw);
   }
-
-  .month-grid__cell:nth-child(7n) {
-    border-right: none;
-  }
-
-  .month-grid__cell--outside {
-    background: rgba(var(--v-theme-surface-variant), 0.45);
-  }
-
-  .month-grid__cell--selected {
-    background: rgba(var(--v-theme-primary), 0.1);
-    box-shadow: inset 0 0 0 2px rgb(var(--v-theme-primary));
-  }
-
-  .month-grid__cell:focus-visible {
-    box-shadow: inset 0 0 0 2px rgb(var(--v-theme-primary));
-  }
-
-  .month-grid__date {
-    width: 24px;
-    height: 24px;
-    margin: 2px 0 2px 2px;
-    font-size: 13px;
-    font-weight: 600;
-    color: rgb(var(--v-theme-on-surface));
-    display: flex;
-    align-items: center;
-    justify-content: center;
-  }
-
-  .month-grid__cell--today .month-grid__date {
-    background: rgb(var(--v-theme-primary));
-    color: rgb(var(--v-theme-on-primary));
-    border-radius: 50%;
-  }
-
-  .month-grid__cell--outside .month-grid__date {
-    color: rgb(var(--v-theme-on-surface));
-    opacity: 1;
-    background: transparent;
-  }
-
-  .month-grid__events {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    min-height: 0;
-    overflow: hidden;
-  }
-
-  .event-chip {
-    width: 100%;
-    min-width: 0;
-    text-transform: none;
-    letter-spacing: normal;
-  }
-  .event-chip :deep(.v-btn__content) {
-    min-width: 0;
-    justify-content: flex-start;
-    overflow: hidden;
-  }
-  .event-chip--deadline {
-    font-weight: 600;
-  }
-
-  /* ---- 头部导航 ---- */
-  .calendar-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 12px 16px;
-    background: rgb(var(--v-theme-surface));
-  }
-
-  .calendar-header__center {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 6px;
-    min-width: 0;
-  }
-
-  .header-title {
-    margin: 0;
-    font-size: 17px;
-    font-weight: 600;
-    min-width: 120px;
-    text-align: center;
-  }
-
-  .mobile-agenda {
-    display: block;
-  }
-
-  /* ---- 周视图：桌面 7 列 ---- */
-  .week-grid__row {
-    display: grid;
-    grid-template-columns: repeat(7, minmax(0, 1fr));
-  }
-
-  .week-grid__day {
-    min-height: 320px;
-    border-right: 1px solid rgb(var(--v-theme-surface-variant));
-    border-bottom: 1px solid rgb(var(--v-theme-surface-variant));
-    padding: 4px;
-    cursor: pointer;
-    outline: none;
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-  }
-
-  .week-grid__day:nth-child(7n) {
-    border-right: none;
-  }
-
-  .week-grid__day--selected {
-    background: rgba(var(--v-theme-primary), 0.1);
-    box-shadow: inset 0 0 0 2px rgb(var(--v-theme-primary));
-  }
-
-  .week-grid__day:focus-visible {
-    box-shadow: inset 0 0 0 2px rgb(var(--v-theme-primary));
-  }
-
-  .week-grid__date {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 4px 6px;
-    border-bottom: 1px solid rgb(var(--v-theme-surface-variant));
-    margin-bottom: 4px;
-  }
-
-  .week-grid__weekday {
-    font-size: 11px;
-    font-weight: 600;
-    color: rgb(var(--v-theme-on-surface-variant));
-  }
-
-  .week-grid__daynum {
-    width: 24px;
-    height: 24px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-size: 13px;
-    font-weight: 600;
-    color: rgb(var(--v-theme-on-surface));
-    border-radius: 50%;
-  }
-
-  .week-grid__daynum--today {
-    background: rgb(var(--v-theme-primary));
-    color: rgb(var(--v-theme-on-primary));
-  }
-
-  .week-grid__events {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    min-height: 0;
-    overflow: hidden;
-  }
-
-  .week-grid__empty {
-    color: rgb(var(--v-theme-on-surface-variant));
-    font-size: 12px;
-    text-align: center;
-    padding: 8px 0;
-  }
-
-  /* ---- 周视图：移动端按天分组列表 ---- */
-  .week-agenda {
-    display: block;
-  }
-
-  .week-agenda__day {
-    border-bottom: 1px solid rgb(var(--v-theme-surface-variant));
-    padding: 8px 12px;
-  }
-
-  .week-agenda__header :deep(.v-btn__content) {
-    justify-content: flex-start;
-    gap: 8px;
-  }
-
-  .week-agenda__empty {
-    color: rgb(var(--v-theme-on-surface-variant));
-    font-size: 12px;
-    padding: 6px 8px;
-  }
-
-  .mobile-agenda-empty {
-    min-height: 160px;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 8px;
-    color: rgb(var(--v-theme-on-surface-variant));
-    font-size: 14px;
-  }
-
-  /* ---- 选中日期面板 ---- */
+  .calendar-wrapper,
   .selected-panel {
-    margin: 8px 12px 0;
-    padding: 12px;
-    background: rgb(var(--v-theme-surface));
-    border-radius: 8px;
-    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
+    margin: 16px;
+    container-type: inline-size;
   }
-
-  .selected-header {
+  .calendar-page :deep(.v-btn:not(.v-btn--icon)) {
+    min-height: 44px;
+    height: auto;
+    max-width: 100%;
+    white-space: normal;
+    padding-block: 8px;
+  }
+  .calendar-page :deep(.v-btn__content) {
+    white-space: inherit;
+    min-width: 0;
+  }
+  .calendar-page :deep(.v-btn--icon) {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .calendar-header,
+  .range-nav,
+  .view-tools,
+  #calendar-filters,
+  .layer-options,
+  .filter-options,
+  .calendar-context,
+  .calendar-export,
+  .timeline-date {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
+    gap: 8px;
+  }
+  .calendar-header,
+  #calendar-filters,
+  .calendar-context,
+  .calendar-export {
     justify-content: space-between;
-    margin-bottom: 8px;
-    padding: 0 4px;
+    padding: 12px 16px;
   }
-
-  .selected-label {
-    font-size: 14px;
+  .range-nav {
+    flex-wrap: nowrap;
+    justify-content: space-between;
+    gap: 4px;
+  }
+  .header-title {
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+    text-wrap: balance;
+  }
+  .view-tools :deep(.v-btn-toggle) {
+    height: auto;
+    min-height: 46px;
+  }
+  .view-tools :deep(.v-btn-toggle .v-btn) {
+    min-width: 3.5rem;
+    padding-inline: 8px;
+  }
+  #calendar-filters {
+    padding-block: 4px 12px;
+    gap: 12px;
+  }
+  .filter-options {
+    flex: 1 1 24rem;
+    justify-content: end;
+  }
+  .role-filter {
+    flex: 0 1 13rem;
+    min-width: 0;
+  }
+  .calendar-context {
+    padding-top: 0;
+    gap: 4px 12px;
+  }
+  .grid-row {
+    display: grid;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+  }
+  .grid-head,
+  .timeline-date {
+    background: rgba(var(--v-theme-on-surface), 0.045);
+    border-block-start: var(--calendar-line);
+    padding-block: 8px;
+  }
+  .grid-head {
+    color: rgb(var(--v-theme-on-surface-variant));
+    font-size: 0.875rem;
+    text-align: center;
+  }
+  .grid-day {
+    min-height: 76px;
+    border-block-start: var(--calendar-line);
+    padding: 5px;
+    cursor: pointer;
+    font-variant-numeric: tabular-nums;
+  }
+  .grid-day + .grid-day {
+    border-inline-start: var(--calendar-line);
+  }
+  .grid-day.outside {
+    background: rgba(var(--v-theme-on-surface), 0.035);
+    color: rgb(var(--v-theme-on-surface-variant));
+  }
+  .grid-day.selected {
+    background: rgba(var(--v-theme-primary), 0.06);
+    box-shadow: inset 0 0 0 2px rgb(var(--v-theme-primary));
+  }
+  .grid-day small {
+    font-size: 0.75rem;
+    color: rgb(var(--v-theme-on-surface-variant));
+    padding-inline: 4px;
+  }
+  .day-label {
+    justify-content: space-between;
+  }
+  .day-number {
+    display: grid;
+    place-content: center;
+    min-width: 1.875rem;
+    min-height: 1.875rem;
+    width: fit-content;
+    font-size: 0.9375rem;
+    font-weight: 500;
+  }
+  [aria-current='date'] .day-number {
+    background: rgb(var(--v-theme-primary));
+    color: rgb(var(--v-theme-on-primary));
+    border-radius: 999px;
+  }
+  .grid-day .event-chip {
+    width: 100%;
+    min-height: 44px;
+    text-align: start;
+    border: 0;
+    padding: 4px 8px;
+    margin-top: 4px;
+    font-size: 0.875rem;
+    border-radius: 6px;
+    background: rgba(var(--v-theme-on-surface), 0.06);
+    color: rgb(var(--v-theme-on-surface));
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    overflow: hidden;
+    cursor: pointer;
+  }
+  .grid-day .event-chip.deadline {
     font-weight: 600;
+    border-inline-start: 3px solid rgb(var(--v-theme-on-surface-variant));
   }
-
-  .selected-list {
-    background: transparent;
+  .grid-day .event-chip.mine,
+  .week-agenda__day .event-chip.mine {
+    border-inline-start: 3px solid rgb(var(--v-theme-primary));
   }
-
-  .selected-item {
-    margin-bottom: 2px;
+  .week-agenda__day,
+  .week-agenda__day .event-chip + .event-chip {
+    border-block-start: var(--calendar-line);
   }
-
-  .source-bar {
-    width: 3px;
-    height: 28px;
-    border-radius: 2px;
-    margin-right: 8px;
-    flex-shrink: 0;
+  .day-heading {
+    font-size: 1rem;
+    font-weight: 600;
+    text-align: start;
   }
-
-  /* ---- 移动端适配 ---- */
+  .day-heading :deep(.v-btn__content) {
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+    width: 100%;
+  }
+  .week-agenda__day .event-chip {
+    min-height: 44px;
+    color: rgb(var(--v-theme-on-surface));
+    white-space: normal;
+  }
+  .grid-day:focus-visible,
+  .calendar-page button:focus-visible {
+    outline: 3px solid rgb(var(--v-theme-primary));
+    outline-offset: -3px;
+  }
+  .calendar-page :is(button, a, [tabindex]) {
+    scroll-margin-block: 96px;
+  }
+  .timeline-date {
+    padding-inline: 16px;
+    gap: 4px 12px;
+  }
+  .empty-day {
+    padding: 20px 16px;
+    font-size: 0.875rem;
+    color: rgb(var(--v-theme-on-surface-variant));
+  }
+  .timeline-group {
+    padding: 16px;
+  }
+  .timeline-group + .timeline-group {
+    border-top: var(--calendar-line);
+  }
+  .timeline {
+    list-style: none;
+    padding: 0;
+  }
+  .timeline-item {
+    position: relative;
+    display: grid;
+    grid-template-columns: 10rem minmax(0, 1fr);
+    gap: 4px 16px;
+    padding: 12px 0 12px 20px;
+    margin-inline-start: 4px;
+    border-inline-start: var(--calendar-line);
+  }
+  .timeline-item::before {
+    content: '';
+    position: absolute;
+    top: 22px;
+    inset-inline-start: -5px;
+    width: 9px;
+    height: 9px;
+    background: rgb(var(--v-theme-on-surface-variant));
+    border-radius: 50%;
+  }
+  .time-slot {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+    align-content: flex-start;
+    align-items: center;
+    font-variant-numeric: tabular-nums;
+    padding-block-start: 2px;
+  }
+  .time-slot strong {
+    flex-basis: 100%;
+  }
+  .entry-title {
+    font-size: 1rem;
+    font-weight: 600;
+    text-align: start;
+    justify-content: start;
+  }
+  .entry-title :deep(.v-btn__content) {
+    display: block;
+    overflow-wrap: anywhere;
+  }
+  .entry p {
+    color: rgb(var(--v-theme-on-surface-variant));
+    font-size: 0.875rem;
+    margin-block-start: 4px;
+  }
+  @media (hover: hover) {
+    .grid-day:not(.selected):hover,
+    .grid-day .event-chip:hover {
+      background: rgba(var(--v-theme-on-surface), 0.1);
+    }
+    .entry-title:hover {
+      text-decoration: underline;
+    }
+  }
   @media (max-width: 600px) {
-    .calendar-wrapper {
-      margin: 0 8px;
-    }
-
-    .calendar-header {
-      justify-content: space-between;
-      padding: 10px 8px;
-    }
-
+    .calendar-wrapper,
     .selected-panel {
-      margin-inline: 8px;
+      margin: 12px 8px;
+    }
+  }
+  @container (max-width: 42rem) {
+    .range-nav,
+    .view-tools,
+    .layer-options {
+      width: 100%;
+      justify-content: space-between;
+    }
+    .filter-options {
+      justify-content: start;
+    }
+    .role-filter {
+      flex: 1 1 11rem;
+    }
+  }
+  @container (max-width: 30rem) {
+    .layer-options {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
+    }
+    .view-tools :deep(.v-btn-toggle .v-btn) {
+      min-width: max(44px, 2rem);
+    }
+    .timeline-item {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .time-slot strong {
+      flex-basis: auto;
     }
   }
 }

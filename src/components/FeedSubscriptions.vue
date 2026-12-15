@@ -8,11 +8,26 @@ import {
 import { useSourceCatalog } from '../composables/useSourceCatalog'
 import { useSaved } from '../discovery/saved'
 import { usePrivateCalendar } from '../discovery/usePrivateCalendar'
-import { kinds, scopes, publicLinks, type FeedOptions, type Scope } from '../discovery/feeds'
+import {
+  kinds,
+  scopes,
+  publicLinks,
+  publicPreview,
+  type FeedOptions,
+  type Scope,
+} from '../discovery/feeds'
+import { useCampusPreferences, type SavedRule } from '../composables/useCampusPreferences'
+import { useUserSettingsStore } from '../stores/userSettings'
+import { describe as describeRule, publicSearch } from '../discovery/rules'
+import { features } from '../schedule/features'
+import EventSubscriptions from './EventSubscriptions.vue'
 import { displayTime } from '../discovery/sources'
 import type { Search } from '../discovery/api'
 
-const props = defineProps<{ sourceId?: string }>()
+const props = defineProps<{ sourceId?: string; session?: unknown }>()
+const showEvents = features.calendar && features.events
+const { searches, removeSearch, error: searchError, syncEnabled } = useCampusPreferences()
+const settings = useUserSettingsStore()
 const { sourceItems } = useSourceCatalog()
 const { owner, saved, update, message: localMessage, refresh } = useSaved()
 const { feeds, error, pending, message, issued, manual, copy, forget, run, reload } =
@@ -40,13 +55,13 @@ const sourceOptions = computed(() => [{ id: '', name: '全部来源' }, ...sourc
 const categories = [{ key: '', name: '全部分类' }, ...NOTICE_CATEGORY_DEFINITIONS]
 const links = computed(() => {
   try {
-    return publicLinks(options)
+    return { urls: publicLinks(options), preview: publicPreview(options) }
   } catch {
     return null
   }
 })
 watch(
-  [owner, () => props.sourceId],
+  [owner, () => props.sourceId, () => props.session],
   () => {
     Object.assign(options, {
       source: props.sourceId ?? '',
@@ -56,6 +71,7 @@ watch(
       days: 30,
     })
     scope.value = 'starred'
+    forget()
     note.value = confirmId.value = copied.value = ''
   },
   { immediate: true, flush: 'sync' },
@@ -88,8 +104,28 @@ function describe(search: Search) {
     .join(' · ')
 }
 function apply(search: Search) {
-  Object.assign(options, { keyword: search.q, source: search.sourceId, category: search.category })
+  const { query } = publicSearch(
+    'notices',
+    { keyword: search.q, audience: search.audience },
+    false,
+    settings.blacklistKeywords,
+  )
+  Object.assign(options, {
+    keyword: query.keyword ?? '',
+    source: search.sourceId,
+    category: search.category,
+  })
   note.value = '仅带入来源、分类和字面关键词，不含智能检索、对象、文体及日期条件。'
+}
+function applyRule(rule: SavedRule) {
+  const { query } = publicSearch('notices', rule.query, false, settings.blacklistKeywords)
+  Object.assign(options, {
+    keyword: query.keyword ?? '',
+    source: query.sourceId ?? '',
+    category: '',
+  })
+  note.value =
+    '仅带入可公开的字面关键词和来源。对象、屏蔽词、活动分类及时间条件不会同步，请核对下方公开范围。'
 }
 async function copyPublic(url: string) {
   const current = links.value
@@ -102,18 +138,47 @@ async function copyPublic(url: string) {
 }
 </script>
 <template>
+  <EventSubscriptions v-if="showEvents && session !== undefined" :session="session" />
+  <p v-else-if="session !== undefined" role="alert" class="mb-3">
+    活动日程订阅暂不可用，以下通知订阅不包含开场时间。
+  </p>
   <v-card class="mb-4 feeds">
-    <v-card-title tag="h2">智能订阅</v-card-title>
+    <v-card-title tag="h2">已保存的搜索</v-card-title>
     <v-divider />
     <v-card-text>
       <p>
-        {{
-          owner === 'guest' ? '访客' : '当前账号'
-        }}的搜索条件仅保存在本机。打开订阅时重新检索，不在后台推送。
+        {{ owner === 'guest' ? '访客' : '当前账号' }}的搜索在打开时重新检索，不在后台推送。{{
+          syncEnabled ? '已启用发现偏好同步，旧版搜索仍仅保存在本机。' : '搜索条件仅保存在本机。'
+        }}
       </p>
       <v-btn class="my-2" variant="tonal" color="primary" to="/discover">前往校园发现</v-btn>
       <p v-if="!owner">账号状态未确认，暂不显示本机订阅。</p>
-      <p v-else-if="!saved.length && !localMessage">暂无保存的搜索。</p>
+      <p v-else-if="!saved.length && !searches.length && !localMessage">暂无保存的搜索。</p>
+      <p v-if="searchError" role="alert">{{ searchError }}</p>
+      <div v-for="rule in searches" :key="rule.id" class="py-2">
+        <RouterLink
+          :to="{ path: '/discover', query: { rule: rule.id } }"
+          class="text-title-medium text-primary-darken-1"
+          >{{ rule.label }}</RouterLink
+        >
+        <p v-if="rule.weekday">每周{{ '一二三四五六日'[rule.weekday - 1] }} · 打开时更新</p>
+        <p>
+          {{
+            describeRule(rule.query)
+              .map((row) => row.label)
+              .join(' · ')
+          }}
+        </p>
+        <v-btn
+          v-if="rule.query.keyword || rule.query.sourceId"
+          variant="text"
+          @click="applyRule(rule)"
+          >带入订阅链接</v-btn
+        >
+        <v-btn variant="text" :aria-label="'移除订阅 ' + rule.label" @click="removeSearch(rule.id)"
+          >移除</v-btn
+        >
+      </div>
       <div v-for="item in saved" :key="item.id" class="py-2">
         <RouterLink
           :to="{ path: '/discover', query: { saved: item.id } }"
@@ -133,8 +198,8 @@ async function copyPublic(url: string) {
       <v-divider class="my-4" />
       <h3 class="text-title-medium mb-2">公开订阅链接</h3>
       <p>
-        任何人可读取，链接会包含筛选词。Atom 提供最新通知，ICS
-        提供发布或截止日期，不代表实际活动时间。
+        任何人可读取链接里的筛选词，请勿填写个人信息。Atom 提供最新通知，ICS
+        提供发布或截止日期，不代表实际开场。订阅刷新频率由客户端决定；直接下载的文件不会自动更新。
       </p>
       <p v-if="note" class="mt-2" role="status">{{ note }}</p>
       <div class="fields my-4">
@@ -177,7 +242,19 @@ async function copyPublic(url: string) {
       </div>
       <p v-if="!links" role="alert">请检查服务地址、来源、关键词长度和日历天数。</p>
       <div v-else class="d-flex flex-wrap align-center ga-3">
-        <template v-for="(url, format) in links" :key="format">
+        <div class="rounded-lg border pa-3 w-100">
+          <strong>公开范围预览</strong>
+          <p>
+            {{ links.preview.source ? sourceName(links.preview.source) : '全部来源' }} ·
+            {{
+              links.preview.category ? getNoticeCategoryName(links.preview.category) : '全部分类'
+            }}
+            · {{ links.preview.keyword ? `关键词「${links.preview.keyword}」` : '不限关键词' }}
+          </p>
+          <p>仅 ICS：{{ links.preview.calendar }}</p>
+          <p>不附带账号身份、屏蔽词、个人安排或备注。</p>
+        </div>
+        <template v-for="(url, format) in links.urls" :key="format">
           <a :href="url" target="_blank" rel="noopener noreferrer" class="text-primary-darken-1">{{
             format === 'atom' ? 'Atom 订阅' : 'ICS 日历'
           }}</a>
@@ -208,12 +285,7 @@ async function copyPublic(url: string) {
             @click="run({ type: 'create', scope, options })"
             >创建私有日历</v-btn
           >
-          <v-btn
-            variant="text"
-            :disabled="pending"
-            @click="refreshList"
-            >刷新列表</v-btn
-          >
+          <v-btn variant="text" :disabled="pending" @click="refreshList">刷新列表</v-btn>
         </div>
         <p v-if="error" role="alert" class="text-error">{{ error }}</p>
         <p role="status">{{ pending ? '正在处理…' : message }}</p>
@@ -250,13 +322,8 @@ async function copyPublic(url: string) {
           </p>
           <p>创建于 {{ displayTime(feed.createdAt) }} · 到期 {{ displayTime(feed.expiresAt) }}</p>
           <template v-if="confirmId === feed.id">
-            <p>撤销会使此链接永久失效。</p>
-            <v-btn
-              color="error"
-              :disabled="pending"
-              @click="revoke(feed.id)"
-              >确认撤销</v-btn
-            >
+            <p>撤销会使此链接永久失效，无法删除已下载的内容。请另行移除客户端中的旧副本。</p>
+            <v-btn color="error" :disabled="pending" @click="revoke(feed.id)">确认撤销</v-btn>
             <v-btn variant="text" @click="confirmId = ''">取消</v-btn>
           </template>
           <v-btn
@@ -271,6 +338,7 @@ async function copyPublic(url: string) {
       </template>
     </v-card-text>
   </v-card>
+  <EventSubscriptions v-if="showEvents && session === undefined" />
 </template>
 <style scoped>
 .feeds {

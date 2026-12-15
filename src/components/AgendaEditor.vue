@@ -1,9 +1,12 @@
 <script setup lang="ts">
-import { ref, shallowRef, toRaw, useId, watch } from 'vue'
+import { computed, ref, shallowRef, toRaw, useId, watch } from 'vue'
 import { useAgenda } from '../composables/useAgenda'
 import { useSnackbar } from '../composables/useSnackbar'
 import {
+  activeDates,
+  automaticReminder,
   dateSummary,
+  lateReminder,
   exportTasks,
   localMinute,
   newTask,
@@ -23,6 +26,15 @@ const draft = ref<AgendaTask>()
 const material = ref('')
 const feedback = ref('')
 const confirmDelete = ref(false)
+const canConfirm = computed(() => {
+  const task = draft.value
+  if (!task || task.cancelled || task.proposed || !task.deadlines.length) return false
+  return (
+    task.deadlines.some(
+      (p) => !p.verification || p.verification === 'legacy' || p.verification === 'inferred',
+    ) && task.deadlines.every((p) => p.verification !== 'conflict' && p.verification !== 'unknown')
+  )
+})
 let owner: string | null
 
 function edit(task?: AgendaTask) {
@@ -41,6 +53,55 @@ function close() {
   original.value = undefined
 }
 watch(() => agenda.scope, close, { flush: 'sync' })
+// A foreground check may finish while the dialog is open. Bring only server-owned fields
+// into the draft. A concurrent personal edit in another tab is still rejected on save.
+watch(
+  () => agenda.snapshot.tasks,
+  (tasks) => {
+    const saved = original.value
+    const form = draft.value
+    if (!saved || !form) return
+    const current = tasks.find((task) => task.id === saved.id)
+    if (!current || current === saved) return
+    const personal = (task: AgendaTask) =>
+      JSON.stringify([
+        task.title,
+        task.type,
+        task.important,
+        task.hidden,
+        task.completedAt,
+        task.notes,
+        task.materials,
+        task.personalDate,
+        task.snoozedUntil,
+        task.remindAt,
+        task.autoRemind,
+      ])
+    if (personal(current) !== personal(saved)) return
+    if (current.notifiedAt !== saved.notifiedAt) form.notifiedAt = current.notifiedAt
+    if (
+      current.version !== saved.version ||
+      current.cancelled !== saved.cancelled ||
+      JSON.stringify(current.proposed) !== JSON.stringify(saved.proposed)
+    ) {
+      Object.assign(form, {
+        proposed: current.proposed,
+        deadlines: current.deadlines,
+        version: current.version,
+        cancelled: current.cancelled,
+        changeReason: current.changeReason,
+        location: current.location,
+        originUrl: current.originUrl,
+        personalConfirm: current.personalConfirm,
+      })
+    } else if (
+      current.personalConfirm !== saved.personalConfirm ||
+      JSON.stringify(current.deadlines) !== JSON.stringify(saved.deadlines)
+    )
+      return
+    original.value = current
+  },
+)
 defineExpose({ edit, close })
 
 function addMaterial() {
@@ -59,6 +120,7 @@ function acceptDates() {
   if (!draft.value?.proposed) return
   draft.value.deadlines = draft.value.proposed
   draft.value.proposed = null
+  draft.value.personalConfirm = false
 }
 function save() {
   const task = draft.value
@@ -112,18 +174,33 @@ function remove() {
         <v-btn type="button" variant="text" icon="$close" aria-label="取消编辑" @click="close" />
       </v-card-title>
       <v-card-text class="d-flex flex-column ga-4">
-        <AppBanner v-if="draft.proposed" type="warning">
-          <strong>通知截止时间有变</strong>
+        <AppBanner v-if="draft.cancelled" type="warning" role="status">
+          <strong>{{ draft.changeReason }} · 提醒已停止</strong>
+          <p>{{ draft.source }} · 原安排：{{ dateSummary(draft.deadlines) }}</p>
+          <p v-if="draft.proposed?.length">最新依据：{{ draft.proposed[0].evidence }}</p>
+          <p>个人设置、材料和备注仍保存在本机。</p>
+        </AppBanner>
+        <AppBanner v-else-if="draft.proposed" type="warning" role="status">
+          <strong>{{ draft.source }} · 安排有变</strong>
           <p>原安排：{{ dateSummary(draft.deadlines) }}</p>
           <p>新日期：{{ dateSummary(draft.proposed) }}</p>
-          <p>采用后请核对个人截止和提醒，保存后生效。</p>
-          <v-btn type="button" variant="tonal" @click="acceptDates">采用新日期</v-btn>
+          <p v-for="point in draft.proposed" :key="point.occurrenceId ?? point.label">
+            {{ point.evidence }} {{ point.reason }}
+          </p>
+          <p>旧日期不再提醒。仅按已核实的新时间计算自动提醒，自定义时间不会改动。</p>
+          <v-btn
+            v-if="!draft.actionId || draft.proposed.length"
+            type="button"
+            variant="tonal"
+            @click="acceptDates"
+            >采用新日期</v-btn
+          >
         </AppBanner>
         <v-text-field
           v-model="draft.title"
           required
           label="事项名称"
-          maxlength="500"
+          maxlength="800"
           hide-details="auto"
         />
         <div class="d-flex flex-wrap align-center ga-3">
@@ -144,6 +221,25 @@ function remove() {
         </div>
         <section v-if="draft.noticeId" aria-label="通知信息">
           <h3 class="text-title-medium">{{ draft.source }} · 通知安排</h3>
+          <p v-if="draft.location">{{ draft.location }}</p>
+          <p v-if="draft.version">原文版本 {{ draft.version }} · 时间均为北京时间</p>
+          <v-btn
+            v-if="draft.originUrl"
+            :href="draft.originUrl"
+            variant="text"
+            target="_blank"
+            rel="noopener noreferrer"
+            >查看原文</v-btn
+          >
+          <v-btn
+            :to="{
+              name: 'Detail',
+              params: { id: draft.noticeId },
+              query: { session: draft.sessionId, action: draft.actionId },
+            }"
+            variant="text"
+            >通知详情与附件</v-btn
+          >
           <p v-for="action in draft.actions" :key="action">{{ action }}</p>
           <p v-if="!draft.deadlines.length">暂无明确截止日期，可手动设置个人截止。</p>
           <div
@@ -151,14 +247,27 @@ function remove() {
             :key="point.occurrenceId ?? index"
             class="mt-2"
           >
-            <strong>{{ point.date }} {{ point.time }} · {{ point.label }}</strong>
-            <p v-if="point.audience">适用：{{ point.audience }}</p>
+            <strong>{{ dateSummary([point]) }}</strong>
+            <p v-if="!point.time">具体时刻请核对原文</p>
+            <p v-if="point.capacityLimited">额满即止，余量请查主办方。</p>
+            <p v-if="point.reason">{{ point.reason }}</p>
+            <p v-if="!point.verification || point.verification === 'legacy'">旧版日期，待核对</p>
+            <p v-else-if="point.verification === 'inferred'">日期来自推断，非公开核验结果。</p>
+            <p v-else-if="point.verification === 'conflict' || point.verification === 'unknown'">
+              时间待核对，相关提醒暂停。
+            </p>
             <details v-if="point.evidence">
               <summary>查看原文依据</summary>
               {{ point.evidence }}
             </details>
           </div>
           <p class="text-body-small mt-2">日期和材料可能来自自动分析，请以通知原文为准。</p>
+          <v-checkbox
+            v-if="canConfirm"
+            v-model="draft.personalConfirm"
+            hide-details
+            label="我已核对原文，确认以上日期（仅用于本机，不开启自动提醒）"
+          />
         </section>
         <v-text-field
           v-model="draft.personalDate"
@@ -168,6 +277,22 @@ function remove() {
           max="2100-12-31"
           hide-details="auto"
         />
+        <section v-if="draft.actionId && !draft.cancelled" aria-label="自动提醒">
+          <template v-if="activeDates(draft).length && !draft.personalConfirm">
+            <v-checkbox v-model="draft.autoRemind" label="跟随原文时间自动提醒" hide-details />
+            <p v-if="automaticReminder(draft)" class="text-body-small">
+              {{
+                draft.actionKind === 'event' && activeDates(draft)[0]?.time
+                  ? '开场前 1 小时'
+                  : '提前 1 天（无时刻时按前一天北京时间 09:00 提醒）'
+              }}：
+              {{
+                automaticReminder(draft).replace('T', ' ')
+              }}（本地时间）。填写自定义时间将替代自动提醒。
+            </p>
+          </template>
+          <p v-else-if="!activeDates(draft).length">日期未核实，相关提醒已暂停。</p>
+        </section>
         <v-text-field
           v-model="draft.remindAt"
           type="datetime-local"
@@ -175,18 +300,25 @@ function remove() {
           min="2000-01-01T00:00"
           max="2100-12-31T23:59"
           hide-details="auto"
-          @update:model-value="draft.snoozedUntil = ''"
+          :disabled="draft.cancelled"
         />
         <v-text-field
           v-model="draft.snoozedUntil"
           type="datetime-local"
           label="稍后处理至（优先于提醒）"
+          :disabled="draft.cancelled"
           min="2000-01-01T00:00"
           max="2100-12-31T23:59"
           hide-details="auto"
         />
+        <AppBanner v-if="lateReminder(draft)" type="warning" role="status">
+          个人提醒不早于{{
+            draft.actionKind === 'event' ? '开场' : '截止'
+          }}时间，请调整。原值会保留。
+        </AppBanner>
         <p class="text-body-small">
-          仅在网页打开期间检查提醒，关闭后不会推送。清空时间可取消提醒；完成或隐藏后暂停提醒。
+          保存在本设备，网页打开时检查提醒。没有通知权限时仍有页内提示。完成或隐藏后暂停提醒。
+          导出的是一次性日历文件，文件不会自动更新。
         </p>
         <section aria-label="材料清单">
           <div class="d-flex align-center flex-wrap">
@@ -255,7 +387,7 @@ function remove() {
         </AppBanner>
       </v-card-text>
       <p v-if="feedback" role="status" class="px-5">{{ feedback }}</p>
-      <v-card-actions>
+      <v-card-actions class="flex-wrap">
         <v-spacer />
         <v-btn type="button" @click="close">取消</v-btn>
         <v-btn type="submit" variant="flat" color="primary" :disabled="!agenda.ready"
@@ -271,6 +403,19 @@ function remove() {
   .task-form {
     overflow-wrap: anywhere;
   }
+  .task-form :deep(.v-btn:not(.v-btn--icon)) {
+    max-width: 100%;
+    min-height: 44px;
+    height: auto;
+    white-space: normal;
+    padding-block: 0.5rem;
+  }
+  .task-form :deep(.v-btn__content) {
+    white-space: inherit;
+  }
+  .task-form :deep(input) {
+    min-width: 0;
+  }
   .task-form :deep(.v-input) {
     min-width: 0;
     flex-shrink: 0;
@@ -279,7 +424,8 @@ function remove() {
     flex-shrink: 1;
   }
   .task-type {
-    flex-basis: 10rem;
+    flex-basis: min(10rem, 100%);
+    max-width: 100%;
   }
   summary {
     cursor: pointer;

@@ -5,6 +5,8 @@ export type NoticeAnalysisStatus =
 
 /** 已核实的截止阶段。occurrenceId 只在本通知内标识阶段，不用于路由。 */
 export interface DeadlineOccurrence {
+  before?: boolean
+  sessionId?: string | null
   occurrenceId: string
   label: string
   date: string
@@ -16,6 +18,7 @@ export interface DeadlineOccurrence {
 export interface NoticeItem {
   id: string // 通知唯一MD5/ID
   canonicalId?: string | null
+  activityPreview?: boolean
   sourceId?: string
   revision?: number | null
   metadataUpdatedAt?: string | null
@@ -219,6 +222,8 @@ export interface CalendarListResponse {
 
 /** 即将截止轻量视图条目（GET /notices/deadlines） */
 export interface DeadlineItem {
+  before?: boolean
+  sessionId?: string | null
   sourceId?: string
   id: string
   title: string

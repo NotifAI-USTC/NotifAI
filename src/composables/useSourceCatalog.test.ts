@@ -1,6 +1,7 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { SOURCE_CATALOG_FALLBACK } from '../types/notice'
+import { useUserSettingsStore } from '../stores/userSettings'
 
 const mocks = vi.hoisted(() => ({
   fetchSources: vi.fn(),
@@ -109,6 +110,40 @@ describe('useSourceCatalog', () => {
     vi.advanceTimersByTime(1)
     await catalog.loadSources()
     expect(catalog.sourceItems.value[0]?.noticeCount).toBe(21)
+  })
+
+  it('keeps the fallback selection and its stable ID through timeout and retry', async () => {
+    vi.useFakeTimers()
+    setActivePinia(createPinia())
+    const catalog = useSourceCatalog()
+    const store = useUserSettingsStore()
+    store.completeOnboarding({
+      identity: 'custom',
+      channels: ['教务处'],
+      categories: [],
+      keywords: ['招生'],
+    })
+    const pending = Promise.withResolvers<never>()
+    mocks.fetchSources
+      .mockImplementationOnce((signal: AbortSignal) => {
+        signal.addEventListener('abort', () =>
+          pending.reject(new DOMException('cancelled', 'AbortError')),
+        )
+        return pending.promise
+      })
+      .mockResolvedValueOnce([
+        { id: 'teach', name: '本科教务处', group: '校级部门', noticeCount: 3 },
+      ])
+    const attempt = catalog.loadSources()
+    await vi.advanceTimersByTimeAsync(6000)
+    await expect(attempt).resolves.toBe(false)
+    expect(catalog.error.value).toContain('超时')
+    expect(catalog.sourceItems.value).toEqual(SOURCE_CATALOG_FALLBACK)
+    expect(store.subscribedDepts).toEqual(['教务处'])
+    await expect(catalog.loadSources(true)).resolves.toBe(true)
+    expect(catalog.error.value).toBe('')
+    expect(store.subscribedDepts).toEqual(['本科教务处'])
+    expect(store.blacklistKeywords).toEqual(['招生'])
   })
 
   it('does not refetch a fresh source snapshot on every page mount', async () => {

@@ -137,6 +137,35 @@ describe('Subscription category preferences', () => {
     expect(wrapper.text()).toContain('微尺度研究中心')
   })
 
+  it('keeps stars separate from subscriptions through a directory retry and rename', async () => {
+    mocks.fetchSources.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce([
+      { id: 'teach', name: '教务部门', group: '校级部门', noticeCount: 3 },
+      { id: 'lib', name: '图书馆', group: '其他', noticeCount: 8 },
+    ])
+    const wrapper = shallowMount(Subscription, { global: { plugins: [createPinia()], stubs } })
+    await flushPromises()
+    const store = useUserSettingsStore()
+    store.completeOnboarding({
+      identity: 'custom',
+      channels: ['图书馆'],
+      categories: [],
+      keywords: [],
+    })
+    await wrapper.get('[aria-label="星标教务处"]').trigger('click')
+    expect(store.subscribedDepts).toEqual(['图书馆'])
+    await wrapper.get('[aria-label="重试加载来源列表"]').trigger('click')
+    await flushPromises()
+    const star = wrapper.get('[aria-label="星标教务部门"]')
+    expect(star.attributes('aria-pressed')).toBe('true')
+    await star.trigger('click')
+    expect(star.attributes('aria-pressed')).toBe('false')
+    expect(store.subscribedDepts).toEqual(['图书馆'])
+    const followAll = wrapper.findAll('button').find((button) => button.text() === '关注全部来源')
+    await followAll?.trigger('click')
+    expect(store.isSubscribed('教务部门')).toBe(true)
+    expect(store.subscriptionMode).toBe('all')
+  })
+
   it('does not render a source feed without a source identifier', async () => {
     mocks.fetchSources.mockResolvedValue([{ name: '教务处', group: '校级部门', noticeCount: 10 }])
     const wrapper = shallowMount(Subscription, {

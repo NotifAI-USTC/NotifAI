@@ -1326,6 +1326,19 @@ export const useUserSettingsStore = defineStore('userSettings', () => {
     persist()
   }
 
+  function subscribeAllSources(): void {
+    if (
+      !scopeReady.value ||
+      awaitingCloud ||
+      account.transitioning ||
+      subscriptionMode.value === 'all'
+    )
+      return
+    subscriptionMode.value = 'all'
+    subscribedDepts.value = []
+    persist()
+  }
+
   function toggleCategory(category: NoticeCategoryKey): void {
     if (stageTheme.value || !isNoticeCategoryKey(category)) return
     if (categoryMode.value === 'all') {
@@ -1807,6 +1820,7 @@ export const useUserSettingsStore = defineStore('userSettings', () => {
     registerSources,
     replaceAvailableSources,
     toggleDepartment,
+    subscribeAllSources,
     toggleCategory,
     subscribeAllCategories,
     addKeyword,

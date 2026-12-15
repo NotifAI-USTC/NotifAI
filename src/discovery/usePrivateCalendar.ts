@@ -64,7 +64,7 @@ export function usePrivateCalendar(owner: Readonly<Ref<string | null>>) {
         if (signal.aborted) return
         if (issued.value === action.id) forget()
         feeds.value = feeds.value?.filter((item) => item.id !== action.id)
-        message.value = '已撤销，原链接不再可用。'
+        message.value = '已撤销，旧链接不再返回新数据。请从日历客户端移除旧订阅和已导入的副本。'
       } else {
         const items = await listFeeds(id, signal)
         if (signal.aborted) return

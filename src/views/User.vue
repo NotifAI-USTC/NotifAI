@@ -3,7 +3,6 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAccountStore } from '../stores/account'
 import { useUserSettingsStore } from '../stores/userSettings'
-import type { DarkMode } from '../stores/userSettings'
 import {
   getNotificationPermission,
   requestNotificationPermission,
@@ -128,103 +127,179 @@ async function restartOnboarding(): Promise<void> {
 <template>
   <div class="user-page">
     <h1 class="sr-only">个人中心</h1>
-    <v-app-bar color="surface" elevation="1">
+    <v-app-bar color="surface" elevation="0" border="b">
       <v-app-bar-title>个人中心</v-app-bar-title>
     </v-app-bar>
 
-    <v-container max-width="920">
-      <v-card class="mb-4" flat border rounded="lg">
-        <v-list-item class="pa-4" lines="two">
-          <template #prepend>
-            <v-avatar color="primary" variant="tonal" size="52" icon="$school" />
-          </template>
-          <v-list-item-title class="text-title-large font-weight-bold text-wrap">{{
-            account.user?.displayName ?? '科大新同学'
-          }}</v-list-item-title>
-          <v-list-item-subtitle>{{
-            account.user ? '已登录' : '游客 · 偏好仅保存在本机'
-          }}</v-list-item-subtitle>
-          <template #append>
-            <v-btn
-              v-if="!account.user"
-              color="primary"
-              variant="flat"
-              @click="account.loginDialogOpen = true"
-              >登录</v-btn
-            >
-          </template>
-        </v-list-item>
-        <v-divider />
-        <div class="d-flex flex-wrap align-center justify-space-between ga-3 pa-4">
-          <span class="text-title-small">外观</span>
-          <v-btn-toggle
-            :model-value="store.darkMode"
-            @update:model-value="store.setDarkMode($event as DarkMode)"
-            mandatory
-            aria-label="深色模式"
-            variant="tonal"
+    <v-container fluid max-width="1160" class="settings">
+      <v-card
+        variant="flat"
+        border
+        rounded="lg"
+        class="d-flex flex-wrap align-center ga-4 pa-4 mb-4"
+      >
+        <div class="identity d-flex flex-wrap align-center ga-3">
+          <v-avatar color="surface-variant" size="48" icon="$school" />
+          <div class="identity-text">
+            <h2 class="text-title-large font-weight-bold">
+              {{ account.user?.displayName ?? '科大新同学' }}
+            </h2>
+            <p class="text-body-medium text-on-surface-variant">
+              {{ account.user ? '已登录' : '游客 · 偏好仅保存在本机' }}
+            </p>
+          </div>
+          <v-btn
+            v-if="!account.user"
             color="primary"
-            rounded="xl"
-            density="comfortable"
+            variant="flat"
+            min-height="44"
+            aria-haspopup="dialog"
+            @click="account.loginDialogOpen = true"
+            >登录</v-btn
           >
-            <v-btn
-              v-for="mode in appearances"
-              :key="mode.value"
-              :value="mode.value"
-              class="px-3"
-              :aria-pressed="store.darkMode === mode.value"
-            >
-              <v-icon :icon="mode.icon" start class="d-none d-sm-inline-flex" />{{ mode.label }}
-            </v-btn>
-          </v-btn-toggle>
+        </div>
+        <div
+          class="appearance d-flex flex-wrap align-center ga-2"
+          role="group"
+          aria-label="深色模式"
+        >
+          <span class="text-title-small me-1">外观</span>
+          <v-btn
+            v-for="mode in appearances"
+            :key="mode.value"
+            :prepend-icon="mode.icon"
+            :variant="store.darkMode === mode.value ? 'tonal' : 'text'"
+            :color="store.darkMode === mode.value ? 'primary' : undefined"
+            :aria-pressed="store.darkMode === mode.value"
+            min-height="44"
+            class="px-3"
+            @click="store.setDarkMode(mode.value)"
+            >{{ mode.label }}</v-btn
+          >
         </div>
       </v-card>
-      <v-card class="mb-4" flat border rounded="lg">
-        <v-list>
-          <v-list-subheader>快捷操作</v-list-subheader>
-          <v-list-item
-            title="订阅与屏蔽"
-            subtitle="管理通知来源和屏蔽关键词"
-            prepend-icon="$tagMultiple"
-            append-icon="$chevronRight"
-            @click="router.push({ name: 'Subscription' })"
+
+      <div class="settings-columns">
+        <div>
+          <v-card variant="flat" border rounded="lg" class="mb-4 pb-2">
+            <v-card-title tag="h2">快捷操作</v-card-title>
+            <v-divider class="mb-1" />
+            <v-list-item
+              :to="{ name: 'Subscription' }"
+              title="订阅与屏蔽"
+              subtitle="关注来源、通知分类、屏蔽关键词和校园偏好"
+              prepend-icon="$tagMultiple"
+              append-icon="$chevronRight"
+            />
+            <v-list-item
+              :to="{ name: 'UserFeeds' }"
+              title="智能订阅"
+              subtitle="本机订阅、公开订阅链接和私有日历"
+              prepend-icon="$rss"
+              append-icon="$chevronRight"
+            />
+            <v-list-item
+              role="button"
+              title="管理收藏夹"
+              prepend-icon="$folderCog"
+              append-icon="$chevronRight"
+              aria-haspopup="dialog"
+              @click="showFolderDialog = true"
+            />
+            <v-list-item
+              role="button"
+              title="将已加载通知标为已读"
+              :subtitle="`仅限当前设备内存中的 ${store.noticeCache.size} 条通知`"
+              :disabled="!store.scopeReady || !store.noticeCache.size || account.transitioning"
+              prepend-icon="$checkAll"
+              @click="store.markCachedNoticesRead()"
+            />
+          </v-card>
+
+          <v-card variant="flat" border rounded="lg" class="mb-4 pb-2">
+            <v-card-title tag="h2">{{
+              account.user ? '帮助与反馈' : '本机偏好与帮助'
+            }}</v-card-title>
+            <v-divider class="mb-1" />
+            <v-list-item
+              v-if="!account.user"
+              role="button"
+              title="导入偏好设置"
+              subtitle="从本机选择 JSON 文件"
+              prepend-icon="$trayArrowUp"
+              @click="importInput?.click()"
+            />
+            <v-list-item
+              v-if="!account.user"
+              role="button"
+              title="重新进行入门引导"
+              subtitle="重新设置身份、订阅来源和屏蔽关键词"
+              prepend-icon="$robot"
+              append-icon="$chevronRight"
+              @click="restartOnboarding"
+            />
+            <v-list-item
+              role="button"
+              title="意见反馈"
+              prepend-icon="$emailOutline"
+              append-icon="$chevronRight"
+              aria-haspopup="dialog"
+              @click="showFeedbackPopup = true"
+            />
+          </v-card>
+        </div>
+
+        <div>
+          <v-card variant="flat" border rounded="lg" class="mb-4">
+            <v-card-title tag="h2">通知设置</v-card-title>
+            <v-divider />
+            <v-card-text class="d-flex flex-wrap align-center ga-3">
+              <div class="notification-info">
+                <h3 class="text-title-medium">浏览器通知权限</h3>
+                <p class="text-body-medium text-on-surface-variant mt-1">
+                  {{ notificationPermissionLabel }}
+                </p>
+              </div>
+              <v-btn
+                v-if="notificationPermission === 'default'"
+                variant="tonal"
+                color="primary"
+                min-height="44"
+                prepend-icon="$bellPlusOutline"
+                @click="enableNotifications"
+                >授权</v-btn
+              >
+              <template v-else-if="notificationPermission === 'granted'">
+                <v-chip color="success" size="small">本设备已授权</v-chip>
+                <v-btn
+                  prepend-icon="$bellRingOutline"
+                  variant="tonal"
+                  min-height="44"
+                  @click="sendTestNotification"
+                  >发送测试通知</v-btn
+                >
+              </template>
+              <v-chip v-else-if="notificationPermission === 'denied'" color="error" size="small">
+                已阻止
+              </v-chip>
+              <v-chip v-else size="small">不支持</v-chip>
+            </v-card-text>
+          </v-card>
+
+          <AlertPreferences variant="flat" border rounded="lg" />
+          <RecommendationPreferences
+            v-if="recommendationUserId"
+            :key="recommendationUserId"
+            :user-id="recommendationUserId"
+            :revoke-only="!account.cloudReady"
+            variant="flat"
+            border
+            rounded="lg"
           />
-          <v-list-item
-            title="智能订阅"
-            subtitle="管理本机订阅、公开订阅链接和私有日历"
-            prepend-icon="$rss"
-            append-icon="$chevronRight"
-            @click="router.push({ name: 'UserFeeds' })"
-          />
-          <v-list-item
-            v-if="!account.user"
-            title="导入偏好设置"
-            prepend-icon="$trayArrowUp"
-            @click="importInput?.click()"
-          />
-          <v-list-item
-            title="将已加载通知标为已读"
-            :subtitle="'仅限当前设备内存中的 ' + store.noticeCache.size + ' 条通知'"
-            :disabled="!store.scopeReady || !store.noticeCache.size || account.transitioning"
-            prepend-icon="$checkAll"
-            @click="store.markCachedNoticesRead()"
-          />
-          <v-list-item
-            title="管理收藏夹"
-            prepend-icon="$folderCog"
-            append-icon="$chevronRight"
-            @click="showFolderDialog = true"
-          />
-          <v-list-item
-            v-if="!account.user"
-            title="重新进行入门引导"
-            subtitle="重新设置身份、订阅来源和屏蔽关键词"
-            prepend-icon="$robot"
-            append-icon="$chevronRight"
-            @click="restartOnboarding"
-          />
-        </v-list>
-      </v-card>
+        </div>
+      </div>
+
+      <AccountSettingsPanel v-if="account.user && account.cloudReady" />
 
       <!-- 隐藏的文件选择器（导入偏好） -->
       <input
@@ -236,79 +311,19 @@ async function restartOnboarding(): Promise<void> {
         aria-label="选择偏好设置 JSON 文件"
         @change="handleImportFile"
       />
-
-      <!-- 通知设置 -->
-      <v-card class="mb-4" flat border rounded="lg">
-        <v-card-title>通知设置</v-card-title>
-        <v-divider />
-        <v-list>
-          <v-list-item>
-            <template #prepend>
-              <v-icon>$bell</v-icon>
-            </template>
-            <v-list-item-title>浏览器通知权限</v-list-item-title>
-            <v-list-item-subtitle>
-              {{ notificationPermissionLabel }}
-            </v-list-item-subtitle>
-            <template #append>
-              <v-btn
-                v-if="notificationPermission === 'default'"
-                size="small"
-                color="primary"
-                prepend-icon="$bellPlusOutline"
-                @click="enableNotifications"
-              >
-                授权
-              </v-btn>
-              <div
-                v-else-if="notificationPermission === 'granted'"
-                class="d-flex align-center ga-2"
-              >
-                <v-chip color="success" size="small">本设备已授权</v-chip>
-                <v-btn
-                  icon="$bellRingOutline"
-                  variant="text"
-                  size="small"
-                  aria-label="发送测试通知"
-                  title="发送测试通知"
-                  @click="sendTestNotification"
-                />
-              </div>
-              <v-chip v-else-if="notificationPermission === 'denied'" color="error" size="small">
-                已阻止
-              </v-chip>
-              <v-chip v-else size="small">不支持</v-chip>
-            </template>
-          </v-list-item>
-        </v-list>
-      </v-card>
-
-      <RecommendationPreferences
-        v-if="recommendationUserId"
-        :key="recommendationUserId"
-        :user-id="recommendationUserId"
-        :revoke-only="!account.cloudReady"
-      />
-
-      <AlertPreferences />
-
-      <AccountSettingsPanel v-if="account.user && account.cloudReady" />
-      <v-btn
-        class="mt-2"
-        variant="text"
-        color="primary"
-        prepend-icon="$emailOutline"
-        @click="showFeedbackPopup = true"
-        >意见反馈</v-btn
-      >
     </v-container>
 
     <!-- 反馈弹窗 -->
-    <v-dialog v-model="showFeedbackPopup" max-width="400">
-      <v-card>
-        <v-card-title class="text-center">
-          <v-icon class="mr-1">$emailOutline</v-icon>
+    <v-dialog v-model="showFeedbackPopup" max-width="400" aria-label="意见反馈">
+      <v-card rounded="lg">
+        <v-card-title class="d-flex align-center justify-space-between">
           意见反馈
+          <v-btn
+            icon="$close"
+            variant="text"
+            aria-label="关闭意见反馈"
+            @click="showFeedbackPopup = false"
+          />
         </v-card-title>
         <v-divider />
         <v-card-text class="text-center pa-6">
@@ -317,21 +332,27 @@ async function restartOnboarding(): Promise<void> {
           </div>
           <a
             :href="`mailto:${FEEDBACK_EMAIL}`"
-            class="feedback-email text-title-large font-weight-bold text-primary text-decoration-none"
+            class="feedback-email text-title-medium text-primary"
           >
             {{ FEEDBACK_EMAIL }}
           </a>
         </v-card-text>
-        <v-card-actions class="justify-center pa-4">
+        <v-card-actions class="justify-center flex-wrap ga-2 pa-4 pt-0">
           <v-btn
-            color="primary"
             variant="tonal"
+            min-height="44"
             prepend-icon="$contentCopy"
             @click="copyFeedbackEmail"
           >
             复制邮箱
           </v-btn>
-          <v-btn color="primary" :href="`mailto:${FEEDBACK_EMAIL}`" prepend-icon="$emailOutline">
+          <v-btn
+            color="primary"
+            variant="flat"
+            min-height="44"
+            :href="`mailto:${FEEDBACK_EMAIL}`"
+            prepend-icon="$emailOutline"
+          >
             发邮件
           </v-btn>
         </v-card-actions>
@@ -345,19 +366,67 @@ async function restartOnboarding(): Promise<void> {
 
 <style scoped>
 @layer notifai-components {
-  .user-page {
-    min-height: 100vh;
-    background: rgb(var(--v-theme-background));
+  .settings {
+    container: settings / inline-size;
+    overflow-wrap: anywhere;
   }
 
-  .user-page :deep(.v-list-item-subtitle) {
+  @container settings (max-width: 24rem) {
+    .appearance {
+      inline-size: 100%;
+    }
+
+    .appearance > span {
+      flex-basis: 100%;
+    }
+
+    .appearance .v-btn {
+      flex: 1 1 auto;
+    }
+  }
+
+  .settings-columns {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+    column-gap: 16px;
+  }
+
+  .identity {
+    flex: 1 1 21rem;
+  }
+
+  .identity-text {
+    flex: 1 1 7rem;
+  }
+
+  .notification-info {
+    flex: 1 1 14rem;
+  }
+
+  .settings :deep(.v-list-item-title),
+  .settings :deep(.v-list-item-subtitle),
+  .settings :deep(.v-card-title),
+  .settings :deep(.v-btn__content) {
     white-space: normal;
     -webkit-line-clamp: unset;
     overflow-wrap: anywhere;
   }
 
+  .settings :deep(.v-card-title) {
+    font-size: 1.25rem;
+    font-weight: 600;
+    padding-block: 12px;
+  }
+
+  .settings :deep(.v-btn:not(.v-btn--icon)) {
+    max-inline-size: 100%;
+    min-block-size: 44px;
+    block-size: auto;
+    padding-block: 8px;
+  }
+
   .feedback-email {
-    word-break: break-all;
+    overflow-wrap: anywhere;
   }
 }
 </style>

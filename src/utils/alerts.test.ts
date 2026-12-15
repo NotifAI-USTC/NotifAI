@@ -37,12 +37,10 @@ function mockBrowser() {
     keys: { auth: 'a', p256dh: 'secret' },
   }
   const subscribe = vi.fn().mockResolvedValue({ ...sub, toJSON: () => sub })
-  const register = vi
-    .fn()
-    .mockResolvedValue({
-      active: { state: 'activated' },
-      pushManager: { subscribe, getSubscription: vi.fn().mockResolvedValue(null) },
-    })
+  const register = vi.fn().mockResolvedValue({
+    active: { state: 'activated' },
+    pushManager: { subscribe, getSubscription: vi.fn().mockResolvedValue(null) },
+  })
   const requestPermission = vi.fn().mockResolvedValue('granted')
   vi.stubGlobal('isSecureContext', true)
   vi.stubGlobal('PushManager', {})
@@ -122,12 +120,22 @@ describe('remote notifications', () => {
     })
     await expect(removeDevice('alice', 'device')).rejects.toThrow('INVALID_UPDATE')
   })
+  it('accepts partner source filters without widening notice or account IDs', () => {
+    const sources = ['partner:official:math:talks', 'partner:api:clubs:events']
+    const preferences = { ...sample.preferences, sources }
+    expect(parseAlerts({ ...sample, preferences }).preferences.sources).toEqual(sources)
+    expect(() =>
+      parseAlerts({ ...sample, preferences: { ...preferences, mutedIds: sources } }),
+    ).toThrow('INVALID_STATE')
+  })
   it('rejects malformed settings instead of silently widening filters', () => {
     for (const bad of [
       { dailyLimit: '10' },
       { quietEnd: '24:01' },
       { keywords: [''] },
       { categories: ['invented'] },
+      { sources: ['partner:official:math:../talks'] },
+      { sources: ['partner:unknown:math:talks'] },
       { mutedIds: ['../x'] },
     ]) {
       expect(() =>

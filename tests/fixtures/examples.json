@@ -12,6 +12,7 @@
     "body": {
       "items": [
         {
+          "activityPreview": false,
           "aiSummary": "请及时确认报名。",
           "analysisDetails": null,
           "analysisStatus": "completed",
@@ -33,7 +34,17 @@
           "contentUpdatedAt": "2026-11-08T01:00:00Z",
           "coreAction": "",
           "deadline": "2026-11-10",
-          "deadlineOccurrences": [],
+          "deadlineOccurrences": [
+            {
+              "audience": null,
+              "before": false,
+              "date": "2026-11-10",
+              "label": "报名",
+              "occurrenceId": "7901423427d2050dc05cc0178ed55f09",
+              "sessionId": "53cb4a96361d119bde6adccef1a9052d",
+              "time": null
+            }
+          ],
           "firstSeen": "2026-11-08T01:00:00Z",
           "id": "course",
           "lastCrawl": "2026-11-08T01:00:00Z",
@@ -64,7 +75,17 @@
         {
           "contentType": "notice",
           "deadline": "2026-11-10",
-          "deadlineOccurrences": [],
+          "deadlineOccurrences": [
+            {
+              "audience": null,
+              "before": false,
+              "date": "2026-11-10",
+              "label": "报名",
+              "occurrenceId": "7901423427d2050dc05cc0178ed55f09",
+              "sessionId": "53cb4a96361d119bde6adccef1a9052d",
+              "time": null
+            }
+          ],
           "id": "course",
           "publishDate": "2026-11-08",
           "revision": 1,
@@ -119,13 +140,15 @@
       "items": [
         {
           "aiSummary": "请及时确认报名。",
+          "before": false,
           "contentType": "notice",
           "deadline": "2026-11-10",
-          "deadlineLabel": null,
+          "deadlineLabel": "报名",
           "deadlineTime": null,
           "id": "course",
-          "occurrenceId": null,
+          "occurrenceId": "7901423427d2050dc05cc0178ed55f09",
           "publishDate": "2026-11-08",
+          "sessionId": "53cb4a96361d119bde6adccef1a9052d",
           "source": "教务处",
           "sourceId": "teach",
           "targetAudience": "",
@@ -133,13 +156,15 @@
         },
         {
           "aiSummary": "请及时确认报名。",
+          "before": false,
           "contentType": "notice",
           "deadline": "2026-11-10",
-          "deadlineLabel": null,
+          "deadlineLabel": "报名",
           "deadlineTime": null,
           "id": "exam",
-          "occurrenceId": null,
+          "occurrenceId": "78f33872ed65055ab983cf6df0c1fd2f",
           "publishDate": "2026-11-06",
+          "sessionId": "e10eae678461ea132ccae9ee82dc73e8",
           "source": "教务处",
           "sourceId": "teach",
           "targetAudience": "",
@@ -155,6 +180,7 @@
   },
   "detail": {
     "body": {
+      "activityPreview": false,
       "aiSummary": "请及时确认报名。",
       "analysisDetails": null,
       "analysisStatus": "completed",
@@ -171,12 +197,22 @@
         "course_selection",
         "exam"
       ],
-      "cleanContent": "# 跨院选课确认通知\n\n请携带学生证。",
+      "cleanContent": "# 跨院选课确认通知\n\n请携带学生证。报名截止2026年11月10日。",
       "contentType": "notice",
       "contentUpdatedAt": "2026-11-08T01:00:00Z",
       "coreAction": "",
       "deadline": "2026-11-10",
-      "deadlineOccurrences": [],
+      "deadlineOccurrences": [
+        {
+          "audience": null,
+          "before": false,
+          "date": "2026-11-10",
+          "label": "报名",
+          "occurrenceId": "7901423427d2050dc05cc0178ed55f09",
+          "sessionId": "53cb4a96361d119bde6adccef1a9052d",
+          "time": null
+        }
+      ],
       "firstSeen": "2026-11-08T01:00:00Z",
       "id": "course",
       "lastCrawl": "2026-11-08T01:00:00Z",
@@ -282,6 +318,7 @@
     "body": {
       "items": [
         {
+          "activityPreview": false,
           "aiSummary": "请及时确认报名。",
           "analysisDetails": null,
           "analysisStatus": "completed",
@@ -303,7 +340,17 @@
           "contentUpdatedAt": "2026-11-08T01:00:00Z",
           "coreAction": "",
           "deadline": "2026-11-10",
-          "deadlineOccurrences": [],
+          "deadlineOccurrences": [
+            {
+              "audience": null,
+              "before": false,
+              "date": "2026-11-10",
+              "label": "报名",
+              "occurrenceId": "7901423427d2050dc05cc0178ed55f09",
+              "sessionId": "53cb4a96361d119bde6adccef1a9052d",
+              "time": null
+            }
+          ],
           "firstSeen": "2026-11-08T01:00:00Z",
           "id": "course",
           "lastCrawl": "2026-11-08T01:00:00Z",
@@ -319,6 +366,7 @@
           "title": "跨院选课确认通知"
         },
         {
+          "activityPreview": false,
           "aiSummary": "请及时确认报名。",
           "analysisDetails": null,
           "analysisStatus": "completed",
@@ -334,7 +382,17 @@
           "contentUpdatedAt": "2026-11-08T01:00:00Z",
           "coreAction": "",
           "deadline": "2026-11-10",
-          "deadlineOccurrences": [],
+          "deadlineOccurrences": [
+            {
+              "audience": null,
+              "before": false,
+              "date": "2026-11-10",
+              "label": "报名",
+              "occurrenceId": "78f33872ed65055ab983cf6df0c1fd2f",
+              "sessionId": "e10eae678461ea132ccae9ee82dc73e8",
+              "time": null
+            }
+          ],
           "firstSeen": "2026-11-08T01:00:00Z",
           "id": "exam",
           "lastCrawl": "2026-11-08T01:00:00Z",
@@ -350,6 +408,7 @@
           "title": "跨院考试报名通知"
         },
         {
+          "activityPreview": false,
           "aiSummary": "",
           "analysisDetails": null,
           "analysisStatus": "pending",
@@ -401,6 +460,7 @@
     "body": {
       "items": [
         {
+          "activityPreview": false,
           "aiSummary": "请及时确认报名。",
           "analysisDetails": null,
           "analysisStatus": "completed",
@@ -416,7 +476,17 @@
           "contentUpdatedAt": null,
           "coreAction": "",
           "deadline": "2026-11-10",
-          "deadlineOccurrences": [],
+          "deadlineOccurrences": [
+            {
+              "audience": null,
+              "before": false,
+              "date": "2026-11-10",
+              "label": "报名",
+              "occurrenceId": "78f33872ed65055ab983cf6df0c1fd2f",
+              "sessionId": "e10eae678461ea132ccae9ee82dc73e8",
+              "time": null
+            }
+          ],
           "firstSeen": "2026-11-08T01:00:00Z",
           "id": "exam",
           "lastCrawl": "2026-11-08T01:00:00Z",
@@ -432,6 +502,7 @@
           "title": "跨院考试报名通知"
         },
         {
+          "activityPreview": false,
           "aiSummary": "",
           "analysisDetails": null,
           "analysisStatus": "pending",
@@ -602,23 +673,29 @@
           "deadlineOccurrences": [
             {
               "audience": null,
+              "before": false,
               "date": "2026-11-01",
               "label": "报名",
-              "occurrenceId": "00000000000000000000000000000001",
+              "occurrenceId": "7901423427d2050dc05cc0178ed55f09",
+              "sessionId": "53cb4a96361d119bde6adccef1a9052d",
               "time": null
             },
             {
               "audience": null,
+              "before": false,
               "date": "2026-11-09",
               "label": "材料提交",
-              "occurrenceId": "00000000000000000000000000000002",
+              "occurrenceId": "a305a5584a10a8dfe102937f2e11ae62",
+              "sessionId": "53cb4a96361d119bde6adccef1a9052d",
               "time": "17:00"
             },
             {
               "audience": null,
+              "before": false,
               "date": "2026-11-09",
               "label": "院系审核",
-              "occurrenceId": "00000000000000000000000000000003",
+              "occurrenceId": "08028120cb2251591193ab81d7891ef6",
+              "sessionId": "53cb4a96361d119bde6adccef1a9052d",
               "time": null
             }
           ],
@@ -645,13 +722,15 @@
       "items": [
         {
           "aiSummary": "请及时确认报名。",
+          "before": false,
           "contentType": "notice",
           "deadline": "2026-11-09",
           "deadlineLabel": "材料提交",
           "deadlineTime": "17:00",
           "id": "course",
-          "occurrenceId": "00000000000000000000000000000002",
+          "occurrenceId": "a305a5584a10a8dfe102937f2e11ae62",
           "publishDate": "2026-11-08",
+          "sessionId": "53cb4a96361d119bde6adccef1a9052d",
           "source": "教务处",
           "sourceId": "teach",
           "targetAudience": "",
@@ -659,13 +738,15 @@
         },
         {
           "aiSummary": "请及时确认报名。",
+          "before": false,
           "contentType": "notice",
           "deadline": "2026-11-09",
           "deadlineLabel": "院系审核",
           "deadlineTime": null,
           "id": "course",
-          "occurrenceId": "00000000000000000000000000000003",
+          "occurrenceId": "08028120cb2251591193ab81d7891ef6",
           "publishDate": "2026-11-08",
+          "sessionId": "53cb4a96361d119bde6adccef1a9052d",
           "source": "教务处",
           "sourceId": "teach",
           "targetAudience": "",

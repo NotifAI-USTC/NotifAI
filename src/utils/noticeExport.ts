@@ -19,7 +19,7 @@ export function originalLink(notice: NoticeItem): string {
 
 export function noticeEvents(notice: NoticeItem): IcsEvent[] {
   if (!isValidNoticeId(notice.id)) return []
-  const points = deadlinePoints(notice)
+  const points = notice.deadlineOccurrences?.length ? deadlinePoints(notice) : []
   if (!points.length && (!notice.publishDate || !parseLocalDate(notice.publishDate))) return []
   const original = originalLink(notice)
   const common = {

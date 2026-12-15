@@ -400,6 +400,7 @@ export const useAccountStore = defineStore('account', () => {
                 'notifai-account-device',
                 'notifai-recommendation-mode',
                 'notifai-subscriptions:v1',
+                'notifai-campus:v1',
               ]) {
                 window.localStorage.removeItem(`${key}:${id}`)
               }

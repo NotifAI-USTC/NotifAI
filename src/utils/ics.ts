@@ -9,6 +9,10 @@ export interface IcsEvent {
   start: string // YYYY-MM-DD
   beijingTime?: string | null // 通知中的 HH:MM
   localTime?: string // 个人提醒，跟随设备当地时间
+  endDate?: string
+  endTime?: string
+  location?: string
+  cancelled?: boolean
   title: string
   description?: string
   revision?: number | null
@@ -68,9 +72,18 @@ export function buildMonthIcs(
       if (!isDeadlineTime(event.beijingTime)) throw new RangeError('导出日历的截止时间无效')
       // Wire times are Beijing civil times, independent of the exporting device's zone.
       const start = new Date(`${event.start}T${event.beijingTime}:00+08:00`)
-      interval = [`DTSTART:${utc(start)}`, `DTEND:${utc(new Date(start.getTime() + 60_000))}`]
+      let finish = new Date(start.getTime() + 60_000)
+      if (event.endTime) {
+        const day = event.endDate || event.start
+        if (!isDeadlineTime(event.endTime) || !shiftLocalDays(day, 0))
+          throw new RangeError('活动结束时间无效')
+        finish = new Date(`${day}T${event.endTime}:00+08:00`)
+        if (!(finish > start)) throw new RangeError('活动结束时间必须晚于开始时间')
+      }
+      interval = [`DTSTART:${utc(start)}`, `DTEND:${utc(finish)}`]
     } else if (event.localTime != null) {
-      if (!isDeadlineTime(event.localTime)) throw new RangeError('导出日历的提醒时间无效')
+      if (!isDeadlineTime(event.localTime) || event.localTime === '24:00')
+        throw new RangeError('导出日历的提醒时间无效')
       interval = [`DTSTART:${date}T${event.localTime.replace(':', '')}00`]
     } else {
       interval = [`DTSTART;VALUE=DATE:${date}`, `DTEND;VALUE=DATE:${end.replace(/-/g, '')}`]
@@ -93,6 +106,8 @@ export function buildMonthIcs(
       `SEQUENCE:${sequence}`,
       ...interval,
       `SUMMARY:${escapeIcsText(event.title)}`,
+      ...(event.cancelled ? ['STATUS:CANCELLED'] : []),
+      ...(event.location ? [`LOCATION:${escapeIcsText(event.location)}`] : []),
       ...(event.description ? [`DESCRIPTION:${escapeIcsText(event.description)}`] : []),
       'TRANSP:TRANSPARENT',
       'END:VEVENT',

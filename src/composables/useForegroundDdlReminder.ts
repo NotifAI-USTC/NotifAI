@@ -5,7 +5,10 @@ import { useAccountStore } from '../stores/account'
 import { useUserSettingsStore } from '../stores/userSettings'
 import { normalizeNoticeSource, type DeadlineItem } from '../types/notice'
 import { compareDeadlineItems, deadlineItemKey, deadlineItemTitle } from '../utils/deadlines'
-import { calculateRemainingDays, getLocalToday } from '../utils/date'
+import { shiftLocalDays } from '../utils/date'
+import { beijingDay, beijingMinute } from '../schedule/api'
+import { features } from '../schedule/features'
+import { useAgenda } from './useAgenda'
 import { isNotificationSupported, sendNotification } from '../utils/notification'
 import { fetchDeadlineNotices } from '../utils/request'
 import { useToday } from './useToday'
@@ -36,6 +39,7 @@ function loadTrackedReminders(storageKey: string, day: string): Set<string> {
 
 export function useForegroundDdlReminder(): void {
   const store = useUserSettingsStore()
+  const agenda = useAgenda()
   const account = useAccountStore()
   const router = useRouter()
   const today = useToday()
@@ -48,7 +52,9 @@ export function useForegroundDdlReminder(): void {
 
   function canSend(accountId: string | null): boolean {
     return (
+      features.dates &&
       !account.transitioning &&
+      !account.startupUnavailable &&
       !account.loggingOut &&
       store.scopeReady &&
       (account.user?.id ?? null) === accountId &&
@@ -71,7 +77,8 @@ export function useForegroundDdlReminder(): void {
     if (!mounted || !canSend(accountId)) return
     const sources = subscribedSources()
     if (sources?.length === 0) return
-    const day = getLocalToday()
+    const day = beijingDay()
+    const through = shiftLocalDays(day, REMINDER_WINDOW_DAYS)!
     const storageKey = accountId ? `${TRACKING_STORAGE_KEY}:${accountId}` : TRACKING_STORAGE_KEY
     if (memoryKey !== storageKey) {
       memoryKey = storageKey
@@ -82,7 +89,9 @@ export function useForegroundDdlReminder(): void {
     controller = request
 
     function deliver(items: DeadlineItem[]): void {
-      if (signal.aborted || !canSend(accountId) || day !== getLocalToday()) return
+      if (signal.aborted || !canSend(accountId) || day !== beijingDay()) return
+      const minute = beijingMinute().slice(11)
+      const personal = new Set(agenda.snapshot.tasks.map((task) => task.actionId))
       // 必须在锁内重读；另一个标签页可能已在网络请求期间完成发送。
       const tracked = loadTrackedReminders(storageKey, day)
       for (const key of unsaved) tracked.add(key)
@@ -93,9 +102,16 @@ export function useForegroundDdlReminder(): void {
         if (signal.aborted || !canSend(accountId)) break
         const source = normalizeNoticeSource(notice.source)
         if (allowed && !allowed.includes(source)) continue
-        const days = calculateRemainingDays(notice.deadline)
-        if (days === null || days < 0 || days > REMINDER_WINDOW_DAYS) continue
-        // Keep the date suffix for expiry and the exact legacy key for untimed records.
+        // The legacy primary date alone is not a verified action. Linked actions use the personal schedule.
+        if (
+          !notice.occurrenceId ||
+          personal.has(notice.occurrenceId) ||
+          notice.deadline < day ||
+          notice.deadline > through ||
+          (notice.deadline === day &&
+            (notice.deadlineTime ? notice.deadlineTime <= minute : notice.before))
+        )
+          continue
         const time = notice.deadlineTime ? `:${notice.deadlineTime}` : ''
         const key = `${deadlineItemKey(notice)}${time}:${notice.deadline}`
         if (tracked.has(key)) continue
@@ -103,11 +119,15 @@ export function useForegroundDdlReminder(): void {
         if (blocked.some((kw) => text.includes(kw))) continue
 
         const notification = sendNotification('NotifAI · DDL 提醒', {
-          body: `${deadlineItemTitle(notice)}\n截止日期：${notice.deadline}${notice.deadlineTime ? '（北京时间）' : ''}`,
+          body: `${deadlineItemTitle(notice)}\n截止日期：${notice.deadline}${notice.before ? '前' : ''}${notice.deadlineTime ? '（北京时间）' : '，具体时刻请核对'}`,
           tag: `${storageKey}:${key}`,
           onClick() {
             if (account.transitioning || (account.user?.id ?? null) !== accountId) return
-            void router.push({ name: 'Detail', params: { id: notice.id } })
+            void router.push({
+              name: 'Detail',
+              params: { id: notice.id },
+              query: { action: notice.occurrenceId, session: notice.sessionId },
+            })
           },
         })
         if (notification) tracked.add(key)
@@ -128,7 +148,7 @@ export function useForegroundDdlReminder(): void {
           { days: REMINDER_WINDOW_DAYS, sources, page, pageSize: PAGE_SIZE },
           signal,
         )
-        if (signal.aborted || !canSend(accountId) || day !== getLocalToday() || !items.length) break
+        if (signal.aborted || !canSend(accountId) || day !== beijingDay() || !items.length) break
         const batch = items.length > PAGE_SIZE ? items.slice(0, PAGE_SIZE) : items
         // 不在网络请求期间持锁；无 Web Locks 时退化为同步重读、写入和同 tag 替换。
         if (typeof navigator.locks?.request === 'function') {

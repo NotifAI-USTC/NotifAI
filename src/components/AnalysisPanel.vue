@@ -1,17 +1,17 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { NoticeItem } from '../types/notice'
-import { deadlinePoints, deadlineText } from '../utils/deadlines'
+import { deadlinePoints, deadlineText, isDeadlineTime } from '../utils/deadlines'
 import { parseLocalDate } from '../utils/date'
 
-const props = defineProps<{ notice: NoticeItem }>()
+const props = defineProps<{ notice: NoticeItem; hasSchedule?: boolean }>()
 const emit = defineEmits<{ locate: [text: string] }>()
 const statusLabels = {
   pending: '等待分析，请先查看原文',
   failed: '分析暂时失败，请以原文为准',
   unavailable: '暂时无法分析，请核对原文和附件',
   needs_review: '部分提取结果需要核对',
-  completed: 'AI 秘书已为您提炼干货',
+  completed: 'AI 摘要 · 日期请对照原文',
 }
 const status = computed(() =>
   props.notice.analysisStatus
@@ -49,8 +49,7 @@ function events(value: unknown) {
       !parseLocalDate(row.date)
     )
       return []
-    const time =
-      typeof row.time === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(row.time) ? row.time : ''
+    const time = isDeadlineTime(row.time) ? row.time : ''
     const audience = typeof row.audience === 'string' ? row.audience : ''
     return [
       [row.label, row.date, time && time + '（北京时间）', audience].filter(Boolean).join(' · '),
@@ -76,7 +75,7 @@ const evidence = computed(() =>
 <template>
   <v-card class="mb-4 ai-card" flat border rounded="lg">
     <v-card-title class="d-flex align-center ga-3 text-wrap text-title-medium py-4">
-      <v-avatar icon="$robot" size="36" color="primary" variant="tonal" />
+      <v-avatar icon="$robot" size="32" variant="tonal" />
       <span>{{ status }}</span>
     </v-card-title>
     <v-card-text>
@@ -84,7 +83,7 @@ const evidence = computed(() =>
         {{ notice.aiSummary }}
       </p>
       <v-list
-        v-if="deadlines.length || notice.deadline"
+        v-if="!hasSchedule && (deadlines.length || notice.deadline)"
         density="compact"
         rounded="lg"
         class="mb-3"
@@ -95,25 +94,30 @@ const evidence = computed(() =>
           v-for="line in deadlines"
           :key="line.key"
           prepend-icon="$calendarClock"
-          class="text-error"
+          class="text-on-surface"
         >
           <v-list-item-title class="text-wrap text-body-medium font-weight-bold"
-            >截止 · {{ line.text }}</v-list-item-title
+            >{{ notice.deadlineOccurrences?.length ? '截止' : '旧版日期，待核对' }} ·
+            {{ line.text }}</v-list-item-title
           >
         </v-list-item>
         <v-list-item
-          v-if="!deadlines.length"
+          v-if="notice.deadline && !deadlines.length"
           prepend-icon="$calendarClock"
-          class="text-error font-weight-bold"
-          >截止日期：{{ notice.deadline }}</v-list-item
+          class="font-weight-bold"
+          >旧版日期，待核对：{{ notice.deadline }}。未启用自动提醒。</v-list-item
         >
       </v-list>
-      <p v-else-if="notice.analysisStatus === 'completed'">
-        未在正文中发现明确截止日期，请核对附件。
+      <p v-else-if="!hasSchedule && notice.analysisStatus === 'completed'">
+        暂无可核验的截止日期，请核对原文和附件。
       </p>
-      <p v-for="line in schedule" :key="line">活动 · {{ line }}</p>
+      <template v-if="!hasSchedule">
+        <p v-for="line in schedule" :key="line">活动（旧版日期，待核对） · {{ line }}</p>
+      </template>
       <p v-if="notice.targetAudience">面向对象：{{ notice.targetAudience }}</p>
-      <p v-if="notice.coreAction">核心行动/地点：{{ notice.coreAction }}</p>
+      <p v-if="notice.coreAction && notice.coreAction !== '无'">
+        核心行动/地点：{{ notice.coreAction }}
+      </p>
       <section v-for="group in fields" :key="group.label" class="mt-3">
         <strong>{{ group.label }}</strong>
         <ul class="pl-5">
@@ -152,3 +156,14 @@ const evidence = computed(() =>
     </v-card-text>
   </v-card>
 </template>
+
+<style scoped>
+@layer notifai-components {
+  .ai-card {
+    overflow-wrap: anywhere;
+  }
+  .ai-card .summary-text {
+    line-height: 1.75;
+  }
+}
+</style>

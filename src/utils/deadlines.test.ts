@@ -60,8 +60,11 @@ describe('multi-stage wire boundary', () => {
     }
     for (const deadlineOccurrences of [undefined, []]) {
       const parsed = parseNoticeItem({ ...item, deadlineOccurrences })
-      expect(noticeEvents(parsed)).toMatchObject([{ uid: 'course-deadline', start: item.deadline }])
-      expect(agendaIcs([newTask(parsed)])).toContain('UID:course-deadline@notifai')
+      expect(noticeEvents(parsed)).toMatchObject([
+        { uid: 'course-publish', start: item.publishDate },
+      ])
+      expect(parseCalendarItem(parsed).deadline).toBeNull()
+      expect(agendaIcs([newTask(parsed)]) ?? '').not.toContain('UID:course-deadline@notifai')
     }
   })
 
@@ -69,7 +72,7 @@ describe('multi-stage wire boundary', () => {
     { occurrenceId: 'A'.repeat(32) },
     { occurrenceId: 'a'.repeat(31) },
     { label: ' ' },
-    { time: '24:00' },
+    { time: '24:01' },
     { time: '01:60' },
     { time: '9:00' },
     { time: undefined },
@@ -126,6 +129,12 @@ describe('multi-stage wire boundary', () => {
 })
 
 describe('stage exports', () => {
+  it('keeps midnight wording on the display day and exports the exact inclusive boundary', () => {
+    const parsed = parseNoticeItem({ ...item, deadlineOccurrences: [{ ...first, time: '24:00' }] })
+    const ics = buildMonthIcs(noticeEvents(parsed)).replaceAll('\r\n ', '')
+    expect(ics).toContain('2028-03-01 24:00')
+    expect(ics).toContain('DTSTART:20280301T160000Z')
+  })
   it('converts Beijing times to one-minute UTC events across leap day, and keeps date-only stages all day', () => {
     const notice = parseNoticeItem(item)
     const task = newTask(notice)

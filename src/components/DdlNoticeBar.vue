@@ -1,360 +1,312 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, ref } from 'vue'
+import { useAgenda } from '../composables/useAgenda'
+import { useCampusPreferences } from '../composables/useCampusPreferences'
+import { features } from '../schedule/features'
+import { beijingMinute } from '../schedule/api'
 import type { DeadlineItem } from '../types/notice'
-import { compareDeadlineItems, deadlineItemKey, deadlineItemTitle } from '../utils/deadlines'
-import { formatRemaining, isUrgent } from '../utils/date'
-import AppBanner from './AppBanner.vue'
-import { useWindowSize } from '../composables/useWindowSize'
-import { useToday } from '../composables/useToday'
+import { activeDates, dateSummary, reminderTime } from '../utils/agenda'
+import { shiftLocalDays } from '../utils/date'
+import { compareDeadlineItems, deadlineItemKey } from '../utils/deadlines'
+import HomeTaskButton from './HomeTaskButton.vue'
 
 const props = defineProps<{
   notices: DeadlineItem[]
+  now: string
+  loading: boolean
+  partial: boolean
+  error: string
 }>()
+const emit = defineEmits<{ retry: []; more: [] }>()
+const agenda = useAgenda()
+const { starredSources } = useCampusPreferences()
+const showTasks = ref(false)
+const showDeadlines = ref(false)
+const day = computed(() => props.now.slice(0, 10))
+const tomorrow = computed(() => shiftLocalDays(day.value, 1))
+const weekEnd = computed(() => shiftLocalDays(day.value, 6)!)
 
-const router = useRouter()
-const { isMobile, width } = useWindowSize()
-const today = useToday()
-
-const activeIndex = ref(0)
-const slidesRef = ref<HTMLElement | null>(null)
-
-/** 3 天内截止的紧急通知，按截止日期从近到远排序 */
-const urgentNotices = computed(() =>
-  props.notices
-    .filter((notice) => isUrgent(notice.deadline, 3, today.value))
-    .sort(compareDeadlineItems),
-)
-
-function openNotice(id: string): void {
-  void router.push({ name: 'Detail', params: { id } })
-}
-
-/**
- * 移动端一次只展示一条通知：横向滚动容器负责触摸滑动，
- * 翻页按钮只更新选中下标并对齐滚动位置。
- */
-function scrollToIndex(index: number): void {
-  const total = urgentNotices.value.length
-  if (total === 0) return
-
-  const target = Math.min(Math.max(index, 0), total - 1)
-  activeIndex.value = target
-
-  const el = slidesRef.value
-  if (!el) return
-
-  // 直接对齐而不是平滑滚动：避免滚动事件把页码短暂回退到中间位置。
-  const left = target * el.clientWidth
-  if (typeof el.scrollTo === 'function') {
-    el.scrollTo({ left, behavior: 'auto' })
-  } else {
-    el.scrollLeft = left
-  }
-}
-
-function handleSlidesScroll(): void {
-  const el = slidesRef.value
-  if (!el || el.clientWidth <= 0) return
-
-  const next = Math.round(el.scrollLeft / el.clientWidth)
-  const clamped = Math.min(Math.max(next, 0), urgentNotices.value.length - 1)
-  if (clamped !== activeIndex.value) activeIndex.value = clamped
-}
-
-function showPrev(): void {
-  scrollToIndex(activeIndex.value - 1)
-}
-
-function showNext(): void {
-  scrollToIndex(activeIndex.value + 1)
-}
-
-// 列表长度变化后避免下标越界。
-watch(
-  () => urgentNotices.value.length,
-  (length) => {
-    if (length === 0) {
-      activeIndex.value = 0
-      return
-    }
-    if (activeIndex.value > length - 1) {
-      activeIndex.value = length - 1
-      void nextTick(() => scrollToIndex(length - 1))
-    }
-  },
-)
-
-// 窗口尺寸或横竖屏变化后重新对齐当前条目。
-watch(width, () => {
-  if (!isMobile.value) return
-  void nextTick(() => scrollToIndex(activeIndex.value))
+// Personal tasks do not inherit the feed's source/category/keyword restrictions.
+const today = computed(() => {
+  return agenda.snapshot.tasks
+    .flatMap((task) => {
+      if (task.completedAt || task.hidden) return []
+      const points = activeDates(task)
+      const due = points.filter((point) => point.date === day.value)
+      const reminder = reminderTime(task)
+      const localReminder = reminder && new Date(reminder)
+      const reminderToday = localReminder && beijingMinute(localReminder).startsWith(day.value)
+      const personal = task.personalDate === day.value
+      if (!task.proposed && !task.cancelled && !due.length && !personal && !reminderToday) return []
+      const labels = due.map((point) => {
+        const when = task.actionKind === 'event' ? '开场' : '截止'
+        const past = point.time && point.time <= props.now.slice(11)
+        return [
+          point.label,
+          point.before ? `今天${point.time}前` : point.time,
+          point.before ? '' : past ? `已${when}` : `今天${when}`,
+          !point.time && '具体时刻请核对',
+        ]
+          .filter(Boolean)
+          .join(' ')
+      })
+      if (personal) labels.push('个人截止：今天')
+      if (reminderToday) labels.push(`提醒 ${reminder.slice(11)}（本地时间）`)
+      return [{ task, points, labels, changed: !!task.proposed || !!task.cancelled }]
+    })
+    .sort(
+      (a, b) =>
+        Number(b.changed) - Number(a.changed) ||
+        Number(b.task.important) - Number(a.task.important) ||
+        (a.points[0]?.time || '24:00').localeCompare(b.points[0]?.time || '24:00'),
+    )
 })
+
+const upcoming = computed(() => {
+  const seen = new Set<string>()
+  for (const { task, points } of today.value) {
+    if (task.actionId) seen.add(task.actionId)
+    for (const point of points) if (point.occurrenceId) seen.add(point.occurrenceId)
+  }
+  const stars = new Set(starredSources.value)
+  return props.notices
+    .filter((item) => {
+      // The deadline endpoint only projects confirmed, active actions. Legacy rows without
+      // a stable action ID cannot be matched to evidence and must not trigger a countdown.
+      const id = item.occurrenceId
+      if (!id || seen.has(id) || item.deadline < day.value || item.deadline > weekEnd.value)
+        return false
+      if (
+        item.deadline === day.value &&
+        (item.deadlineTime ? item.deadlineTime <= props.now.slice(11) : item.before)
+      )
+        return false
+      seen.add(id)
+      return true
+    })
+    .sort(
+      (a, b) =>
+        a.deadline.localeCompare(b.deadline) ||
+        Number(stars.has(b.sourceId ?? '')) - Number(stars.has(a.sourceId ?? '')) ||
+        compareDeadlineItems(a, b),
+    )
+})
+
+function dueLabel(item: DeadlineItem) {
+  const date =
+    item.deadline === day.value ? '今天' : item.deadline === tomorrow.value ? '明天' : item.deadline
+  return `${date}${item.deadlineTime ? ` ${item.deadlineTime}` : ''}${item.before ? '前' : '截止'}${item.deadlineTime ? '' : '，具体时刻请核对'}`
+}
 </script>
 
 <template>
-  <AppBanner
-    v-if="urgentNotices.length > 0"
-    type="warning"
-    variant="tonal"
-    density="compact"
-    :icon="isMobile ? false : '$clockAlert'"
-    class="ddl-notice-bar mx-3 mx-sm-4 mt-3"
-    rounded="lg"
-  >
-    <div v-if="!isMobile" class="d-flex align-center ga-2">
-      <span class="ddl-notice-bar__label text-body-small font-weight-bold text-medium-emphasis">
-        紧急 DDL
-      </span>
-
-      <v-slide-group class="ddl-notice-bar__slider" :show-arrows="!isMobile" mandatory>
-        <v-slide-group-item v-for="notice in urgentNotices" :key="deadlineItemKey(notice)">
-          <v-chip
-            class="ddl-notice-bar__chip ma-1"
-            size="small"
-            :color="isUrgent(notice.deadline, 0, today) ? 'error' : 'warning'"
-            variant="tonal"
-            rounded="lg"
-            :aria-label="`查看紧急通知：${deadlineItemTitle(notice)}，${formatRemaining(notice.deadline, today)}`"
-            :title="deadlineItemTitle(notice)"
-            @click="openNotice(notice.id)"
-          >
-            <v-icon start size="small">$clockAlert</v-icon>
-            <span class="ddl-notice-bar__chip-title">
-              {{ notice.source }} · {{ deadlineItemTitle(notice) }}
-            </span>
-            <span class="ddl-notice-bar__chip-deadline">
-              {{ formatRemaining(notice.deadline, today) }}
-            </span>
-          </v-chip>
-        </v-slide-group-item>
-      </v-slide-group>
-    </div>
-
-    <div v-else class="ddl-notice-bar__mobile">
-      <div
-        ref="slidesRef"
-        class="ddl-notice-bar__slides"
-        role="group"
-        aria-label="紧急 DDL 列表"
-        @scroll.passive="handleSlidesScroll"
-      >
+  <div class="daily-preview">
+    <v-card
+      tag="section"
+      v-if="today.length || agenda.error || agenda.pendingActions.size"
+      class="daily-block"
+      border
+      flat
+      rounded="lg"
+    >
+      <header>
+        <h2 class="text-title-medium font-weight-bold">
+          <v-icon icon="$calendarCheck" size="20" class="me-2" />今天要办
+        </h2>
         <v-btn
-          v-for="(notice, index) in urgentNotices"
+          v-if="today.length > 2"
           variant="text"
-          height="44"
-          class="ddl-notice-bar__slide px-0"
-          :key="deadlineItemKey(notice)"
-          type="button"
-          :aria-label="`查看紧急通知：${deadlineItemTitle(notice)}，${notice.source}，${formatRemaining(notice.deadline, today)}`"
-          :title="deadlineItemTitle(notice)"
-          :aria-current="index === activeIndex ? 'true' : undefined"
-          @click="openNotice(notice.id)"
+          :aria-expanded="showTasks"
+          @click="showTasks = !showTasks"
         >
-          <v-icon size="16" class="ddl-notice-bar__slide-icon" aria-hidden="true">
-            $clockAlert
-          </v-icon>
-          <span class="ddl-notice-bar__slide-body">
-            <span class="ddl-notice-bar__slide-title text-body-small font-weight-medium">
-              {{ deadlineItemTitle(notice) }}
-            </span>
-            <span class="ddl-notice-bar__slide-meta text-body-small">
-              <span class="ddl-notice-bar__slide-source text-medium-emphasis">
-                {{ notice.source }}
-              </span>
-              <span class="text-medium-emphasis" aria-hidden="true">·</span>
-              <span
-                class="ddl-notice-bar__slide-remaining font-weight-medium"
-                :class="{ 'text-error': isUrgent(notice.deadline, 0, today) }"
-              >
-                {{ formatRemaining(notice.deadline, today) }}
-              </span>
-            </span>
-          </span>
+          {{ showTasks ? '收起待办' : `全部 ${today.length} 项` }}
         </v-btn>
-      </div>
-
-      <div
-        v-if="urgentNotices.length > 1"
-        class="ddl-notice-bar__pager"
-        role="group"
-        aria-label="切换紧急 DDL"
-      >
-        <v-btn
-          icon="$chevronLeft"
-          size="40"
-          variant="text"
-          :disabled="activeIndex === 0"
-          aria-label="上一条紧急 DDL"
-          @click="showPrev"
-        />
-        <span
-          class="ddl-notice-bar__pager-count text-body-small font-weight-medium"
-          aria-live="polite"
+        <v-btn v-else to="/agenda" variant="text">我的待办</v-btn>
+      </header>
+      <p v-if="agenda.error" role="alert">
+        {{ agenda.error }} <v-btn variant="text" @click="agenda.reload">重试</v-btn>
+      </p>
+      <p v-if="agenda.pendingActions.size" role="status">
+        部分个人事项未能核对，以下为本机安排。
+        <v-btn variant="text" @click="agenda.refreshActions()">重新核对</v-btn>
+      </p>
+      <ul role="list">
+        <li
+          v-for="{ task, labels, changed } in showTasks ? today : today.slice(0, 2)"
+          :key="task.id"
         >
-          {{ activeIndex + 1 }}/{{ urgentNotices.length }}
-        </span>
+          <div class="daily-copy">
+            <strong v-if="changed" class="text-primary">{{
+              task.cancelled ? '已取消' : '时间有变'
+            }}</strong>
+            <p v-if="changed">原安排：{{ dateSummary(task.deadlines) }}</p>
+            <p v-if="task.proposed && !task.cancelled">新安排：{{ dateSummary(task.proposed) }}</p>
+            <p v-if="task.changeReason">{{ task.changeReason }}</p>
+            <strong>{{ task.title }}</strong>
+            <p v-for="(label, index) in labels" :key="index" class="text-body-small">{{ label }}</p>
+          </div>
+          <v-btn
+            variant="tonal"
+            color="primary"
+            :to="{ path: '/agenda', query: { task: task.id } }"
+          >
+            {{
+              task.cancelled
+                ? '查看变更'
+                : changed
+                  ? '核对改期'
+                  : task.materials.length
+                    ? '查看材料'
+                    : '查看待办'
+            }}
+          </v-btn>
+        </li>
+      </ul>
+    </v-card>
+    <v-card
+      tag="section"
+      v-if="features.dates && (upcoming.length || partial || error)"
+      class="daily-block ddl-notice-bar"
+      border
+      flat
+      rounded="lg"
+    >
+      <header>
+        <h2 class="text-title-medium font-weight-bold">
+          <v-icon icon="$clockAlertOutline" class="me-2" size="20" />近期截止
+          <span class="text-body-small text-on-surface-variant ms-1">未来 7 天 · 北京时间</span>
+        </h2>
         <v-btn
-          icon="$chevronRight"
-          size="40"
+          v-if="upcoming.length > 2"
           variant="text"
-          :disabled="activeIndex >= urgentNotices.length - 1"
-          aria-label="下一条紧急 DDL"
-          @click="showNext"
-        />
-      </div>
-    </div>
-  </AppBanner>
+          size="small"
+          class="px-2"
+          :append-icon="showDeadlines ? '$collapse' : '$expand'"
+          :aria-expanded="showDeadlines"
+          @click="showDeadlines = !showDeadlines"
+        >
+          {{ showDeadlines ? '收起截止项' : `全部 ${upcoming.length} 项` }}
+        </v-btn>
+      </header>
+      <p v-if="error" role="status">
+        {{ error }}
+        <v-btn variant="text" :loading="loading" @click="emit('retry')">刷新截止项</v-btn>
+      </p>
+      <p v-if="partial" role="status">
+        {{
+          upcoming.some((item) => item.deadline === day)
+            ? '仅显示已加载的截止项'
+            : '已加载的事项中没有今日截止'
+        }}
+        <v-btn variant="text" :loading="loading" @click="emit('more')">继续加载</v-btn>
+        <v-btn variant="text" :disabled="loading" @click="emit('retry')">刷新截止项</v-btn>
+      </p>
+      <ul role="list">
+        <li
+          v-for="item in showDeadlines ? upcoming : upcoming.slice(0, 2)"
+          :key="deadlineItemKey(item)"
+        >
+          <router-link
+            class="daily-copy"
+            :to="{
+              name: 'Detail',
+              params: { id: item.id },
+              query: { action: item.occurrenceId, session: item.sessionId ?? undefined },
+            }"
+          >
+            <strong
+              class="daily-time text-body-medium font-weight-bold"
+              :class="item.deadline === day ? 'text-error' : 'text-primary-darken-1'"
+              >{{ dueLabel(item) }}</strong
+            >
+            <p class="daily-title font-weight-medium" :title="item.title">{{ item.title }}</p>
+            <p class="text-body-small text-on-surface-variant">
+              {{
+                [item.source, item.targetAudience, item.deadlineLabel].filter(Boolean).join(' · ')
+              }}
+            </p>
+          </router-link>
+          <HomeTaskButton
+            :notice="item"
+            :action-id="item.occurrenceId"
+            :date="item.deadline"
+            :time="item.deadlineTime"
+          />
+        </li>
+      </ul>
+    </v-card>
+  </div>
 </template>
 
 <style scoped>
 @layer notifai-components {
-  .ddl-notice-bar {
-    margin-inline: 8px;
+  .daily-preview {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 28rem), 1fr));
+    gap: 12px;
   }
-
-  /* Vuetify 默认将 prepend 图标顶对齐（非 prominent 告警），
-     桌面端内容比图标高时需要垂直居中 */
-  .ddl-notice-bar :deep(.v-alert__prepend) {
-    align-self: center;
+  .daily-block {
+    container: preview / inline-size;
+    padding: 2px clamp(12px, 1.5vw, 20px) 4px;
+    overflow-wrap: anywhere;
   }
-
-  .ddl-notice-bar__label {
-    flex-shrink: 0;
-    white-space: nowrap;
-  }
-
-  .ddl-notice-bar__slider {
-    min-width: 0;
-    flex: 1 1 auto;
-  }
-
-  .ddl-notice-bar__chip {
-    max-width: min(calc(100cqw - 8px), 440px);
-  }
-
-  .ddl-notice-bar__slider :deep(.v-slide-group__container) {
-    container-type: inline-size;
-  }
-
-  .ddl-notice-bar__chip :deep(.v-chip__content) {
-    min-width: 0;
-    max-width: 100%;
-  }
-
-  .ddl-notice-bar__chip-title {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .ddl-notice-bar__chip-deadline {
-    flex: 0 0 auto;
-    margin-inline-start: 4px;
-  }
-
-  /* 移动端：单条展示 + 底部翻页，整体高度与桌面单行横幅接近 */
-  .ddl-notice-bar__mobile {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    width: 100%;
-    min-width: 0;
-  }
-
-  .ddl-notice-bar__slides {
-    display: flex;
-    flex: 1 1 0;
-    min-width: 0;
-    overflow-x: auto;
-    overflow-y: hidden;
-    overscroll-behavior-x: contain;
-    scroll-snap-type: x mandatory;
-    scrollbar-width: none;
-  }
-
-  .ddl-notice-bar__slides::-webkit-scrollbar {
-    display: none;
-  }
-
-  .ddl-notice-bar__slide {
-    display: flex;
-    flex: 0 0 100%;
-    min-width: 0;
-    text-align: start;
-    scroll-snap-align: start;
-    scroll-snap-stop: always;
-  }
-
-  .ddl-notice-bar__slide :deep(.v-btn__content) {
-    width: 100%;
-    min-width: 0;
-    gap: 6px;
-  }
-
-  .ddl-notice-bar__slide:focus-visible {
-    outline: 2px solid currentColor;
-    outline-offset: -2px;
-    border-radius: 2px;
-  }
-
-  .ddl-notice-bar__slide-body {
-    display: flex;
-    flex: 1 1 auto;
-    flex-direction: column;
-    min-width: 0;
-  }
-
-  .ddl-notice-bar__slide-icon {
-    flex: 0 0 auto;
-    align-self: center;
-  }
-
-  .ddl-notice-bar__slide-title {
-    display: block;
-    width: 100%;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .ddl-notice-bar__slide-meta {
-    display: flex;
-    align-items: center;
-    gap: 2px;
-    min-width: 0;
-    max-width: 100%;
-  }
-
-  .ddl-notice-bar__slide-source {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .ddl-notice-bar__slide-remaining {
-    flex: 0 0 auto;
-    white-space: nowrap;
-  }
-
-  .ddl-notice-bar__pager {
-    display: flex;
-    flex: 0 0 auto;
-    align-items: center;
-  }
-
-  .ddl-notice-bar__pager :deep(.v-btn) {
-    color: inherit;
-  }
-
-  .ddl-notice-bar__pager-count {
-    min-width: 2.4em;
-    text-align: center;
+  .daily-time {
     font-variant-numeric: tabular-nums;
-    white-space: nowrap;
+  }
+  .daily-title {
+    font-size: 1rem;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
+    line-height: 1.45;
+    margin-block: 2px;
+  }
+  .daily-block header,
+  .daily-block li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    min-block-size: 44px;
+  }
+  .daily-block ul {
+    list-style: none;
+    display: grid;
+    column-gap: 32px;
+  }
+  @container preview (min-width: 42rem) {
+    .daily-block ul:has(li + li) {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .daily-block li:nth-child(even) {
+      position: relative;
+    }
+    .daily-block li:nth-child(even)::before {
+      content: '';
+      position: absolute;
+      inset-block: 12px;
+      inset-inline-start: -16px;
+      border-inline-start: thin solid rgba(var(--v-border-color), var(--v-border-opacity));
+    }
+  }
+  .daily-block li {
+    padding-block: 0.5rem;
+    border-block-start: thin solid rgba(var(--v-theme-on-surface), 0.14);
+  }
+  .daily-copy {
+    flex: 1 1 min(10rem, 100%);
+    min-inline-size: 0;
+    color: inherit;
+    text-decoration: none;
+  }
+  a.daily-copy:is(:hover, :focus-visible) {
+    text-decoration: underline;
+  }
+  .daily-block :deep(.v-btn) {
+    min-height: 44px;
   }
 }
 </style>

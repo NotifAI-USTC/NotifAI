@@ -1,7 +1,8 @@
 import { flushPromises, shallowMount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
-import { nextTick } from 'vue'
-import { getLocalToday, shiftLocalMonth } from '../utils/date'
+import { nextTick, ref } from 'vue'
+import { beijingDay } from '../schedule/api'
+import { shiftLocalMonth } from '../utils/date'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CalendarItem, DeadlineItem, NoticeItem } from '../types/notice'
 
@@ -30,10 +31,10 @@ interface MockSettingsStore {
 
 const mocks = vi.hoisted(() => ({
   fetchNotices: vi.fn(),
+  stars: [] as string[],
   fetchNoticeById: vi.fn(),
   fetchCalendarNotices: vi.fn(),
   fetchDeadlineNotices: vi.fn(),
-  fetchStats: vi.fn(),
   readNoticeFeedCache: vi.fn(),
   writeNoticeFeedCache: vi.fn(),
   writeNoticeDetailCache: vi.fn(),
@@ -42,13 +43,23 @@ const mocks = vi.hoisted(() => ({
   storeState: undefined as MockSettingsStore | undefined,
 }))
 
+vi.mock('../composables/useCampusPreferences', () => {
+  return {
+    useCampusPreferences: () => ({
+      starredSources: ref(mocks.stars),
+      searches: ref([]),
+      error: ref(''),
+      toggleSource: vi.fn(),
+    }),
+  }
+})
+
 vi.mock('../utils/request', () => ({
   ApiConfigurationError: class ApiConfigurationError extends Error {},
   fetchNotices: mocks.fetchNotices,
   fetchNoticeById: mocks.fetchNoticeById,
   fetchCalendarNotices: mocks.fetchCalendarNotices,
   fetchDeadlineNotices: mocks.fetchDeadlineNotices,
-  fetchStats: mocks.fetchStats,
 }))
 
 vi.mock('../utils/noticeFeedCache', () => ({
@@ -173,6 +184,7 @@ describe('view request lifecycle', () => {
     setActivePinia(createPinia())
     vi.clearAllMocks()
     mocks.readNoticeFeedCache.mockResolvedValue(null)
+    mocks.stars = []
     mocks.fetchDeadlineNotices.mockResolvedValue({ items: [], total: 0 })
     const storeState = mocks.storeState!
     storeState.subscriptionMode = 'all'
@@ -242,46 +254,73 @@ describe('view request lifecycle', () => {
 
     expect(mocks.fetchDeadlineNotices).toHaveBeenCalledWith(
       {
-        days: 3,
+        days: 7,
         sources: ['教务处', '计算机学院'],
         page: 1,
-        pageSize: 10,
+        pageSize: 100,
       },
       expect.any(AbortSignal),
     )
     expect(wrapper.get('.ddl-bar-stub').text()).toBe('1')
   })
 
-  it('counts each current phase once even when the compatibility date is expired', async () => {
-    const point = {
-      date: getLocalToday(),
-      time: '10:00',
-      label: '报名',
-      audience: null,
-      occurrenceId: '1'.repeat(32),
-    }
+  it('keeps the latest day first, then promotes starred sources without widening subscriptions', async () => {
+    mocks.stars = ['cs']
+    const store = mocks.storeState!
+    store.subscriptionMode = 'custom'
+    store.subscribedDepts = ['教务处', '计算机学院']
     mocks.fetchNotices.mockResolvedValue({
+      total: 4,
       items: [
-        makeNotice({
-          deadline: '2000-01-01',
-          deadlineOccurrences: [
-            point,
-            { ...point, occurrenceId: '2'.repeat(32), label: '提交', time: '17:00' },
-            { ...point, occurrenceId: '3'.repeat(32), date: '2000-01-01' },
-          ],
-        }),
+        makeNotice({ id: 'b', title: '同日普通', sourceId: 'teach' }),
+        makeNotice({ id: 'c', title: '同日星标', source: '计算机学院', sourceId: 'cs' }),
+        makeNotice({ id: 'd', title: '未关注', source: '研究生院', sourceId: 'gradschool' }),
+        makeNotice({ id: 'a', title: '更新一天', publishDate: '2026-07-31', sourceId: 'teach' }),
       ],
-      total: 1,
-      invalidItemCount: 0,
     })
-    mocks.fetchDeadlineNotices.mockResolvedValue({ items: [], total: 0 })
     const wrapper = shallowMount(Home, { global: { stubs } })
     wrappers.push(wrapper)
     await flushPromises()
-    const stats = wrapper.get('[aria-label="通知统计概览"]').text()
-    expect(stats).toContain('当前列表已加载 1 条')
-    expect(stats).toContain('当前列表近 7 天 DDL 2 个')
+    expect(wrapper.findAll('.notice-card-stub').map((item) => item.text())).toEqual([
+      '更新一天',
+      '同日星标',
+      '同日普通',
+    ])
   })
+
+  it('submits a sentence to discovery without leaking private filters and can still search the original words', async () => {
+    mocks.fetchNotices.mockResolvedValue({ total: 0, items: [] })
+    mocks.storeState!.blacklistKeywords = ['私人词']
+    const wrapper = shallowMount(Home, {
+      global: {
+        stubs: {
+          ...stubs,
+          VTextField: {
+            name: 'VTextField',
+            template: '<input @input="$emit(\'update:modelValue\', $event.target.value)" />',
+          },
+          VBtn: { template: '<button><slot /></button>' },
+        },
+      },
+    })
+    wrappers.push(wrapper)
+    const q = '周五下午三点后，东区的人工智能讲座'
+    await wrapper.get('input').setValue(q)
+    await wrapper.get('form').trigger('submit')
+    expect(mocks.push).toHaveBeenCalledWith({ path: '/discover', query: { mode: 'search', q } })
+    await wrapper.get('input').trigger('focus')
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text() === '按原词搜通知')!
+      .trigger('click')
+    await flushPromises()
+    expect(mocks.fetchNotices).toHaveBeenLastCalledWith(
+      expect.objectContaining({ keyword: q }),
+      expect.any(AbortSignal),
+    )
+    expect(wrapper.text()).toContain(`关键词：${q}`)
+  })
+
   it('aborts the Home deadline request on unmount', async () => {
     let deadlineSignal: AbortSignal | undefined
     mocks.fetchNotices.mockImplementation(() => pendingPromise())
@@ -323,6 +362,24 @@ describe('view request lifecycle', () => {
       expect.any(AbortSignal),
     )
     expect(wrapper.text()).not.toContain('通知加载失败')
+  })
+
+  it('continues past a page of activity previews without hiding an actionable notice', async () => {
+    mocks.fetchNotices
+      .mockResolvedValueOnce({
+        items: [makeNotice({ activityPreview: true, title: '讲座预告' })],
+        total: 2,
+        nextCursor: 'next',
+      })
+      .mockResolvedValueOnce({
+        items: [makeNotice({ id: 'submit', title: '提交材料' })],
+        total: 2,
+        nextCursor: null,
+      })
+    const wrapper = shallowMount(Home, { global: { stubs } })
+    wrappers.push(wrapper)
+    await flushPromises()
+    expect(wrapper.findAll('.notice-card-stub').map((card) => card.text())).toEqual(['提交材料'])
   })
 
   it('skips a fully read page to find unread notices in the default feed', async () => {
@@ -965,7 +1022,7 @@ describe('view request lifecycle', () => {
   })
 
   it('renders deadline events when the publication date is unknown', async () => {
-    const today = getLocalToday()
+    const today = beijingDay()
     mocks.fetchCalendarNotices.mockResolvedValue({
       items: [
         makeCalendarItem({
@@ -973,6 +1030,15 @@ describe('view request lifecycle', () => {
           title: '仅截止通知',
           publishDate: null,
           deadline: today,
+          deadlineOccurrences: [
+            {
+              occurrenceId: 'a'.repeat(32),
+              label: '交表',
+              date: today,
+              time: null,
+              audience: null,
+            },
+          ],
         }),
       ],
       total: 1,
@@ -1014,10 +1080,27 @@ describe('view request lifecycle', () => {
   })
 
   it('keeps the previous calendar range visible and recovers on retry', async () => {
-    const today = getLocalToday()
+    const today = beijingDay()
+    const nextMonth = shiftLocalMonth(today, 1)!
     mocks.fetchCalendarNotices
       .mockResolvedValueOnce({
-        items: [makeCalendarItem({ id: 'current', title: '本月通知', publishDate: today })],
+        items: [
+          makeCalendarItem({
+            id: 'current',
+            title: '本月通知',
+            publishDate: today,
+            deadline: today,
+            deadlineOccurrences: [
+              {
+                occurrenceId: 'b'.repeat(32),
+                label: '报名',
+                date: today,
+                time: null,
+                audience: null,
+              },
+            ],
+          }),
+        ],
         total: 1,
         truncated: false,
       })
@@ -1027,7 +1110,17 @@ describe('view request lifecycle', () => {
           makeCalendarItem({
             id: 'next',
             title: '下月通知',
-            publishDate: shiftLocalMonth(today, 1),
+            publishDate: nextMonth,
+            deadline: nextMonth,
+            deadlineOccurrences: [
+              {
+                occurrenceId: 'c'.repeat(32),
+                label: '报名',
+                date: nextMonth,
+                time: null,
+                audience: null,
+              },
+            ],
           }),
         ],
         total: 1,

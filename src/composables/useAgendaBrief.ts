@@ -2,23 +2,26 @@ import { computed, onMounted, onScopeDispose, ref, shallowRef, watch } from 'vue
 import { useUserSettingsStore } from '../stores/userSettings'
 import type { NoticeItem } from '../types/notice'
 import { comparePoints, deadlinePoints, deadlineUid } from '../utils/deadlines'
-import { formatLocalDate, shiftLocalDays } from '../utils/date'
+import { shiftLocalDays } from '../utils/date'
+import { beijingDay } from '../schedule/api'
 import { getAgendaChanges } from '../utils/agendaChanges'
-import { noticeDates, sameDates } from '../utils/agenda'
+import { activeDates, noticeDates, sameDates } from '../utils/agenda'
 import { fetchNotices, fetchNoticesByIds } from '../utils/request'
 import { useAgenda } from './useAgenda'
-import { useToday } from './useToday'
 
 function localDay(timestamp?: string | null) {
-  return timestamp ? formatLocalDate(new Date(timestamp)) : ''
+  return timestamp ? beijingDay(new Date(timestamp)) : ''
 }
 
 /** Reconcile against current batch data, never against an intermediate historical event. */
 export function useAgendaBrief() {
   const agenda = useAgenda()
   const settings = useUserSettingsStore()
-  const midnight = useToday()
-  const today = computed(() => formatLocalDate(midnight.value))
+  const today = ref(beijingDay())
+  let dayTimer: number | undefined
+  function syncDay() {
+    today.value = beijingDay()
+  }
   const loading = ref(false)
   const error = ref('')
   const more = ref(false)
@@ -35,7 +38,7 @@ export function useAgendaBrief() {
     active.value
       .flatMap((task) => {
         const end = shiftLocalDays(today.value, 1)!
-        const rows = task.deadlines.flatMap((point, index) =>
+        const rows = activeDates(task).flatMap((point, index) =>
           point.date <= end
             ? [
                 {
@@ -46,7 +49,7 @@ export function useAgendaBrief() {
               ]
             : [],
         )
-        if (task.personalDate && task.personalDate <= end)
+        if (!task.cancelled && task.personalDate && task.personalDate <= end)
           rows.push({
             task,
             key: `${task.id}:personal`,
@@ -67,11 +70,13 @@ export function useAgendaBrief() {
           a.key.localeCompare(b.key),
       ),
   )
-  const changed = computed(() => active.value.filter((task) => task.proposed))
+  const changed = computed(() => active.value.filter((task) => task.proposed || task.cancelled))
   const followed = computed(() => {
     const notices = new Map<string, NoticeItem>()
     const exclusions = settings.blacklistKeywords.map((word) => word.toLocaleLowerCase())
-    const tasks = new Set(agenda.snapshot.tasks.map((task) => task.noticeId))
+    const tasks = new Set(
+      agenda.snapshot.tasks.filter((task) => !task.actionId).map((task) => task.noticeId),
+    )
     for (const list of [
       settings.noticeCache.values(),
       recent.value,
@@ -103,10 +108,17 @@ export function useAgendaBrief() {
   )
   const upcoming = computed(() => {
     const end = shiftLocalDays(today.value, 1)!
+    const actions = new Set(agenda.snapshot.tasks.map((task) => task.actionId))
     return followed.value
       .flatMap((notice) =>
         deadlinePoints(notice)
-          .filter((point) => point.date >= today.value && point.date <= end)
+          .filter(
+            (point) =>
+              point.occurrenceId &&
+              !actions.has(point.occurrenceId) &&
+              point.date >= today.value &&
+              point.date <= end,
+          )
           .map((point) => ({
             id: notice.id,
             title: notice.title,
@@ -173,7 +185,7 @@ export function useAgendaBrief() {
         if (sourceFilters.sources?.length === 0) return
         const result = await fetchNotices(
           mode === 'news'
-            ? { ...filters, since: midnight.value.toISOString() }
+            ? { ...filters, since: new Date(`${day}T00:00:00+08:00`).toISOString() }
             : {
                 ...filters,
                 sort: 'deadline',
@@ -244,6 +256,7 @@ export function useAgendaBrief() {
         loadList('deadlines'),
         loadLinked([...ids]),
         loadUpdates(),
+        agenda.refreshActions(),
       ])
       if (signal.aborted || owner !== agenda.scope || day !== today.value || !agenda.ready) return
       const merged = new Map(linked.value.filter((n) => ids.has(n.id)).map((n) => [n.id, n]))
@@ -252,7 +265,14 @@ export function useAgendaBrief() {
       // Merge into the newest snapshot: a foreground reminder or an edit can finish mid-request.
       const current = agenda.snapshot
       const tasks = current.tasks.map((task) => {
-        if (!task.noticeId || task.hidden || task.completedAt || !related.has(task.noticeId))
+        if (
+          task.actionId ||
+          task.manualOnly ||
+          !task.noticeId ||
+          task.hidden ||
+          task.completedAt ||
+          !related.has(task.noticeId)
+        )
           return task
         const notice = latest.get(task.noticeId)
         if (!notice) return task
@@ -283,6 +303,7 @@ export function useAgendaBrief() {
           return task
         return { ...task, proposed }
       })
+      if (agenda.pendingActions.size) warnings.push('部分场次未能核对，相关提醒暂停')
       pendingChecks.value = unverified
       if (unverified.size) warnings.push(`${unverified.size} 条通知缺失或分析未确认，保留原安排`)
       if (cursor > current.cursor || tasks.some((task, i) => task !== current.tasks[i])) {
@@ -317,8 +338,14 @@ export function useAgendaBrief() {
     },
     { immediate: true },
   )
-  onMounted(() => window.addEventListener('online', refresh))
+  onMounted(() => {
+    dayTimer = window.setInterval(syncDay, 60_000)
+    window.addEventListener('focus', syncDay)
+    window.addEventListener('online', refresh)
+  })
   onScopeDispose(() => {
+    window.clearInterval(dayTimer)
+    window.removeEventListener('focus', syncDay)
     controller?.abort()
     window.removeEventListener('online', refresh)
   })

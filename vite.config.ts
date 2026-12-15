@@ -82,6 +82,10 @@ export default defineConfig(({ command, mode }) => {
         'vuetify/components/VMenu',
         'vuetify/components/VSelect',
         'vuetify/components/VTooltip',
+        'vuetify/components/VBtnGroup',
+        'vuetify/components/VSheet',
+        'vuetify/components/VSlideGroup',
+        'vuetify/components/transitions',
       ],
     },
     resolve: {
