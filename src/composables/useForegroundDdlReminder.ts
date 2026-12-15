@@ -119,7 +119,7 @@ export function useForegroundDdlReminder(): void {
         if (blocked.some((kw) => text.includes(kw))) continue
 
         const notification = sendNotification('NotifAI · DDL 提醒', {
-          body: `${deadlineItemTitle(notice)}\n截止日期：${notice.deadline}${notice.before ? '前' : ''}${notice.deadlineTime ? '（北京时间）' : '，具体时刻请核对'}`,
+          body: `${deadlineItemTitle(notice)}\n截止日期：${notice.deadline}${notice.before ? '前' : ''}${notice.deadlineTime ? '（北京时间）' : '，具体时刻未注明'}`,
           tag: `${storageKey}:${key}`,
           onClick() {
             if (account.transitioning || (account.user?.id ?? null) !== accountId) return

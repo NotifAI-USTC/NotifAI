@@ -11,7 +11,6 @@ import type { NoticeItem } from '../types/notice'
 import { buildNoticeUrl } from '../utils/appUrl'
 import { buildMonthIcs, downloadIcs } from '../utils/ics'
 import { copyText } from '../utils/share'
-import { normalizeTrustedNoticeUrl } from '../utils/validation'
 import {
   actionTime,
   deadlineState,
@@ -27,7 +26,6 @@ const props = defineProps<{
   now: string
   ordinal: number
 }>()
-const emit = defineEmits<{ locate: [text: string] }>()
 const router = useRouter()
 const agenda = useAgenda()
 const snackbar = useSnackbar()
@@ -60,7 +58,6 @@ const irreversible = computed(() => {
       .replace(/\*+/g, '') || ''
   )
 })
-const poster = computed(() => normalizeTrustedNoticeUrl(props.session.cover))
 const origin = computed(
   () =>
     props.session.originUrl ||
@@ -84,7 +81,7 @@ const registration = computed(() => {
     return a.startDate || a.evidence.includes('即日起') ? '报名期内' : '尚未到截止日'
   })
   return (
-    ['报名期内', '尚未到截止日', '今日截止', '尚未开放', '今日截止，具体时刻请核对', '待核对'].find(
+    ['报名期内', '尚未到截止日', '今日截止', '尚未开放', '今日截止，具体时刻未注明', '待核对'].find(
       (s) => states.includes(s),
     ) || '报名已截止'
   )
@@ -155,9 +152,15 @@ function download() {
       <v-icon icon="$calendarClock" size="21" class="me-1" />
       <span v-if="!active">【{{ statusLabels[session.status] }}】</span>
       <span v-if="ordinal">场次 {{ ordinal }} · </span
-      >{{ ordinal || session.category ? session.title : '办理时间与依据' }}
+      >{{
+        ordinal || session.category
+          ? session.title
+          : session.actions.some((a) => a.kind === 'event')
+            ? '活动时间'
+            : '办理时间'
+      }}
     </h2>
-    <p v-if="!active" class="mt-1">此场次已失效，不再生成提醒。请核对主办方最新说明。</p>
+    <p v-if="!active" class="mt-1">此场次已失效，已停止提醒。</p>
     <p v-else-if="lead" class="my-3 bg-background rounded-lg pa-3 font-weight-medium">
       {{ lead.audience }} · {{ lead.action.label }} · {{ actionTime(lead.action) }}
       <span v-if="lead.action.status !== 'active'">（{{ statusLabels[lead.action.status] }}）</span>
@@ -181,13 +184,13 @@ function download() {
     </p>
     <p v-if="session.organizer">主办方：{{ session.organizer }}</p>
     <p v-if="session.speaker">报告人：{{ session.speaker }}</p>
-    <p v-if="session.category">资格范围：{{ session.audience || '未注明，请查看原文' }}</p>
+    <p v-if="session.category">资格范围：{{ session.audience || '未注明' }}</p>
     <p v-if="active && (registration || session.category)">
       报名：{{ registration || '待核对' }}
-      <span v-if="session.actions.some((a) => a.capacityLimited)"> · 余量请查主办方</span>
+      <span v-if="session.actions.some((a) => a.capacityLimited)"> · 名额有限</span>
     </p>
     <p v-if="attendance">旁听规则（原文）：{{ attendance }}</p>
-    <p v-if="active && session.category && !event">开场时间待核对，请查看原文或海报。</p>
+    <p v-if="active && session.category && !event">开场时间待核对。</p>
     <p v-else-if="event && event.id !== lead?.action.id">开场：{{ actionTime(event) }}</p>
     <div class="d-flex align-center flex-wrap ga-2 mt-2">
       <v-btn
@@ -206,16 +209,8 @@ function download() {
         rel="noopener noreferrer"
         >查看入会方式</a
       >
-      <a v-if="poster" :href="poster" target="_blank" rel="noopener noreferrer">查看海报原图</a>
       <template v-for="source in sources" :key="source.noticeId">
-        <a
-          v-if="source.originUrl"
-          :href="source.originUrl"
-          target="_blank"
-          rel="noopener noreferrer"
-          >{{ source.source }}原文</a
-        >
-        <RouterLink v-else-if="source.noticeId !== notice.id" :to="'/detail/' + source.noticeId"
+        <RouterLink v-if="source.noticeId !== notice.id" :to="'/detail/' + source.noticeId"
           >{{ source.source }}通知</RouterLink
         >
       </template>
@@ -250,7 +245,7 @@ function download() {
           />
           {{ verificationLabels[a.verification] }}
           <span v-if="active && deadlineState(a, now)"> · {{ deadlineState(a, now) }}</span>
-          <span v-else-if="a.date && !a.time"> · 具体时刻请核对</span>
+          <span v-else-if="a.date && !a.time"> · 具体时刻未注明</span>
           <span v-if="a.capacityLimited"> · 名额有限</span>
         </p>
         <p v-if="a.previousDate" class="font-weight-bold my-1">
@@ -258,7 +253,6 @@ function download() {
             session.source
           }}）。请核对自定提醒。
         </p>
-        <p v-if="a.reason" class="my-1">{{ a.reason }}</p>
         <p v-if="a.kind === 'window' && irreversible" class="my-1 font-weight-bold">
           原文提醒：{{ irreversible }}
         </p>
@@ -293,34 +287,12 @@ function download() {
             class="confirmation"
           >
             <summary>个人确认日期</summary>
-            <p>请先核对原文。确认仅用于自己的待办，不会改动公共日期。</p>
+            <p>确认后仅用于个人待办。</p>
             <v-btn color="primary" variant="tonal" :disabled="!agenda.ready" @click="add(a, true)"
               >已核对，加入个人待办</v-btn
             >
           </details>
         </div>
-        <details :open="a.id === selected" class="text-body-medium">
-          <summary>查看依据 · 第 {{ a.version }} 版</summary>
-          <blockquote
-            v-if="a.evidence"
-            :cite="origin || undefined"
-            class="bg-background rounded pa-3"
-          >
-            {{ a.evidence }}
-          </blockquote>
-          <p v-else>暂无可定位的原句，请核对原文、海报或附件。</p>
-          <div class="d-flex flex-wrap ga-2 align-center">
-            <v-btn
-              v-if="a.evidence && a.noticeId === notice.id && notice.cleanContent"
-              variant="text"
-              color="primary"
-              @click="emit('locate', a.evidence)"
-              >定位原文</v-btn
-            >
-            <a v-if="origin" :href="origin" target="_blank" rel="noopener noreferrer">打开原文</a>
-            <a v-if="poster" :href="poster" target="_blank" rel="noopener noreferrer">查看原图</a>
-          </div>
-        </details>
       </article>
     </details>
     <div
@@ -334,7 +306,7 @@ function download() {
           公开日程：{{ session.title }} · {{ actionTime(event) }} ·
           {{ session.location || '地点待核对' }}。含来源，不含个人标记或备注。
         </p>
-        <p>在日历客户端添加订阅，更新频率由客户端决定。一次性下载的文件不会自动更新。</p>
+        <p>订阅由日历客户端定期刷新。</p>
         <div class="d-flex flex-wrap ga-2 mt-2">
           <v-btn variant="tonal" color="primary" @click="copyLink(true)">复制订阅地址</v-btn>
           <v-btn variant="text" @click="download">一次性下载 ICS</v-btn>

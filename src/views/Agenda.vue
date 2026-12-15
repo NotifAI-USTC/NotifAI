@@ -421,7 +421,7 @@ onScopeDispose(() => {
                 <p>
                   事项仅保存在本设备，不跨设备同步。网页打开时检查提醒，没有通知权限时仍可使用页内提醒。
                 </p>
-                <p id="task-export-note">一次性下载的日历文件不会自动更新。</p>
+                <p id="task-export-note">导出为一次性日历文件。</p>
                 <v-btn to="/user/feeds" variant="text" prepend-icon="$rss">查看日历订阅</v-btn>
               </div>
             </v-expand-transition>
@@ -524,7 +524,7 @@ onScopeDispose(() => {
               class="task-point mt-2 text-body-medium"
             >
               <strong>{{ dateSummary([point]) }}</strong>
-              <span v-if="!point.time"> · 具体时刻请核对</span>
+              <span v-if="!point.time"> · 具体时刻未注明</span>
               <span v-if="point.capacityLimited"> · 额满即止</span>
               <p
                 v-if="
@@ -558,7 +558,7 @@ onScopeDispose(() => {
               type="warning"
               role="status"
             >
-              未能确认最新日期，请核对原通知。{{
+              未能确认最新日期。{{
                 task.actionId ? '相关提醒暂停，请刷新重试。' : ''
               }}
             </AppBanner>

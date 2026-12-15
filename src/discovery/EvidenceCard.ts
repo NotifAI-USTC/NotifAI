@@ -16,8 +16,7 @@ const labels = new Map(
 export const EvidenceCard: FunctionalComponent<{
   hit: Hit
   current?: boolean
-  ranked?: boolean
-}> = ({ hit, current, ranked }) => {
+}> = ({ hit, current }) => {
   const tags = hit.categories.map(getNoticeCategoryName)
   if (hit.contentType) tags.unshift(getNoticeContentTypeName(hit.contentType))
   return h(
@@ -76,11 +75,6 @@ export const EvidenceCard: FunctionalComponent<{
       hit.reasons.length
         ? h('p', { class: 'text-body-small text-on-surface-variant mt-2' }, hit.reasons.join(' · '))
         : null,
-      ranked &&
-        h('details', { class: 'mt-2 text-body-small' }, [
-          h('summary', '排序说明'),
-          h('p', `排序分 ${hit.score}，仅用于本次检索。`),
-        ]),
     ],
   )
 }
@@ -88,5 +82,4 @@ export const EvidenceCard: FunctionalComponent<{
 EvidenceCard.props = {
   hit: { type: Object as PropType<Hit>, required: true },
   current: Boolean,
-  ranked: Boolean,
 }

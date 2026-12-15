@@ -45,7 +45,7 @@ const today = computed(() => {
           point.label,
           point.before ? `今天${point.time}前` : point.time,
           point.before ? '' : past ? `已${when}` : `今天${when}`,
-          !point.time && '具体时刻请核对',
+          !point.time && '具体时刻未注明',
         ]
           .filter(Boolean)
           .join(' ')
@@ -95,7 +95,7 @@ const upcoming = computed(() => {
 function dueLabel(item: DeadlineItem) {
   const date =
     item.deadline === day.value ? '今天' : item.deadline === tomorrow.value ? '明天' : item.deadline
-  return `${date}${item.deadlineTime ? ` ${item.deadlineTime}` : ''}${item.before ? '前' : '截止'}${item.deadlineTime ? '' : '，具体时刻请核对'}`
+  return `${date}${item.deadlineTime ? ` ${item.deadlineTime}` : ''}${item.before ? '前' : '截止'}${item.deadlineTime ? '' : '，具体时刻未注明'}`
 }
 </script>
 

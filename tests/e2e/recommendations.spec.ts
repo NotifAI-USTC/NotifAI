@@ -173,7 +173,7 @@ test('merges recommendations into the single home list after keyboard opt-in', a
   expect(state.listCalls).toEqual([alice.id])
 })
 
-test('keeps strict subscriptions local to each account and pairs reasons with ranked notices', async ({
+test('keeps strict subscriptions local and shows ranked cards without reasons', async ({
   page,
 }) => {
   const state = await installAccount(page, alice, true)
@@ -189,12 +189,17 @@ test('keeps strict subscriptions local to each account and pairs reasons with ra
   await page.reload()
   await expect(strict).toBeChecked()
   await tab(page, '首页').click()
-  await expect(
-    cards(page).filter({ hasText: '推荐通知一' }).getByText('推荐理由：与你感兴趣的通知相似'),
-  ).toBeVisible()
-  await expect(
-    cards(page).filter({ hasText: '推荐通知二' }).getByText('推荐理由：来自你订阅的来源'),
-  ).toBeVisible()
+  for (const title of ['推荐通知一', '推荐通知二']) {
+    const card = cards(page).filter({ hasText: title })
+    await expect(card).toBeVisible()
+    await expect(card).not.toContainText(/推荐理由|展开标题|手动加入待办/)
+    await expect(card.getByRole('link', { name: /^看原文/ })).toHaveCount(0)
+  }
+  const bell = cards(page)
+    .getByRole('button', { name: /^手动加入待办：/ })
+    .first()
+  await expect(bell.locator('svg')).toBeVisible()
+  await expect(bell).toHaveText('')
   expect(modes).toEqual(['strict'])
   state.user = bob
   await page.reload()
@@ -668,7 +673,7 @@ test('replaces the page navigation with notice actions on the detail page', asyn
   const favorite = actions.getByRole('button', { name: '收藏通知', exact: true })
   const share = actions.getByRole('button', { name: '分享通知', exact: true })
   await expect(positive).toBeVisible()
-  await expect(actions.getByRole('button')).toHaveCount(5)
+  await expect(actions.getByRole('button')).toHaveCount(7)
   await expect(page.locator('.app-nav .v-list-item, .v-bottom-navigation a')).toHaveCount(0)
   await expect(page.getByRole('button', { name: '分享通知', exact: true })).toHaveCount(1)
 
@@ -725,15 +730,26 @@ test('replaces the page navigation with notice actions on the detail page', asyn
   await expect(actions).toHaveCount(0)
 })
 
-test('offers only pin, favorite and share in the detail action bar for a guest', async ({
-  page,
-}) => {
+test('offers icon-only task and issue actions in the guest detail bar', async ({ page }) => {
   await installAccount(page, null)
   const session = page.waitForResponse('**/api/auth/session')
   await page.goto(`/#/detail/${mockNotices[0]!.id}`)
   expect((await session).status()).toBe(401)
   const actions = page.locator('.detail-actions')
-  await expect(actions.getByRole('button')).toHaveCount(3)
+  await expect(actions.getByRole('button')).toHaveCount(5)
+  await expect(page.getByRole('button', { name: '原文', exact: true })).toHaveCount(0)
+  const report = actions.getByRole('button', { name: '反馈问题' })
+  await expect(report).toHaveText('')
+  await report.click()
+  const dialog = page.getByRole('dialog', { name: '反馈问题' })
+  await expect(dialog.getByText('信息错误')).toBeVisible()
+  await dialog.getByRole('button', { name: '关闭反馈' }).click()
+  const task = actions.getByRole('button', { name: '手动加入待办' })
+  await expect(task).toHaveText('')
+  await task.click()
+  await actions.getByRole('button', { name: '管理待办' }).click()
+  await expect(page.getByText('编辑个人事项', { exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
   await expect(actions.getByRole('button', { name: '置顶通知' })).toBeVisible()
   await expect(actions.getByRole('button', { name: '收藏通知' })).toBeVisible()
   await expect(actions.getByRole('button', { name: '分享通知' })).toBeVisible()

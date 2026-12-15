@@ -41,7 +41,7 @@ onMounted(
       {{ error }} <v-btn variant="text" prepend-icon="$refresh" @click="retry">重试</v-btn>
     </AppBanner>
     <div v-if="content" class="body mt-4" v-html="content" />
-    <p v-else-if="data">正文暂不可用，请查看原文。</p>
+    <p v-else-if="data">正文暂不可用。</p>
   </v-card-text>
 </template>
 

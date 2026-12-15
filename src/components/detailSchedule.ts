@@ -75,7 +75,7 @@ export function deadlineState(action: Action, now: string) {
   const today = now.slice(0, 10)
   const dated = action.date < today || (action.date === today && action.before && !action.time)
   if (dated || (action.time && `${action.date}T${action.time}` <= now)) return '已截止'
-  if (action.date === today) return action.time ? '今日截止' : '今日截止，具体时刻请核对'
+  if (action.date === today) return action.time ? '今日截止' : '今日截止，具体时刻未注明'
   if (action.startDate && action.startDate > today) return '尚未开放'
   if (action.startDate && action.startTime && `${action.startDate}T${action.startTime}` > now)
     return '尚未开放'

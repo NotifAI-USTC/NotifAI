@@ -1059,7 +1059,7 @@ onBeforeUnmount(() => {
         </div>
         <div class="text-body-small text-on-surface-variant">
           <p id="calendar-export-note">
-            仅导出所选图层{{ layers.personal ? '（含我的安排）' : '' }}，文件不会自动更新。
+            一次性导出所选图层{{ layers.personal ? '（含我的安排）' : '' }}。
           </p>
           <p v-if="layers.personal">我的安排保存在本设备，网页打开时检查提醒。</p>
         </div>
@@ -1149,10 +1149,10 @@ onBeforeUnmount(() => {
                   {{ event.start }} {{ event.time }}
                 </p>
                 <p v-if="event.point?.before && !event.time">
-                  {{ event.start }} 前，具体时刻请核对原文。
+                  {{ event.start }} 前，具体时刻未注明。
                 </p>
                 <p v-else-if="event.type === 'deadline' && !event.time">
-                  仅注明截止日，具体时刻请核对原文。
+                  具体时刻未注明。
                 </p>
                 <p v-if="event.task" class="font-weight-medium">
                   我的安排{{ event.personalDate ? ' · 个人截止' : ''

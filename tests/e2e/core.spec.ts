@@ -30,6 +30,16 @@ test.beforeEach(async ({ page }) => {
   await page.reload()
 })
 
+test('normalizes an explicit entry file before navigating and going back', async ({ page }) => {
+  await page.goto('/index.html?from=a%2Bb#/user?tab=profile')
+  await expect(page.locator('.v-app-bar-title', { hasText: '个人中心' })).toBeVisible()
+  await expect(page).toHaveURL('/?from=a%2Bb#/user?tab=profile')
+  await page.getByText('日历', { exact: true }).click()
+  await expect(page).toHaveURL('/?from=a%2Bb#/calendar')
+  await page.goBack()
+  await expect(page).toHaveURL('/?from=a%2Bb#/user?tab=profile')
+})
+
 test('loads the notice feed and opens a detail without runtime or layout errors', async ({
   page,
 }) => {
@@ -50,7 +60,7 @@ test('loads the notice feed and opens a detail without runtime or layout errors'
   await firstNotice.click()
   await expect(page).toHaveURL(/#\/detail\/[A-Za-z0-9_-]+$/)
   await expect(page.locator('.v-app-bar-title', { hasText: '通知详情' })).toBeVisible()
-  await expect(page.getByText('AI 摘要 · 日期请对照原文', { exact: true })).toBeVisible()
+  await expect(page.getByText('AI 摘要', { exact: true })).toBeVisible()
   expect(consoleErrors).toEqual([])
 })
 
@@ -68,7 +78,7 @@ test('opens a shared notice before showing onboarding on the home page', async (
   const sharedPage = await context.newPage()
   await sharedPage.goto(page.url())
   const onboarding = sharedPage.getByRole('heading', { name: '欢迎使用 NotifAI-USTC' })
-  await expect(sharedPage.getByText('AI 摘要 · 日期请对照原文', { exact: true })).toBeVisible()
+  await expect(sharedPage.getByText('AI 摘要', { exact: true })).toBeVisible()
   await expect(onboarding).toHaveCount(0)
 
   await sharedPage.goto('/#/')

@@ -198,8 +198,7 @@ async function copyPublic(url: string) {
       <v-divider class="my-4" />
       <h3 class="text-title-medium mb-2">公开订阅链接</h3>
       <p>
-        任何人可读取链接里的筛选词，请勿填写个人信息。Atom 提供最新通知，ICS
-        提供发布或截止日期，不代表实际开场。订阅刷新频率由客户端决定；直接下载的文件不会自动更新。
+        任何人可读取链接里的筛选词，请勿填写个人信息。Atom 提供最新通知，ICS 提供发布或截止日期。
       </p>
       <p v-if="note" class="mt-2" role="status">{{ note }}</p>
       <div class="fields my-4">

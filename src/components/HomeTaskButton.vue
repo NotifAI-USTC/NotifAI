@@ -89,8 +89,10 @@ async function add() {
   <v-btn
     :variant="actionId ? 'tonal' : 'text'"
     :color="existing ? 'primary' : 'on-surface'"
-    rounded="lg"
-    class="task-button px-2"
+    :icon="!actionId"
+    :size="actionId ? 'default' : 'small'"
+    :rounded="actionId ? 'lg' : 'circle'"
+    :class="{ 'task-button px-2': actionId }"
     min-height="44"
     :loading="busy"
     :aria-label="`${label}：${notice.title}`"
@@ -100,7 +102,7 @@ async function add() {
       size="18"
       :icon="existing ? '$calendarCheck' : actionId ? '$plus' : '$bellPlusOutline'"
     />
-    <span class="task-label ms-1">{{ label }}</span>
+    <span v-if="actionId" class="ms-1">{{ label }}</span>
     <v-tooltip v-if="!actionId" activator="parent" location="top">{{ label }}</v-tooltip>
   </v-btn>
 </template>

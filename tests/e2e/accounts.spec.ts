@@ -68,6 +68,7 @@ test('resumes SSO signup after reload and keeps guest data separate', async ({ p
     await page.getByRole('button', { name: '登录', exact: true }).click()
     await page.getByText('统一身份认证', { exact: true }).click()
     await expect(nickname).toBeVisible()
+    await expect(page).toHaveURL('/#/user?sso=signup')
   }
   const signup = page.getByRole('dialog', { name: '创建 NotifAI 账号' })
   const nickname = signup.getByRole('textbox', { name: '账号昵称' })
@@ -86,12 +87,13 @@ test('resumes SSO signup after reload and keeps guest data separate', async ({ p
   await page.goto('https://outside.test/')
   await page.getByRole('link', { name: '返回 NotifAI' }).click()
   await expect(nickname).toBeVisible()
+  await expect(page).toHaveURL('/#/user?sso=signup')
   await page.reload()
   await expect(nickname).toBeVisible()
   await nickname.fill(`  ${user.displayName}  `)
   await nickname.press('Enter')
   await expect(page.getByText(user.displayName, { exact: true })).toBeVisible()
-  await expect(page).toHaveURL(/#\/user$/)
+  await expect(page).toHaveURL('/#/user')
   await expect(page.getByText('导入本机偏好', { exact: true })).toHaveCount(0)
   expect(registrations).toBe(1)
   expect(await page.evaluate(() => JSON.parse(
@@ -103,7 +105,7 @@ test('resumes SSO signup after reload and keeps guest data separate', async ({ p
   await page.getByText('统一身份认证', { exact: true }).click()
   await expect(page.getByText(user.displayName, { exact: true })).toBeVisible()
   await expect(signup).toHaveCount(0)
-  await expect(page).toHaveURL(/#\/user$/)
+  await expect(page).toHaveURL('/#/user')
   expect(registrations).toBe(1)
 })
 

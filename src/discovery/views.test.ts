@@ -359,6 +359,13 @@ it('retains the previous result and retries a failed query without accidentally 
   await flushPromises()
   expect(wrapper.get('[role=alert]').text()).toContain('保留上次结果')
   expect(wrapper.get('article').text()).toContain('公示')
+  const card = wrapper.get('article')
+  expect(card.get('h3 a').text()).toBe(hit.title)
+  expect(card.get('[aria-label="预览详情"]').isVisible()).toBe(true)
+  expect(card.get('[aria-label="收藏通知"]').isVisible()).toBe(true)
+  await card.get('[aria-label="置顶通知"]').trigger('click')
+  expect(card.get('[aria-label="取消置顶通知"]').isVisible()).toBe(true)
+  expect(card.get('[aria-label="分享通知"]').isVisible()).toBe(true)
   respond({
     mode: 'notices',
     query: '本科生奖学金',

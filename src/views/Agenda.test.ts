@@ -95,7 +95,6 @@ describe('Agenda editing and filtering', () => {
     try {
       await flushPromises()
       expect(wrapper.get('form').text()).toContain('导出 ICS')
-      expect(wrapper.get('form').text()).toContain('文件不会自动更新')
       expect(wrapper.get('form').text()).toContain('没有通知权限时仍有页内提示')
       expect(wrapper.get('[aria-label="个人备注"]').element).toHaveProperty('value', saved.notes)
       expect(wrapper.get('[aria-label="时间和状态"] [aria-pressed="true"]').text()).toContain(

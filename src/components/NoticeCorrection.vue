@@ -111,7 +111,7 @@ function toggleCorrection() {
       <p v-else-if="!notice.revision" role="status">当前缓存缺少版本号，请联网刷新详情后再试。</p>
       <form v-else class="mt-2" @submit.prevent="run('report')">
         <p class="text-body-small mb-3">
-          反馈对应第 {{ notice.revision }} 版，仅供管理员审核。请勿填写个人敏感信息。
+          反馈对应第 {{ notice.revision }} 版，由管理员审核。请勿填写个人敏感信息。
         </p>
         <v-select v-model="type" label="错误类型" :items="choices" :disabled="busy" />
         <v-textarea

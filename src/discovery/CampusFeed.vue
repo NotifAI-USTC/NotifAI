@@ -13,7 +13,6 @@ import { useCampusPreferences } from '../composables/useCampusPreferences'
 import { beijingMinute } from '../schedule/api'
 import { features } from '../schedule/features'
 import AppBanner from '../components/AppBanner.vue'
-import { EvidenceCard } from './EvidenceCard'
 import FeedCard from './FeedCard.vue'
 import FeedFilters from './FeedFilters.vue'
 import RuleControls from './RuleControls.vue'
@@ -151,18 +150,13 @@ const results = computed(() => {
     }))
     .filter((group) => group.key === 'items' || group.total || group.start)
 })
-// Full-width notices break a row; offer only densities that can change this grid.
 const maxColumns = computed(() => {
   let max = 0
   for (const { sections } of results.value) {
     for (const { category, rows } of sections) {
       if (category && expanded.has('collapse:' + category)) continue
-      let run = 0
-      for (const hit of rows) {
-        run = hit.kind === 'activity' ? run + 1 : 0
-        if (run === 4) return 4
-        max = Math.max(max, run)
-      }
+      if (rows.length >= 4) return 4
+      max = Math.max(max, rows.length)
     }
   }
   return max
@@ -340,7 +334,7 @@ watch(result, async () => {
         </fieldset>
       </form>
       <div v-if="expanded.has('saved') && searches.length" class="py-2">
-        <p class="text-body-small text-on-surface-variant">打开时重新检索，不会后台推送。</p>
+        <p class="text-body-small text-on-surface-variant">打开时重新检索。</p>
         <div v-for="rule in searches" :key="rule.id" class="row">
           <RouterLink
             :to="{ path: '/discover', query: { rule: rule.id } }"
@@ -377,7 +371,9 @@ watch(result, async () => {
     <section v-if="fallback">
       <h2 class="text-title-large">知识检索：{{ fallback.search.q }}</h2>
       <p v-if="!fallback.items.length">暂无关键词匹配。</p>
-      <EvidenceCard v-for="item in fallback.items" :key="item.id" :hit="item" class="my-2" />
+      <div class="grid my-2">
+        <FeedCard v-for="item in fallback.items" :key="item.id" :hit="item" :now="now" />
+      </div>
     </section>
     <template v-if="result">
       <header class="row result-tools mt-2">
@@ -397,7 +393,7 @@ watch(result, async () => {
           :source-name="sourceName"
         >
           <v-btn-group
-            v-if="mode !== 'notices' && maxColumns >= 3"
+            v-if="maxColumns >= 3"
             class="columns"
             :class="{ four: maxColumns === 4 }"
             variant="text"
@@ -405,7 +401,7 @@ watch(result, async () => {
             divided
             rounded="lg"
             role="group"
-            aria-label="活动卡片每行最多显示"
+            aria-label="卡片每行最多显示"
           >
             <v-btn
               v-for="count in maxColumns === 4 ? [2, 3, 4] : [2, 3]"
@@ -530,7 +526,6 @@ watch(result, async () => {
               :key="hitKey(hit)"
               :hit="hit"
               :now="now"
-              :class="{ wide: hit.kind === 'notice' }"
               @preview="openPreview"
             />
           </div>
@@ -682,17 +677,6 @@ watch(result, async () => {
 }
 fieldset {
   min-inline-size: 0;
-}
-.grid {
-  display: grid;
-  gap: 12px;
-  grid-template-columns: repeat(
-    auto-fit,
-    minmax(min(100%, max(15rem, (100% + 12px) / var(--columns) - 12px)), 1fr)
-  );
-}
-.wide {
-  grid-column: 1 / -1;
 }
 h2 {
   scroll-margin-block: 6rem;

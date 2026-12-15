@@ -58,7 +58,7 @@ async function run(action: Action | 'sessions' | 'export' | 'challenge') {
           link.href = url
           link.download = 'notifai-account.json'
           link.click()
-          notice.value = '已请求下载账号数据，请妥善保管文件。'
+          notice.value = '已请求下载账号数据。'
         } finally {
           window.setTimeout(() => URL.revokeObjectURL(url), 1000)
         }
@@ -98,7 +98,7 @@ async function run(action: Action | 'sessions' | 'export' | 'challenge') {
       case 'cache':
         settings.noticeCache.clear()
         await Promise.all([clearNoticeFeedCache(), clearNoticeDetailCache(), clearSourceCatalogCache()])
-        notice.value = '已清理内存缓存并请求删除浏览器缓存。浏览器限制可能阻止清理。'
+        notice.value = '已清理内存缓存并请求删除浏览器缓存。'
         return
     }
     notice.value = `${actions[action][0]}完成。`

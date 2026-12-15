@@ -30,9 +30,9 @@ watch(
     </p>
     <template v-if="data">
       <p class="text-body-medium my-3">
-        按发布日期排列。相似通知可能是转载或补充，请对照官网原文。
+        按发布日期排列。
       </p>
-      <p v-if="data.truncated" role="status">已达到检索上限，可能有遗漏。</p>
+      <p v-if="data.truncated" role="status">已达到检索上限。</p>
       <v-timeline side="end" density="compact" align="start" truncate-line="both" class="my-4">
         <v-timeline-item
           v-for="hit in data.timeline"
@@ -49,7 +49,7 @@ watch(
       <template v-if="data.history.length">
         <p>
           往年样本
-          {{ data.history.length }} 条。仅按标题相似度匹配，不代表同一政策，也不能预测下一次日期。
+          {{ data.history.length }} 条，按标题相似度匹配。
         </p>
         <v-table density="comfortable" class="my-3 rounded-lg">
           <thead>

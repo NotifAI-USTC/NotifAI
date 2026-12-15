@@ -1,6 +1,12 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { mdiBookmark, mdiBookmarkOutline, mdiMapMarkerOutline } from '@mdi/js'
+import { computed, ref, watch } from 'vue'
+import ShareDialog from '../components/ShareDialog.vue'
+import { fetchNoticeById } from '../utils/request'
+import { useResource } from './useResource'
+import { mdiMapMarkerOutline, mdiEyeOutline } from '@mdi/js'
+import NoticeCard from '../components/NoticeCard.vue'
+import type { NoticeItem } from '../types/notice'
+import type { Hit } from './api'
 import { useRouter } from 'vue-router'
 import {
   actionTime,
@@ -10,30 +16,54 @@ import {
 } from '../components/detailSchedule'
 import { useAgenda } from '../composables/useAgenda'
 import { useCampusPreferences } from '../composables/useCampusPreferences'
-import { actionable, type Action } from '../schedule/api'
+import { actionable, beijingMinute, type Action } from '../schedule/api'
 import { features } from '../schedule/features'
 import { useUserSettingsStore } from '../stores/userSettings'
 import { buildNoticeUrl } from '../utils/appUrl'
 import { copyText } from '../utils/share'
 import { hitKey, type FeedHit } from './campus'
 
-const props = defineProps<{ hit: FeedHit; now: string }>()
+const props = withDefaults(defineProps<{ hit: FeedHit | Hit; now?: string }>(), {
+  now: () => beijingMinute(),
+})
 const emit = defineEmits<{ preview: [hit: FeedHit, anchor: HTMLElement] }>()
 const router = useRouter()
 const agenda = useAgenda()
 const store = useUserSettingsStore()
 const { starredSources, toggleSource } = useCampusPreferences()
-const activity = computed(() => (props.hit.kind === 'activity' ? props.hit.session : null))
-const session = computed(() => props.hit.session)
-const title = computed(() => activity.value?.title || props.hit.title)
-const chosen = computed(() => session.value?.actions.find((a) => a.id === props.hit.actionId))
+const feed = computed(() => ('kind' in props.hit ? props.hit : null))
+const activity = computed(() => (feed.value?.kind === 'activity' ? feed.value.session : null))
+const session = computed(() => feed.value?.session)
+const chosen = computed(() => session.value?.actions.find((a) => a.id === feed.value?.actionId))
+const notice = computed<NoticeItem>(() => {
+  const hit = props.hit
+  const current = session.value
+  const prefix = current && current.status !== 'active' ? `【${statusLabels[current.status]}】` : ''
+  return {
+    id: hit.id,
+    title: prefix + (activity.value?.title || hit.title),
+    source: hit.source,
+    sourceId: hit.sourceId,
+    publishDate: hit.publishDate,
+    categories: hit.categories,
+    contentType: hit.contentType,
+    originUrl: hit.originUrl,
+    aiSummary: activity.value ? '' : feed.value?.summary || '',
+    targetAudience: chosen.value?.audience || current?.audience || hit.targetAudience,
+    // Discovery supplies the matched stage separately, not a full deadline list.
+    deadline: null,
+    coreAction: '',
+    cleanContent: '',
+    attachments: [],
+  }
+})
 const signups = computed(
   () =>
     activity.value?.actions.filter((a) => a.kind === 'registration' && a.status === 'active') ?? [],
 )
 const registration = computed(() => (signups.value.length === 1 ? signups.value[0] : undefined))
 const registrationState = computed(() => {
-  if (!features.dates || activity.value?.status !== 'active') return '请核对报名说明'
+  if (!features.dates || activity.value?.status !== 'active') return '报名状态待核对'
   if (signups.value.length && signups.value.every((a) => deadlineState(a, props.now) === '已截止'))
     return '报名已截止'
   if (signups.value.some((a) => !actionable(a))) return '报名状态待核对'
@@ -47,7 +77,6 @@ const extra = computed(
   () => session.value?.sources.filter((item) => item.noticeId !== session.value?.noticeId) ?? [],
 )
 const starred = computed(() => starredSources.value.includes(props.hit.sourceId))
-const saved = computed(() => store.isStarred(props.hit.id))
 const coverFailed = ref(false)
 const message = ref('')
 const detail = computed(() => ({
@@ -78,6 +107,23 @@ function add(action: Action) {
   if (id) void router.push({ path: '/agenda', query: { task: id } })
   else message.value = agenda.error || '未能保存，请检查本机存储和账号状态。'
 }
+const {
+  data: shareDetail,
+  pending: sharing,
+  error: shareError,
+  load,
+  clear,
+} = useResource<NoticeItem>()
+watch(() => props.hit, clear, { flush: 'sync' })
+function openShare() {
+  if (sharing.value) return
+  const id = props.hit.id
+  void load(async (signal) => {
+    const detail = await fetchNoticeById(id, signal)
+    if (detail.id !== id) throw new Error('通知不匹配')
+    return detail
+  })
+}
 async function share() {
   const item = activity.value
   if (!item) return
@@ -85,31 +131,26 @@ async function share() {
   message.value = (await copyText(url)) ? '已复制本场链接。' : `复制失败，请手动复制：${url}`
 }
 function preview(event: MouseEvent) {
-  if (event.currentTarget instanceof HTMLElement) emit('preview', props.hit, event.currentTarget)
+  if (feed.value && event.currentTarget instanceof HTMLElement)
+    emit('preview', feed.value, event.currentTarget)
 }
 </script>
 
 <template>
-  <v-card tag="article" class="entry" variant="flat" border rounded="lg">
-    <div class="content px-4 pt-2 pb-3 text-body-medium">
-      <header class="meta text-body-small text-on-surface-variant">
-        <v-chip v-if="hit.category" size="small" label>{{ hit.category }}</v-chip>
-        <span v-if="hit.channel">{{ hit.channel }}</span>
-        <span v-if="!activity">发布：{{ hit.publishDate || '未知' }}</span>
-        <strong v-if="hit.updated">已更新</strong>
-        <span v-if="!activity">{{ store.isRead(hit.id) ? '已读' : '未读' }}</span>
-        <v-btn
-          class="ms-auto"
-          variant="text"
-          :icon="saved ? mdiBookmark : mdiBookmarkOutline"
-          :color="saved ? 'primary-darken-1' : 'on-surface-variant'"
-          :aria-label="saved ? '已收藏' : '收藏'"
-          :title="saved ? '取消收藏' : '收藏'"
-          :aria-pressed="saved"
-          size="44"
-          @click="store.toggleStar(hit.id)"
-        />
-      </header>
+  <NoticeCard
+    :notice="notice"
+    :now="now"
+    :is-updated="feed?.updated"
+    :is-read="store.isRead(hit.id)"
+    :show-read-action="false"
+    :source-starred="starred"
+    :title-id="feed ? `title-${hitKey(feed)}` : undefined"
+    :detail-href="router.resolve(detail).href"
+    @source-star="toggleSource"
+    @click="router.push(detail)"
+    @star="store.toggleStar(hit.id)"
+  >
+    <template #cover>
       <a
         v-if="activity?.cover && !coverFailed"
         :href="activity.cover"
@@ -119,19 +160,18 @@ function preview(event: MouseEvent) {
       >
         <img
           :src="activity.cover"
-          :alt="`${title}海报，打开原图（新窗口）`"
+          :alt="`${notice.title}海报，打开原图（新窗口）`"
           loading="lazy"
           referrerpolicy="no-referrer"
           @error="coverFailed = true"
         />
       </a>
-      <h3>
-        <RouterLink :id="`title-${hitKey(hit)}`" :to="detail">
-          <strong v-if="session && session.status !== 'active'"
-            >【{{ statusLabels[session.status] }}】</strong
-          >{{ title }}
-        </RouterLink>
-      </h3>
+    </template>
+    <template #tags>
+      <v-chip v-if="feed?.category" size="small" variant="tonal">{{ feed.category }}</v-chip>
+      <v-chip v-if="feed?.channel" size="small" variant="tonal">{{ feed.channel }}</v-chip>
+    </template>
+    <div class="px-4 text-body-medium">
       <template v-if="activity">
         <p class="fact font-weight-bold">
           <v-icon icon="$calendarClock" size="18" />
@@ -151,7 +191,7 @@ function preview(event: MouseEvent) {
               activity.mode !== '线上' &&
                 (!activity.campus || !activity.location.includes(activity.campus)) &&
                 (activity.campus || '校区未注明'),
-              activity.location || (activity.mode === '线上' ? '平台请查原文' : '场地未注明'),
+              activity.location || (activity.mode === '线上' ? '平台未注明' : '场地未注明'),
             ]
               .filter(Boolean)
               .join(' · ')
@@ -172,55 +212,34 @@ function preview(event: MouseEvent) {
           <span v-if="registration && canAdd(registration)">
             · 报名截止 {{ actionTime(registration) }}</span
           >
-          <span v-if="signups.some((a) => a.capacityLimited)"> · 余量请查主办方</span>
+          <span v-if="signups.some((a) => a.capacityLimited)"> · 名额有限</span>
         </p>
       </template>
-      <p v-else>
-        <strong v-if="hit.stage === '公示'">公示</strong>
-        <strong v-else-if="features.dates && hit.stage">{{
-          (chosen && deadlineState(chosen, now)) || hit.stage
+      <p v-else-if="feed?.stage || (features.dates && (chosen || hit.deadline))">
+        <strong v-if="feed?.stage === '公示'">公示</strong>
+        <strong v-else-if="features.dates && feed?.stage">{{
+          (chosen && deadlineState(chosen, now)) || feed.stage
         }}</strong>
         <template v-if="chosen && features.dates">
-          {{ hit.stage ? ' · ' : '' }}{{ chosen.label }} ·
+          {{ feed?.stage ? ' · ' : '' }}{{ chosen.label }} ·
           {{
             actionable(chosen)
               ? `截止 ${actionTime(chosen)}`
               : verificationLabels[chosen.verification]
           }}
-          <span v-if="!hit.stage && deadlineState(chosen, now)">
+          <span v-if="!feed?.stage && deadlineState(chosen, now)">
             · {{ deadlineState(chosen, now) }}</span
           >
         </template>
-        <template v-else-if="hit.deadline && features.dates"
-          >截止：{{ hit.deadline }}，具体时刻请核对</template
-        >
-        <template v-else-if="!hit.stage || (!features.dates && hit.stage !== '公示')"
-          >办理要求请查看原文</template
-        >
+        <template v-else-if="hit.deadline && features.dates">截止：{{ hit.deadline }}</template>
       </p>
-      <p class="text-on-surface-variant">
-        对象：{{
-          chosen?.audience || session?.audience || hit.targetAudience || '未注明，请核对原文'
-        }}
-      </p>
-      <p v-if="!activity && hit.summary" class="summary">{{ hit.summary }}</p>
-      <strong v-if="hit.missing.length" class="text-warning"
-        >待核对：{{ hit.missing.join('、') }}</strong
+      <p v-if="hit.places.length && !activity">提及：{{ hit.places.join('、') }}</p>
+      <strong v-if="feed?.missing.length" class="text-warning"
+        >待核对：{{ feed.missing.join('、') }}</strong
       >
-      <div class="meta sources text-body-small text-on-surface-variant">
-        <RouterLink :to="{ path: '/discover', query: { sourceId: hit.sourceId } }">{{
-          hit.source
-        }}</RouterLink>
-        <v-btn
-          variant="text"
-          size="44"
-          :icon="starred ? '$star' : '$starOutline'"
-          :color="starred ? 'primary-darken-1' : 'on-surface-variant'"
-          :aria-label="`星标来源：${hit.source}`"
-          :title="starred ? '移除来源星标' : '星标来源'"
-          :aria-pressed="starred"
-          @click="toggleSource(hit.sourceId)"
-        />
+      <div
+        class="sources d-flex flex-wrap align-center ga-2 text-body-small text-on-surface-variant"
+      >
         <details v-if="extra.length">
           <summary>另有 {{ extra.length }} 个来源</summary>
           <p v-for="item in extra" :key="item.noticeId">
@@ -238,18 +257,21 @@ function preview(event: MouseEvent) {
             <RouterLink v-else :to="`/detail/${item.noticeId}`" class="ms-2">详情</RouterLink>
           </p>
         </details>
-        <details class="ms-auto">
+        <details
+          v-if="hit.reasons.length || hit.matchSnippet || hit.score || origin"
+          class="ms-auto"
+        >
           <summary>匹配说明</summary>
           <p v-if="hit.reasons.length">{{ hit.reasons.join(' · ') }}</p>
           <p v-if="hit.matchSnippet">
             {{ field.get(hit.matchField) || '摘录' }}：{{ hit.matchSnippet }}
           </p>
-          <p>排序分 {{ hit.score }}，仅用于本次检索。</p>
+          <p>排序分 {{ hit.score }}</p>
+          <a v-if="origin" :href="origin" target="_blank" rel="noopener noreferrer">查看来源页面</a>
         </details>
       </div>
-      <v-divider />
-      <div class="actions">
-        <v-btn v-if="activity" :to="registrationLink" variant="tonal">{{
+      <div v-if="activity" class="d-flex flex-wrap align-center ga-1">
+        <v-btn :to="registrationLink" variant="tonal">{{
           activity.registration === '无需报名' ? '参与方式' : '查看报名'
         }}</v-btn>
         <v-btn
@@ -259,56 +281,62 @@ function preview(event: MouseEvent) {
           >报名提醒</v-btn
         >
         <v-btn
-          v-if="chosen && canAdd(chosen)"
-          variant="tonal"
-          color="primary-darken-1"
-          @click="add(chosen)"
-          >{{ activity ? '加入日历' : '加入待办' }}</v-btn
-        >
-        <v-btn v-if="!activity" :id="`preview-${hitKey(hit)}`" variant="text" @click="preview">{{
-          canAdd(chosen) ? '预览详情' : '预览与手动待办'
-        }}</v-btn>
-        <v-btn
-          v-if="origin"
+          v-if="origin && ['线上', '混合'].includes(activity.mode)"
           :href="origin"
           target="_blank"
           rel="noopener noreferrer"
           variant="text"
-          >{{
-            activity && ['线上', '混合'].includes(activity.mode) ? '原文与入会方式' : '原文'
-          }}</v-btn
+          >入会方式</v-btn
         >
-        <v-btn v-if="activity" icon size="44" variant="text" title="复制本场链接" @click="share">
-          <v-icon icon="$contentCopy" />
-          <span class="sr-only">复制本场链接</span>
-        </v-btn>
         <v-btn
-          v-if="activity && features.calendar && canAdd(chosen)"
+          v-if="features.calendar && canAdd(chosen)"
           variant="text"
           :to="{ path: '/user/feeds', query: { session: activity.id } }"
           >订阅本场</v-btn
         >
       </div>
       <p v-if="message" role="status">{{ message }}</p>
+      <p v-if="shareError" role="alert" class="text-error">无法加载通知详情，请重新点击分享。</p>
     </div>
-  </v-card>
+    <template v-if="activity || (chosen && canAdd(chosen))" #task>
+      <v-btn v-if="chosen && canAdd(chosen)" variant="text" color="primary" @click="add(chosen)">{{
+        activity ? '加入日历' : '加入待办'
+      }}</v-btn>
+    </template>
+    <template v-if="feed && !activity" #actions>
+      <v-btn
+        :id="`preview-${hitKey(feed)}`"
+        :icon="mdiEyeOutline"
+        size="small"
+        variant="text"
+        aria-label="预览详情"
+        title="预览详情"
+        @click="preview"
+      />
+    </template>
+    <template #share>
+      <v-btn v-if="activity" icon size="small" variant="text" title="复制本场链接" @click="share">
+        <v-icon icon="$shareVariant" />
+        <span class="sr-only">复制本场链接</span>
+      </v-btn>
+      <v-btn
+        v-else
+        icon="$shareVariant"
+        size="small"
+        variant="text"
+        aria-label="分享通知"
+        title="分享"
+        :loading="sharing"
+        @click="openShare"
+      />
+      <ShareDialog v-if="shareDetail" :notice="shareDetail" @close="clear" />
+    </template>
+  </NoticeCard>
 </template>
 
 <style scoped>
-.entry {
-  min-width: 0;
-  overflow-wrap: anywhere;
-  display: flex;
-  container: entry / inline-size;
-}
-.content {
-  flex: 1 1 auto;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
 .cover {
+  margin-bottom: 8px;
   display: block;
   aspect-ratio: 16 / 9;
   max-height: 12rem;
@@ -321,25 +349,6 @@ function preview(event: MouseEvent) {
   height: 100%;
   object-fit: cover;
   display: block;
-}
-.actions,
-.meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 8px;
-}
-.meta .v-chip {
-  height: auto;
-  min-height: 24px;
-  padding-block: 2px;
-  white-space: normal;
-}
-.actions .v-btn:not(.v-btn--icon) {
-  padding-inline: 10px;
-}
-.sources {
-  margin-top: auto;
 }
 .sources a,
 summary {
@@ -363,45 +372,5 @@ details[open] {
 .fact .v-icon {
   align-self: flex-start;
   margin-top: 2px;
-}
-.summary {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-h3 {
-  font-size: 1.125rem;
-  line-height: 1.45;
-}
-h3 a {
-  display: block;
-  color: inherit;
-  min-height: 44px;
-  padding-block: 8px;
-  text-decoration: none;
-  scroll-margin-block: 6rem;
-}
-h3 a:is(:hover, :focus-visible) {
-  color: rgb(var(--v-theme-primary));
-  text-decoration: underline;
-}
-@container entry (min-width: 44rem) {
-  .content {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(13rem, 25%);
-    column-gap: 24px;
-  }
-  .content > :not(.actions) {
-    grid-column: 1;
-  }
-  .content > .v-divider {
-    display: none;
-  }
-  .actions {
-    grid-area: 1 / 2 / 7 / 3;
-    align-content: center;
-    justify-content: end;
-  }
 }
 </style>

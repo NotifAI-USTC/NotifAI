@@ -1,7 +1,28 @@
+import { readFile } from 'node:fs/promises'
 import { expect, request, test } from '@playwright/test'
 import examples from '../fixtures/examples.json' with { type: 'json' }
 
 // PLAYWRIGHT_BACKEND=true pnpm exec playwright test (add PLAYWRIGHT_PREVIEW=true after building dist-e2e).
+test('discovery shares the full deadline and exports it instead of the publication date', async ({
+  page,
+}) => {
+  await page.goto('/#/discover?mode=notices')
+  const card = page.locator('[data-notice-id="course"]')
+  await expect(card).toContainText('2026-11-10')
+  const share = card.getByRole('button', { name: '分享通知' })
+  await page.route('**/api/notices/course', (route) => route.fulfill({ status: 404 }), { times: 1 })
+  await share.click()
+  await expect(card.getByRole('alert')).toContainText('无法加载通知详情')
+  const dialog = page.getByRole('dialog', { name: '分享通知' })
+  await expect(dialog).toHaveCount(0)
+  await share.click()
+  await expect(dialog.locator('.share-preview')).toContainText('2026-11-10')
+  const download = page.waitForEvent('download')
+  await dialog.getByText('下载日历事项').click()
+  const ics = await readFile(await (await download).path(), 'utf8')
+  expect(ics).toContain('DTSTART;VALUE=DATE:20261110')
+  expect(ics).not.toContain('DTSTART;VALUE=DATE:20261108')
+})
 test('FastAPI: login, cloud favorites, independent read, consent, search and calendar', async ({
   page,
   baseURL,

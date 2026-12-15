@@ -75,7 +75,7 @@ describe('首页事项', () => {
     const links = wrapper.findAllComponents(RouterLinkStub)
     expect(links.map((link) => link.text())).toEqual([
       expect.stringContaining('今天 24:00截止'),
-      expect.stringContaining('2026-12-20截止，具体时刻请核对'),
+      expect.stringContaining('2026-12-20截止，具体时刻未注明'),
     ])
     expect(links[0]!.props('to')).toEqual({
       name: 'Detail',

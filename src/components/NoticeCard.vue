@@ -4,7 +4,6 @@ import { mdiOpenInNew } from '@mdi/js'
 import { useUserSettingsStore } from '../stores/userSettings'
 import { getNoticeCategoryName, getNoticeContentTypeName } from '../types/notice'
 import type { NoticeItem } from '../types/notice'
-import type { RecommendationReason } from '../utils/accountApi'
 import { deadlinePoints, type DeadlinePoint } from '../utils/deadlines'
 import { buildNoticeUrl } from '../utils/appUrl'
 import { normalizeTrustedNoticeUrl } from '../utils/validation'
@@ -18,6 +17,9 @@ import FolderDialog from './FolderDialog.vue'
 
 const props = defineProps<{
   notice: NoticeItem
+  detailHref?: string
+  titleId?: string
+  isUpdated?: boolean
   compact?: boolean
   now?: string
   sourceStarred?: boolean
@@ -25,7 +27,6 @@ const props = defineProps<{
   /** 首页不提供手动标记已读：打开详情即自动标记。 */
   showReadAction?: boolean
   feedbackEnabled?: boolean
-  recommendationReason?: RecommendationReason
   interest?: 'interested' | 'not_interested' | null
 }>()
 
@@ -37,17 +38,11 @@ const emit = defineEmits<{
   interest: [id: string, value: 'interested' | 'not_interested']
 }>()
 
-const reasonLabels: Record<RecommendationReason, string> = {
-  similar: '与你感兴趣的通知相似',
-  source: '来自你订阅的来源',
-  topic: '符合你订阅的分类',
-  deadline: '即将截止',
-  recent: '近期发布',
-}
-
 const store = useUserSettingsStore()
 
-const origin = computed(() => normalizeTrustedNoticeUrl(props.notice.originUrl))
+const origin = computed(() =>
+  props.now ? null : normalizeTrustedNoticeUrl(props.notice.originUrl),
+)
 const url = computed(() => buildNoticeUrl(props.notice.id))
 const expanded = ref(false)
 const titleLink = ref<HTMLAnchorElement>()
@@ -55,7 +50,7 @@ const clipped = ref(false)
 watch(
   [titleLink, () => props.notice.title, expanded],
   ([link, , open], _, cleanup) => {
-    if (!link || open || typeof ResizeObserver === 'undefined') return
+    if (props.now || !link || open || typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(() => {
       if (link.clientHeight) clipped.value = link.scrollHeight > link.clientHeight + 1
     })
@@ -88,7 +83,7 @@ function dueText(point: DeadlinePoint) {
   const now = props.now || beijingMinute()
   const time = point.time ? ` ${point.time}` : ''
   const date = point.date === now.slice(0, 10) ? '今天' : point.date
-  return `${date}${time}${point.before ? '前' : '截止'}${hasPassed(point, now) ? ' · 已截止' : point.time ? '（北京时间）' : '，具体时刻请核对'}`
+  return `${date}${time}${point.before ? '前' : '截止'}${hasPassed(point, now) ? ' · 已截止' : point.time ? '（北京时间）' : '，具体时刻未注明'}`
 }
 
 const showShare = ref(false)
@@ -166,17 +161,20 @@ function removeTag(tag: string) {
             sourceStarred ? '取消星标来源' : '星标来源'
           }}</v-tooltip>
         </v-btn>
-        <span v-if="(notice.revision ?? 0) > 1" class="text-primary">已更新</span>
+        <span v-if="isUpdated || (notice.revision ?? 0) > 1" class="text-primary">已更新</span>
         <v-spacer />
         <span class="text-on-surface-variant">{{ notice.publishDate || '未知' }}</span>
       </header>
       <div class="card-main px-4">
+        <slot name="cover" />
         <h3 class="text-body-large font-weight-bold">
           <a
             ref="titleLink"
             class="notice-card__open"
             :class="{ 'line-clamp-2': !expanded }"
-            :href="url"
+            :id="titleId"
+            :href="detailHref || url"
+            :title="notice.title"
             :aria-label="`打开通知：${notice.title}`"
             @click.exact.prevent="handleClick"
             >{{ notice.title }}</a
@@ -208,7 +206,7 @@ function removeTag(tag: string) {
           "
           class="text-body-small text-warning my-1"
         >
-          <v-icon icon="$clockAlertOutline" size="16" /> 时间待核对，请查看原文
+          <v-icon icon="$clockAlertOutline" size="16" /> 时间待核对
         </p>
         <p
           v-if="
@@ -220,6 +218,7 @@ function removeTag(tag: string) {
           {{ notice.matchSnippet || notice.aiSummary || '待分析 · 可直接阅读原文' }}
         </p>
       </div>
+      <slot />
       <v-card-text class="card-meta pt-1 pb-2">
         <p v-if="notice.matchSnippet && notice.matchField" class="text-body-small mb-2">
           匹配{{
@@ -228,12 +227,10 @@ function removeTag(tag: string) {
             ]
           }}
         </p>
-        <p v-if="recommendationReason" class="text-body-small text-primary mb-2">
-          推荐理由：{{ reasonLabels[recommendationReason] }}
-        </p>
         <!-- 标签 -->
         <!-- Display labels do not need the selectable group's resize/scroll machinery. -->
         <div class="d-flex flex-wrap ga-1 card-labels">
+          <slot name="tags" />
           <v-chip
             v-if="notice.contentType !== null"
             size="small"
@@ -316,7 +313,10 @@ function removeTag(tag: string) {
     <!-- 操作按钮 -->
     <v-divider class="mx-4" />
     <v-card-actions class="card-actions text-on-surface-variant ga-0 px-2 flex-wrap">
-      <HomeTaskButton v-if="now && !deadlines.length" :notice="notice" />
+      <slot name="task">
+        <HomeTaskButton v-if="now && !deadlines.length" :notice="notice" />
+      </slot>
+      <slot name="actions" />
       <v-btn
         v-if="origin"
         variant="text"
@@ -395,10 +395,18 @@ function removeTag(tag: string) {
           {{ isStarred ? '管理收藏' : '收藏' }}
         </v-tooltip>
       </v-btn>
-      <v-btn icon size="small" variant="text" aria-label="分享通知" @click.stop="showShare = true">
-        <v-icon>$shareVariant</v-icon>
-        <v-tooltip activator="parent" location="top">分享</v-tooltip>
-      </v-btn>
+      <slot name="share">
+        <v-btn
+          icon
+          size="small"
+          variant="text"
+          aria-label="分享通知"
+          @click.stop="showShare = true"
+        >
+          <v-icon>$shareVariant</v-icon>
+          <v-tooltip activator="parent" location="top">分享</v-tooltip>
+        </v-btn>
+      </slot>
     </v-card-actions>
   </v-card>
 
@@ -525,14 +533,6 @@ function removeTag(tag: string) {
       grid-column: 2;
       grid-row: 1 / 3;
       margin-block: auto;
-    }
-  }
-  @container (max-width: 20rem) {
-    .card-actions :deep(.task-button) {
-      width: 44px;
-    }
-    .card-actions :deep(.task-button .task-label) {
-      display: none;
     }
   }
   .notice-card .card-actions {

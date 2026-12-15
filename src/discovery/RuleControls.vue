@@ -91,7 +91,7 @@ async function copy() {
       <p class="text-body-small mt-2">
         {{
           syncEnabled ? '已开启账号偏好同步' : '保存在本设备'
-        }}。每次打开时重新查询，使用届时的关注、星标和屏蔽设置，不会后台推送。
+        }}。打开时按最新关注、星标和屏蔽设置查询。
       </p>
       <p v-if="day" class="mt-2">
         只查这一天，还是每次打开都查最近的周{{ weekdays[weekday(day)] }}（含当天）？

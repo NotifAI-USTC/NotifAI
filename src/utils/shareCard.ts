@@ -48,7 +48,6 @@ export async function createShareCard(notice: NoticeItem): Promise<string> {
   paragraph(notice.coreAction || notice.aiSummary, 510, 56, 3)
   ctx.fillStyle = blue
   ctx.font = 'bold 46px sans-serif'
-  if (!deadlines.length) ctx.fillText('请以原文为准', 72, 736, 936)
   deadlines.forEach((point, index) => {
     ctx.fillText(`截止  ${singleLine(deadlineText(point))}`, 72, 736 + index * 64, 936)
   })

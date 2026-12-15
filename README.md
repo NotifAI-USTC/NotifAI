@@ -51,7 +51,7 @@
 
 Vuetify 配置启用 `md3` blueprint 和 MDI SVG 图标。
 `public/layers.css` 在页面头部先于构建样式加载：全局 reset 位于 `notifai-base`，业务样式位于 `notifai-components`，Vuetify 的颜色、间距与字体工具类继续优先生效。
-近期截止按日期排列，不自动轮播。小屏保留底部五项导航。通知标题被截断时可展开；多阶段通知优先显示下一项截止，展开后可逐项加入待办。详情页顶部可直接跳到原文或附件，宽屏可对照办理事项和原文。
+近期截止按日期排列，不自动轮播。小屏保留底部五项导航。点击首页卡片标题查看详情和原文，点击铃铛手动加入待办。多阶段通知优先显示下一项截止，展开后可逐项加入待办。详情页侧栏提供待办与问题反馈入口，手机上位于底部。详情页按 AI 摘要、办理时间和通知原文单列展示，普通提醒不显示办理时间。
 
 ## 快速开始
 
@@ -112,7 +112,7 @@ pnpm run check
 
 发布时，在 GitHub 仓库变量 `ANDROID_APP_LINK_SHA256` 填入实际安装包的**签名证书 SHA-256 指纹**（冒号分隔的 32 字节；多个指纹以逗号分隔）。使用 Google Play App Signing 时取应用签名证书，不是上传证书；自行分发时可用 `apksigner verify --print-certs <APK>` 查看。不要把调试证书加入正式网站。构建将生成 `dist/.well-known/assetlinks.json`；部署后确认 `https://notifai.top/.well-known/assetlinks.json` 直接返回 `200 application/json`，不经重定向。可在 Android 12+ 运行 `adb shell pm get-app-links cc.enthusjast.notifai` 查看域名验证状态。
 
-启用网站关联前先部署使用 `/index.html#/user` 回跳的新版账号 API，确保 Web 统一身份认证不会被首页 App Link 截走。
+账号 API 通过 `/index.html#/user` 回跳，避免 Android App Link 截走 Web 统一身份认证。网页加载后自动将地址替换为 `/#/user`，保留登录参数，不增加浏览历史记录。
 
 ### Atom 订阅
 

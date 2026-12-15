@@ -161,6 +161,48 @@ describe('local task lifecycle', () => {
     expect(agenda.snapshot.tasks[0].notes).toBe('')
   })
 
+  it('reports quota and cross-tab failures from the detail action rail', async () => {
+    const wrapper = mount(TaskEditor, {
+      props: { notice: notice(), iconOnly: true },
+      global: {
+        plugins: [pinia],
+        provide: { [ACCOUNT_STARTUP_READY as symbol]: ref(true) },
+        stubs: {
+          AgendaEditor: true,
+          VBtn: { template: '<button><slot /></button>' },
+          VMenu: { template: '<div><slot /></div>' },
+          VList: { template: '<div><slot /></div>' },
+          VListItem: { template: '<button />' },
+        },
+      },
+    })
+    const agenda = useAgenda()
+    const snackbar = useSnackbar()
+    snackbar.hide()
+    const storage = vi.spyOn(localStorage, 'setItem').mockImplementationOnce(() => {
+      throw new Error('quota')
+    })
+    try {
+      await wrapper.get('[aria-label="手动加入待办"]').trigger('click')
+    } finally {
+      storage.mockRestore()
+    }
+    expect(snackbar.show.value).toBe(true)
+    expect(snackbar.text.value).toContain('存储空间')
+    expect(agenda.snapshot.tasks).toHaveLength(0)
+    await wrapper.get('[aria-label="手动加入待办"]').trigger('click')
+    snackbar.hide()
+    const tasks = agenda.snapshot.tasks.map((task) => ({ ...task, notes: '另一页的修改' }))
+    localStorage.setItem(agenda.scope!, JSON.stringify({ ...agenda.snapshot, tasks }))
+    await wrapper.get('[title="标记完成"]').trigger('click')
+    expect(snackbar.show.value).toBe(true)
+    expect(snackbar.color.value).toBe('error')
+    expect(snackbar.text.value).toContain('其他页面已修改')
+    expect(agenda.snapshot.tasks[0].notes).toBe('另一页的修改')
+    expect(agenda.snapshot.tasks[0].completedAt).toBeNull()
+    snackbar.hide()
+  })
+
   it('keeps the last good state after quota, invalid snapshots or stale edits', () => {
     const agenda = useAgenda()
     agenda.save(newTask(notice()), agenda.scope)

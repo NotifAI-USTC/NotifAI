@@ -67,6 +67,14 @@ const routes: RouteRecordRaw[] = [
   },
 ]
 
+// SSO lands on the explicit entry file to bypass Android App Links. Normalize
+// it before hash history captures the current pathname for subsequent links.
+if (window.location.pathname.endsWith('/index.html')) {
+  const url = new URL(window.location.href)
+  url.pathname = url.pathname.slice(0, -'index.html'.length)
+  window.history.replaceState(window.history.state, '', url)
+}
+
 const router = createRouter({
   history: createWebHashHistory(),
   routes,

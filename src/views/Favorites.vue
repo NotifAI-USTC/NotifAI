@@ -483,7 +483,7 @@ onBeforeUnmount(() => {
               <h2 class="text-title-medium mb-1">离线阅读</h2>
               <p class="text-body-medium text-on-surface-variant">
                 本页已缓存正文 {{ cachedCount }}/{{ pageIds.length }}。每次最多保存
-                {{ PAGE_SIZE }} 条，可翻页继续。不含远程图片和附件；浏览器空间不足时缓存可能失效。
+                {{ PAGE_SIZE }} 条，可翻页继续。不含远程图片和附件。
               </p>
               <div class="actions mt-2">
                 <v-btn v-if="busy" variant="tonal" @click="stop">停止操作</v-btn>

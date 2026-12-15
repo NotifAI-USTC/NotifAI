@@ -174,6 +174,9 @@ const componentStubs = {
   VChip: slotStub,
   VAlert: slotStub,
   VProgressLinear: true,
+  VExpansionPanels: slotStub,
+  VExpansionPanel: slotStub,
+  VExpansionPanelText: slotStub,
   VList: slotStub,
   VListItem: slotStub,
   VListItemTitle: slotStub,
@@ -237,7 +240,7 @@ describe('Detail request lifecycle', () => {
     await wrapper.get('[role="alert"] button').trigger('click')
     await flushPromises()
     expect(wrapper.text()).not.toContain('2027-09-10')
-    expect(wrapper.text()).toContain('报名晚于面试')
+    expect(wrapper.text()).toContain('日期冲突，待核对')
     expect(wrapper.text()).not.toContain('加入报名待办')
     expect(wrapper.text()).not.toContain('个人确认日期')
   })
@@ -263,7 +266,7 @@ describe('Detail request lifecycle', () => {
     expect(groups.at(-1)!.attributes('open')).toBeUndefined()
     expect(groups.at(-1)!.text()).toContain('各学院')
     expect(groups.at(-1)!.text()).toContain('2026-12-14前')
-    expect(groups[0]!.text()).toContain('今日截止，具体时刻请核对')
+    expect(groups[0]!.text()).toContain('今日截止，具体时刻未注明')
     expect(groups[1]!.text()).toContain('2026-12-24 至 2026-12-31')
     expect(groups[1]!.text()).toContain('成绩一经确认后不可修改')
     expect(wrapper.text()).not.toContain('23:59')
@@ -278,7 +281,7 @@ describe('Detail request lifecycle', () => {
     expect(router.currentRoute.value.fullPath).toBe('/agenda?task=saved-task')
   })
 
-  it('opens a deep-linked role and its evidence without leaking the action or personal query into a single session share', async () => {
+  it('opens the linked role without leaking the action or personal query into a single session share', async () => {
     vi.stubEnv('VITE_API_BASE_URL', '/api')
     const first = scheduleFixture('a'.repeat(32), [{ date: '2026-12-12' }])
     const second = scheduleFixture('b'.repeat(32), [
@@ -297,13 +300,12 @@ describe('Detail request lifecycle', () => {
     )
     const sessions = wrapper.findAll('.session')
     expect(sessions[0]!.text()).toContain('今日截止')
-    expect(sessions[0]!.text()).toContain('余量请查主办方')
+    expect(sessions[0]!.text()).toContain('名额有限')
     expect(sessions[0]!.text()).toContain('原 2026-12-13')
     expect(sessions[1]!.text()).toContain('报名已截止')
     expect(sessions[0]!.get('button').attributes('href')).toBe('https://cs.ustc.edu.cn/n')
-    expect(sessions[0]!.get('details[open] article[aria-current] details[open]').text()).toContain(
-      '24:00 前报名',
-    )
+    expect(sessions[0]!.get('details[open] article[aria-current]').text()).toContain('报名')
+    expect(sessions[0]!.text()).not.toContain('查看依据')
     const buttons = sessions[0]!.findAll('button')
     await buttons.find((button) => button.text() === '复制单场链接')!.trigger('click')
     const shared = new URL(mocks.copyText.mock.calls[0]![0])
@@ -330,7 +332,7 @@ describe('Detail request lifecycle', () => {
     expect(wrapper.get('h1').text()).toContain('已取消')
     expect(wrapper.get('.session').text()).not.toContain('加入活动日历')
     expect(wrapper.text()).not.toContain('订阅本场活动')
-    expect(wrapper.text()).toContain('年份据发布日推断')
+    expect(wrapper.text()).toContain('推断日期，待核对')
     expect(wrapper.text()).not.toContain('加入报名待办')
     expect(mocks.addAction).not.toHaveBeenCalled()
     mocks.addAction.mockReturnValueOnce(null)
@@ -352,7 +354,7 @@ describe('Detail request lifecycle', () => {
     const second = scheduleFixture('a'.repeat(32), [{}])
     const news = { ...scheduleFixture('b'.repeat(32), []), category: '', registration: '待核对' }
     const { wrapper } = await renderSchedule([second, news])
-    expect(wrapper.findAll('.session')[1]!.text()).not.toContain('查看报名方式')
+    expect(wrapper.findAll('.session')).toHaveLength(1)
     expect(wrapper.get('.session').text()).toContain('今日截止')
     vi.setSystemTime(new Date('2026-12-15T00:00:00+08:00'))
     document.dispatchEvent(new Event('visibilitychange'))
@@ -361,11 +363,47 @@ describe('Detail request lifecycle', () => {
     expect(wrapper.get('.session').text()).not.toContain('今日截止')
   })
 
+  it('omits incidental dates from a weather advisory even with a cover and conflicting dates', async () => {
+    const title = '低温雨雪冰冻天气安全提醒'
+    const session = {
+      ...scheduleFixture('a'.repeat(32), [
+        { kind: 'other', label: '日期待核对', verification: 'conflict' },
+        { kind: 'publication', label: '发布' },
+      ]),
+      title,
+      category: '',
+      cover: 'https://teach.ustc.edu.cn/weather.jpg',
+    }
+    const { wrapper } = await renderSchedule([session], '', { ...createNotice('course'), title })
+    expect(wrapper.find('.session').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('有时间待核对')
+    expect(wrapper.get('.clean-content').text()).toContain('Notice content')
+  })
+
+  it('puts processing times between the summary and original, ignoring unrelated dates', async () => {
+    const session = {
+      ...scheduleFixture('a'.repeat(32), [
+        { kind: 'other', label: '日期待核对' },
+        { kind: 'submission', label: '提交材料' },
+      ]),
+      category: '',
+    }
+    const { wrapper } = await renderSchedule([session], `?action=${session.actions[1]!.id}`)
+    const sections = wrapper.findAll('.ai-card, .session, [aria-label="通知原文"]')
+    expect(sections).toHaveLength(3)
+    expect(sections[0]!.classes()).toContain('ai-card')
+    expect(sections[1]!.get('h2').text()).toBe('办理时间')
+    expect(sections[1]!.get('[aria-current]').text()).toContain('提交材料')
+    expect(sections[1]!.text()).not.toMatch(/日期待核对|依据|24:00 前报名/)
+    expect(sections[2]!.attributes('aria-label')).toBe('通知原文')
+  })
+
   it('locates an evidence quote across inline markup in the sanitized body', async () => {
     const session = scheduleFixture('a'.repeat(32), [{}])
     const notice = {
       ...createNotice('course'),
       cleanContent: '通知：请于 **2026-12-14** 24:00 前报名。',
+      analysisDetails: { evidence: ['请于 **2026-12-14** 24:00 前报名'] },
     }
     const { wrapper } = await renderSchedule([session], '', notice)
     const original = HTMLElement.prototype.scrollIntoView

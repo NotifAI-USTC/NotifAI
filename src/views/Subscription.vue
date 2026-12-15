@@ -220,7 +220,7 @@ onBeforeUnmount(() => {
               >
             </div>
             <p class="mt-3 text-on-surface-variant">
-              开关决定关注范围；星标优先显示同一天的内容。取消星标不会取消关注。
+              开关决定关注范围；星标优先显示同一天的内容。
             </p>
             <p v-if="preferenceError" class="mt-2 text-error" role="alert">{{ preferenceError }}</p>
             <p v-if="loading" role="status" class="mt-3">正在更新来源目录，可先使用本地列表。</p>
@@ -417,7 +417,7 @@ onBeforeUnmount(() => {
           <v-card-text>
             <h2 ref="campusSection" tabindex="-1" class="section-title">校园偏好</h2>
             <p class="mt-1 text-on-surface-variant">
-              身份用于优先展示适合你的事项，不会更改已订阅的来源或分类。
+              优先展示与你身份相关的事项。
             </p>
             <div class="d-flex flex-wrap ga-2 my-3" role="group" aria-label="我的身份">
               <v-btn

@@ -10,7 +10,7 @@ import AppBanner from '../components/AppBanner.vue'
 import FeedSubscriptions from '../components/FeedSubscriptions.vue'
 import { useSourceCatalog } from '../composables/useSourceCatalog'
 import { emptySearch, type Search } from '../discovery/api'
-import { EvidenceCard } from '../discovery/EvidenceCard'
+import FeedCard from '../discovery/FeedCard.vue'
 import { pages, useDiscovery } from '../discovery/useDiscovery'
 import {
   getNoticeCategoryName,
@@ -198,7 +198,7 @@ const resultFilters = computed(() => result.value && filters(result.value.search
             @submit.prevent="submit()"
           >
             <p v-if="mode === 'opportunities'" class="mb-3 text-on-surface-variant">
-              默认筛选截止日为今天或以后的机会。索引可能不完整，报名资格和时间以原文为准。
+              默认显示今天及以后截止的机会。
             </p>
             <div class="controls">
               <v-text-field
@@ -331,7 +331,7 @@ const resultFilters = computed(() => result.value && filters(result.value.search
               >
             </div>
             <p class="text-body-small text-on-surface-variant mt-2">
-              订阅仅保存在本机，打开时重新检索，不会后台推送。
+              订阅仅保存在本机，打开时重新检索。
             </p>
             <p role="status">{{ message }}</p>
           </form>
@@ -384,11 +384,10 @@ const resultFilters = computed(() => result.value && filters(result.value.search
           </p>
           <p v-if="result.truncated" class="mt-2">已达到结果或候选上限，建议缩小范围。</p>
           <p v-if="!result.items.length" class="mt-2">暂无匹配，请更换关键词或放宽条件。</p>
-          <p v-else class="text-body-small text-on-surface-variant mt-2">
-            分数仅用于本次排序。对象、地点和截止日请以官网原文为准。
-          </p>
         </header>
-        <EvidenceCard v-for="hit in result.items" :key="hit.id" :hit="hit" ranked />
+        <div class="grid">
+          <FeedCard v-for="hit in result.items" :key="hit.id" :hit="hit" />
+        </div>
       </section>
 
       <template v-if="catalog">
@@ -445,7 +444,7 @@ const resultFilters = computed(() => result.value && filters(result.value.search
                     <span class="sr-only">：{{ service.name }}</span>
                   </v-expansion-panel-title>
                   <v-expansion-panel-text>
-                    <EvidenceCard
+                    <FeedCard
                       v-for="hit in service.notices"
                       :key="hit.id"
                       :hit="hit"
@@ -466,6 +465,14 @@ const resultFilters = computed(() => result.value && filters(result.value.search
 </template>
 
 <style scoped>
+.discover :deep(.grid) {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(
+    auto-fit,
+    minmax(min(100%, max(15rem, (100% + 12px) / var(--columns, 3) - 12px)), 1fr)
+  );
+}
 .discover {
   max-width: 1120px;
   overflow-wrap: anywhere;

@@ -7,11 +7,11 @@ import { parseLocalDate } from '../utils/date'
 const props = defineProps<{ notice: NoticeItem; hasSchedule?: boolean }>()
 const emit = defineEmits<{ locate: [text: string] }>()
 const statusLabels = {
-  pending: '等待分析，请先查看原文',
-  failed: '分析暂时失败，请以原文为准',
-  unavailable: '暂时无法分析，请核对原文和附件',
+  pending: '等待分析',
+  failed: '分析暂时失败',
+  unavailable: '暂时无法分析',
   needs_review: '部分提取结果需要核对',
-  completed: 'AI 摘要 · 日期请对照原文',
+  completed: 'AI 摘要',
 }
 const status = computed(() =>
   props.notice.analysisStatus
@@ -109,7 +109,7 @@ const evidence = computed(() =>
         >
       </v-list>
       <p v-else-if="!hasSchedule && notice.analysisStatus === 'completed'">
-        暂无可核验的截止日期，请核对原文和附件。
+        暂无已确认的截止日期。
       </p>
       <template v-if="!hasSchedule">
         <p v-for="line in schedule" :key="line">活动（旧版日期，待核对） · {{ line }}</p>

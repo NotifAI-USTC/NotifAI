@@ -1820,9 +1820,6 @@ onBeforeUnmount(() => {
                 :now="now"
                 :source-starred="sourceStars.has(notice.sourceId ?? '')"
                 @source-star="toggleSource"
-                :recommendation-reason="
-                  showRecommendations ? recommendationResult?.reasons.get(notice.id) : undefined
-                "
                 :is-read="store.isRead(notice.id)"
                 :show-read-action="false"
                 :feedback-enabled="feedback.enabled"
@@ -1848,9 +1845,6 @@ onBeforeUnmount(() => {
             :now="now"
             :source-starred="sourceStars.has(notice.sourceId ?? '')"
             @source-star="toggleSource"
-            :recommendation-reason="
-              showRecommendations ? recommendationResult?.reasons.get(notice.id) : undefined
-            "
             :is-read="store.isRead(notice.id)"
             :show-read-action="false"
             :feedback-enabled="feedback.enabled"
@@ -1908,7 +1902,7 @@ onBeforeUnmount(() => {
         </p>
         <p v-if="defaultFeed">已读通知默认隐藏；待分析通知仍可查看。</p>
         <p v-if="starredOnly && !starredSources.length">
-          还没有星标来源。可在通知来源旁加星，不会更改关注范围。
+          还没有星标来源。点击通知来源旁的星标即可添加。
         </p>
         <v-btn
           v-if="hasExtraFilters || advancedFilters || searchQuery"

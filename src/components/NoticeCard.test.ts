@@ -1,4 +1,5 @@
-import { shallowMount } from '@vue/test-utils'
+import { mount } from '@vue/test-utils'
+import { defineComponent, h, type PropType } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 import type { NoticeItem } from '../types/notice'
 import NoticeCard from './NoticeCard.vue'
@@ -28,10 +29,30 @@ const notice: NoticeItem = {
 }
 
 const slot = { template: '<div><slot /></div>' }
+const CardHost = defineComponent({
+  props: {
+    notice: { type: Object as PropType<NoticeItem>, required: true },
+    now: { type: String, default: undefined },
+  },
+  setup: (props) => () => h(NoticeCard, props),
+})
+const stubs = {
+  VCard: slot,
+  VCardText: slot,
+  VCardActions: slot,
+  VChip: slot,
+  RouterLink: slot,
+  VBtn: { template: '<button><slot /></button>' },
+  VIcon: true,
+  VTooltip: true,
+  VDivider: true,
+  VSpacer: true,
+  HomeTaskButton: true,
+}
 
 describe('NoticeCard content type', () => {
   it('exposes actionable dates, trusted originals and source stars separately from favorites', async () => {
-    const wrapper = shallowMount(NoticeCard, {
+    const wrapper = mount(CardHost, {
       props: {
         now: '2026-12-14T12:00',
         notice: {
@@ -51,27 +72,17 @@ describe('NoticeCard content type', () => {
           ],
         },
       },
-      global: {
-        stubs: {
-          VCard: slot,
-          VCardText: slot,
-          VCardActions: slot,
-          VChip: slot,
-          RouterLink: slot,
-          VBtn: { template: '<button><slot /></button>' },
-          VIcon: true,
-          VTooltip: true,
-          VDivider: true,
-          VSpacer: true,
-        },
-      },
+      global: { stubs },
     })
     expect(wrapper.text()).toContain('已更新')
     expect(wrapper.text()).toContain('研究生 · 提交表格')
     expect(wrapper.text()).toContain('今天 24:00截止')
     await wrapper.get('[aria-label="星标来源：教务处"]').trigger('click')
-    expect(wrapper.emitted('sourceStar')).toEqual([['teach']])
-    expect(wrapper.emitted('star')).toBeUndefined()
+    const card = wrapper.getComponent({ name: 'NoticeCard' })
+    expect(card.emitted('sourceStar')).toEqual([['teach']])
+    expect(card.emitted('star')).toBeUndefined()
+    expect(wrapper.find('[aria-label^="看原文"]').exists()).toBe(false)
+    await wrapper.setProps({ now: undefined })
     expect(wrapper.get('[aria-label^="看原文"]').attributes('href')).toBe(notice.originUrl)
     await wrapper.setProps({
       notice: { ...notice, originUrl: 'https://example.org/', deadline: '2027-09-10' },
@@ -82,7 +93,7 @@ describe('NoticeCard content type', () => {
     wrapper.unmount()
   })
   it('先显示下一项未截止动作，展开后按日期展示全部阶段', async () => {
-    const wrapper = shallowMount(NoticeCard, {
+    const wrapper = mount(CardHost, {
       props: {
         now: '2026-12-14T12:00',
         notice: {
@@ -113,14 +124,7 @@ describe('NoticeCard content type', () => {
           ],
         },
       },
-      global: {
-        stubs: {
-          VCard: slot,
-          VCardText: slot,
-          RouterLink: slot,
-          VBtn: { template: '<button><slot /></button>' },
-        },
-      },
+      global: { stubs },
     })
     expect(wrapper.get('.notice-action').text()).toContain('提交原件')
     expect(wrapper.text()).not.toContain('网上报名')
@@ -136,9 +140,9 @@ describe('NoticeCard content type', () => {
     wrapper.unmount()
   })
   it('distinguishes unknown from other and keeps the independent category label', async () => {
-    const wrapper = shallowMount(NoticeCard, {
+    const wrapper = mount(CardHost, {
       props: { notice },
-      global: { stubs: { VCard: slot, VCardText: slot, VChip: slot } },
+      global: { stubs },
     })
     expect(wrapper.find('[aria-label^="内容类型："]').exists()).toBe(false)
     expect(wrapper.text()).toContain('其他通知')

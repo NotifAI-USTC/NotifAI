@@ -134,7 +134,6 @@ async function copy() {
             >
           </template>
         </div>
-        <p>直接下载的文件不会自动更新。</p>
         <p role="status">{{ message }}</p>
       </template>
     </v-card-text>

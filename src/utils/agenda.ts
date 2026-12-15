@@ -603,7 +603,7 @@ export function exportTasks(tasks: AgendaTask[]): string {
     const calendar = agendaIcs(tasks)
     if (!calendar) return '所选事项没有可导出的日期'
     downloadIcs('notifai-agenda.ics', calendar)
-    return '已下载一次性日历文件，文件不会自动更新。'
+    return '已下载一次性日历文件。'
   } catch {
     return '无法导出日历，请检查浏览器下载权限后重试'
   }

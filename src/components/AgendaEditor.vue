@@ -248,8 +248,8 @@ function remove() {
             class="mt-2"
           >
             <strong>{{ dateSummary([point]) }}</strong>
-            <p v-if="!point.time">具体时刻请核对原文</p>
-            <p v-if="point.capacityLimited">额满即止，余量请查主办方。</p>
+            <p v-if="!point.time">具体时刻未注明</p>
+            <p v-if="point.capacityLimited">额满即止。</p>
             <p v-if="point.reason">{{ point.reason }}</p>
             <p v-if="!point.verification || point.verification === 'legacy'">旧版日期，待核对</p>
             <p v-else-if="point.verification === 'inferred'">日期来自推断，非公开核验结果。</p>
@@ -261,7 +261,6 @@ function remove() {
               {{ point.evidence }}
             </details>
           </div>
-          <p class="text-body-small mt-2">日期和材料可能来自自动分析，请以通知原文为准。</p>
           <v-checkbox
             v-if="canConfirm"
             v-model="draft.personalConfirm"
@@ -318,7 +317,6 @@ function remove() {
         </AppBanner>
         <p class="text-body-small">
           保存在本设备，网页打开时检查提醒。没有通知权限时仍有页内提示。完成或隐藏后暂停提醒。
-          导出的是一次性日历文件，文件不会自动更新。
         </p>
         <section aria-label="材料清单">
           <div class="d-flex align-center flex-wrap">

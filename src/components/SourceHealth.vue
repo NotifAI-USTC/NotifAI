@@ -120,7 +120,7 @@ const summary = computed(() => {
           最近文章：<time v-if="row.latest" :datetime="row.latest">{{ row.latest }}</time
           ><span v-else>日期未知</span>
         </p>
-        <p v-if="row.partialAnalysis" class="text-body-medium">部分通知暂缺摘要，请查看原文。</p>
+        <p v-if="row.partialAnalysis" class="text-body-medium">部分通知暂缺摘要。</p>
         <div class="links">
           <a v-if="row.homepage" :href="row.homepage" target="_blank" rel="noopener noreferrer"
             >访问官网</a
@@ -142,7 +142,7 @@ const summary = computed(() => {
             </div>
           </dl>
           <p>
-            分析覆盖率只表示处理进度，不代表日期准确率。独立场次仅计开场已确认、有效且未在其他来源出现的活动。
+            分析覆盖率为已处理通知的占比。独立场次按已确认开场时间的有效活动去重统计。
           </p>
         </details>
       </article>
