@@ -6,20 +6,18 @@ import { parseLocalDate } from '../utils/date'
 
 const props = defineProps<{ notice: NoticeItem; hasSchedule?: boolean }>()
 const emit = defineEmits<{ locate: [text: string] }>()
-const statusLabels = {
-  pending: '等待分析',
-  failed: '分析暂时失败',
-  unavailable: '暂时无法分析',
-  needs_review: '部分提取结果需要核对',
-  completed: 'AI 摘要',
-}
-const status = computed(() =>
-  props.notice.analysisStatus
-    ? statusLabels[props.notice.analysisStatus]
-    : props.notice.aiSummary
-      ? statusLabels.completed
-      : '暂无 AI 分析结果',
-)
+const emptySummary = computed(() => {
+  switch (props.notice.analysisStatus) {
+    case 'pending':
+      return '等待分析'
+    case 'failed':
+      return '分析暂时失败'
+    case 'unavailable':
+      return '暂时无法分析'
+    default:
+      return '暂无 AI 分析结果'
+  }
+})
 const details = computed(() => props.notice.analysisDetails)
 const fields = computed(() =>
   [
@@ -76,12 +74,13 @@ const evidence = computed(() =>
   <v-card class="mb-4 ai-card" flat border rounded="lg">
     <v-card-title class="d-flex align-center ga-3 text-wrap text-title-medium py-4">
       <v-avatar icon="$robot" size="32" variant="tonal" />
-      <span>{{ status }}</span>
+      <h2 class="text-title-medium">AI 摘要</h2>
     </v-card-title>
     <v-card-text>
       <p v-if="notice.aiSummary" class="summary-text text-body-large mb-3">
         {{ notice.aiSummary }}
       </p>
+      <p v-else class="text-on-surface-variant" role="status">{{ emptySummary }}</p>
       <v-list
         v-if="!hasSchedule && (deadlines.length || notice.deadline)"
         density="compact"

@@ -97,9 +97,7 @@ async function send(item?: Receipt) {
   <component :is="link ? 'details' : 'div'" class="report-issue">
     <summary v-if="link">{{ heading }}</summary>
     <form method="post" :aria-label="heading" @submit.prevent="send()">
-      <p v-if="link">
-        支持学校官网或公众号公开短链接，提交后由人工审核。
-      </p>
+      <p v-if="link">支持学校官网或公众号公开短链接，提交后由人工审核。</p>
       <v-text-field
         v-if="link"
         v-model="url"
@@ -176,6 +174,9 @@ form {
   padding-block: 0.5rem;
 }
 form > .v-btn {
+  justify-self: end;
+}
+details form > .v-btn {
   justify-self: start;
 }
 .receipt {

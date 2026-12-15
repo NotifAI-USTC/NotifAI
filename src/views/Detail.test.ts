@@ -380,10 +380,53 @@ describe('Detail request lifecycle', () => {
     expect(wrapper.get('.clean-content').text()).toContain('Notice content')
   })
 
+  it('keeps a library trial period in the summary without presenting a task or deadline', async () => {
+    const title = 'COB生物学家联盟期刊'
+    const aiSummary = '数据库试用期为2026年12月15日至2027年3月15日。'
+    const session = {
+      ...scheduleFixture('a'.repeat(32), [
+        {
+          kind: 'window',
+          label: '办理时段',
+          startDate: '2026-12-15',
+          date: '2027-03-15',
+          endDate: '2027-03-15',
+          time: '',
+          evidence: aiSummary,
+        },
+      ]),
+      title,
+      category: '',
+    }
+    const { wrapper } = await renderSchedule([session], '', {
+      ...createNotice('course'),
+      title,
+      aiSummary,
+      analysisStatus: 'needs_review',
+      deadline: '2027-03-15',
+    })
+    expect(wrapper.get('.ai-card h2').text()).toBe('AI 摘要')
+    expect(wrapper.get('.summary-text').text()).toBe(aiSummary)
+    expect(wrapper.find('.session').exists()).toBe(false)
+    expect(wrapper.text()).not.toMatch(/部分提取结果需要核对|办理时段|旧版日期|最近时间核对/)
+  })
+
+  it.each(['pending', 'failed', 'unavailable', 'completed'] as const)(
+    'keeps the AI heading when analysis is %s without a summary',
+    async (analysisStatus) => {
+      const { wrapper } = await renderSchedule([], '', {
+        ...createNotice('course'),
+        analysisStatus,
+        aiSummary: '',
+      })
+      expect(wrapper.get('.ai-card h2').text()).toBe('AI 摘要')
+    },
+  )
+
   it('puts processing times between the summary and original, ignoring unrelated dates', async () => {
     const session = {
       ...scheduleFixture('a'.repeat(32), [
-        { kind: 'other', label: '日期待核对' },
+        { kind: 'window', label: '办理时段' },
         { kind: 'submission', label: '提交材料' },
       ]),
       category: '',
@@ -394,7 +437,10 @@ describe('Detail request lifecycle', () => {
     expect(sections[0]!.classes()).toContain('ai-card')
     expect(sections[1]!.get('h2').text()).toBe('办理时间')
     expect(sections[1]!.get('[aria-current]').text()).toContain('提交材料')
-    expect(sections[1]!.text()).not.toMatch(/日期待核对|依据|24:00 前报名/)
+    expect(sections[1]!.text()).not.toMatch(/办理时段|依据|24:00 前报名/)
+    expect(wrapper.text()).not.toMatch(
+      /时间明确或已人工核验|最近时间核对|以下时间为北京时间|网页打开时检查提醒/,
+    )
     expect(sections[2]!.attributes('aria-label')).toBe('通知原文')
   })
 

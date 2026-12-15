@@ -60,11 +60,16 @@ const selected = computed(() => {
       (!action || item.actions.some((entry) => entry.id === action)),
   )
 })
-// A date in the text isn't a task. Keep genuine stages even when their dates
-// conflict, and preserve event details independently of registration.
+// The extractor labels unclassified ranges (e.g. a database trial) 办理时段.
+// Only show windows with a specific action, even for previously indexed notices.
 const schedules = computed(() =>
   sessions.value.flatMap((session) => {
-    const actions = session.actions.filter((a) => a.kind !== 'other' && a.kind !== 'publication')
+    const actions = session.actions.filter(
+      (a) =>
+        a.kind !== 'other' &&
+        a.kind !== 'publication' &&
+        !(a.kind === 'window' && (!a.label || a.label === '办理时段')),
+    )
     if (!session.category && !actions.some((a) => a.kind !== 'result')) return []
     return [actions.length === session.actions.length ? session : { ...session, actions }]
   }),
@@ -82,31 +87,8 @@ const current = computed(
   () => selected.value || (sessions.value.length === 1 ? sessions.value[0] : undefined),
 )
 const hasActions = computed(() => schedules.value.some((item) => item.actions.length > 0))
-const dateStatus = computed(() => {
-  if (schedule.pending.value) return '正在核对时间…'
-  if (current.value && current.value.status !== 'active') return statusLabels[current.value.status]
-  if (!hasActions.value) return '时间待核对'
-  if (
-    schedules.value.some(
-      (s) => !s.actions.length || s.actions.some((a) => a.status === 'active' && !actionable(a)),
-    )
-  ) {
-    return '有时间待核对'
-  }
-  if (
-    schedules.value.some(
-      (s) => s.status !== 'active' || s.actions.some((a) => a.status !== 'active'),
-    )
-  )
-    return '部分安排已失效，请核对变更'
-  return '时间明确或已人工核验'
-})
-const checkedAt = computed(() => {
-  const latest =
-    current.value?.updatedAt ||
-    sessions.value.reduce((max, s) => (s.updatedAt > max ? s.updatedAt : max), '')
-  return latest ? beijingMinute(new Date(latest)).replace('T', ' ') : ''
-})
+// Do not reintroduce an unclassified range as a legacy deadline in the summary.
+const hasSchedule = computed(() => sessions.value.some((item) => item.actions.length > 0))
 // Share only the server's verified projection, never a single legacy deadline.
 const shareNotice = computed(() => {
   const item = notice.value
@@ -459,19 +441,6 @@ function handleContentKeydown(event: KeyboardEvent): void {
             · 最近抓取于 {{ formatCrawlTime(notice.lastCrawl) }}
           </span>
         </v-card-subtitle>
-        <v-divider v-if="ordered.length" class="mx-4 mb-2" />
-        <p
-          v-if="ordered.length"
-          class="px-4 py-1 text-body-small d-flex align-center flex-wrap ga-2"
-          role="status"
-        >
-          <span class="font-weight-bold"
-            ><v-icon icon="$calendarClock" size="18" class="me-1" />{{ dateStatus }}</span
-          >
-          <span v-if="checkedAt" class="text-on-surface-variant"
-            >最近时间核对（含自动判定）：{{ checkedAt }}（北京时间）</span
-          >
-        </p>
         <v-card-text
           v-if="notice.contentType !== null || notice.categories.length"
           class="d-flex flex-wrap ga-2 pt-2"
@@ -497,10 +466,7 @@ function handleContentKeydown(event: KeyboardEvent): void {
         </v-card-text>
       </v-card>
 
-      <AnalysisPanel :notice="notice" :has-schedule="hasActions" @locate="locateEvidence" />
-          <p v-if="ordered.length" class="text-body-small text-on-surface-variant mb-2">
-            以下时间为北京时间。个人事项保存在本设备，网页打开时检查提醒。
-          </p>
+      <AnalysisPanel :notice="notice" :has-schedule="hasSchedule" @locate="locateEvidence" />
       <AppBanner v-if="schedule.error.value" type="warning" role="alert" class="mb-4">
         暂时无法核对动作和场次。{{ schedule.error.value }}
         <v-btn variant="text" @click="schedule.retry">重新核对</v-btn>
