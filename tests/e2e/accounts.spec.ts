@@ -12,11 +12,11 @@ test('shows public notices while session discovery is still pending', async ({ p
   await session
   try {
     await expect(page.getByPlaceholder(/搜索通知/)).toBeVisible({ timeout: 2000 })
-    await expect(page.getByRole('heading', { name: '欢迎使用 NotifAI-USTC' })).toHaveCount(0)
+    await expect(page.getByRole('heading', { name: '选择身份' })).toHaveCount(0)
   } finally {
     release()
   }
-  await expect(page.getByRole('heading', { name: '欢迎使用 NotifAI-USTC' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: '选择身份' })).toBeVisible()
 })
 
 test('resumes SSO signup after reload and keeps guest data separate', async ({ page, baseURL }) => {

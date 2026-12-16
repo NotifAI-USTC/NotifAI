@@ -61,7 +61,7 @@ async function send(item?: Receipt) {
       await withdrawIssue(item, signal)
       if (signal.aborted) return
       receipts.value = receipts.value.filter((r) => r.id !== item.id)
-      status.value = '已撤回提交内容。已完成的维护操作不会自动撤销。'
+      status.value = '已撤回提交内容。'
     } else {
       token ||= newToken()
       const result = await submitIssue(
@@ -133,10 +133,8 @@ async function send(item?: Receipt) {
         maxlength="300"
         counter="300"
         :disabled="busy"
-        hint="请勿填写个人信息、私密内容或链接。"
         persistent-hint
       />
-      <p class="text-body-medium">匿名提交，只供维护人员核对。撤回凭证仅保留在当前标签页。</p>
       <v-btn type="submit" variant="tonal" color="primary" min-height="44" :disabled="busy">
         {{ link ? '提交链接' : '提交纠错' }}
       </v-btn>

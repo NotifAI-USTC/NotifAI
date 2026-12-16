@@ -122,7 +122,7 @@ function confirm() {
   <details class="text-start my-4 privacy">
     <summary class="font-weight-bold py-3">隐私与账号数据</summary>
     <p>订阅、屏蔽词、收藏、收藏夹、标签和置顶登录后与云端同步。游客偏好、已读历史、主题和本地提醒保留在本机。搜索历史与通知缓存由此浏览器共享。</p>
-    <p class="my-2">推荐反馈仅在授权后保存在云端。登录使用会话 Cookie，不在本机偏好中保存密码。导出包含账号资料、已同步设置、反馈、会话及订阅等数据，不含密码和本机记录。</p>
+    <p class="my-2">推荐反馈授权后才存入云端。登录用会话 Cookie，不保存密码。导出的数据不含密码和本机记录。</p>
     <div class="d-flex flex-wrap ga-2 my-3">
       <v-btn color="primary" variant="tonal" :disabled="busy" @click="run('export')">导出账号数据</v-btn>
       <v-btn variant="tonal" :disabled="busy" @click="run('sessions')">查看登录会话</v-btn>

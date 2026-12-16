@@ -127,7 +127,7 @@ describe('Agenda editing and filtering', () => {
     }
     try {
       await flushPromises()
-      expect(wrapper.text()).toContain('数据不完整')
+      expect(wrapper.text()).toContain('只汇总了已加载的内容')
       expect(wrapper.text()).toContain('原日期：通知截止 2026-12-31')
       expect(wrapper.text()).toContain('新日期：通知截止 2027-01-04')
       await click('已关注')

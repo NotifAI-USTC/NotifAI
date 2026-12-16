@@ -94,7 +94,7 @@ async function copy() {
         }}。打开时按最新关注、星标和屏蔽设置查询。
       </p>
       <p v-if="day" class="mt-2">
-        只查这一天，还是每次打开都查最近的周{{ weekdays[weekday(day)] }}（含当天）？
+        只查这一天，还是每次打开都查最近的周{{ weekdays[weekday(day)] }}？
       </p>
       <div class="d-flex flex-wrap ga-2 mt-2">
         <v-btn color="primary-darken-1" variant="flat" @click="save(false)">{{
@@ -108,7 +108,7 @@ async function copy() {
     </template>
     <template v-else>
       <p class="text-body-small mt-2">
-        不包含身份、关注、星标、已读记录或屏蔽词。请核对公开关键词后再复制。
+        链接不含身份、关注、星标、已读和屏蔽词；复制前请核对关键词。
       </p>
       <v-textarea
         :model-value="preview.href"

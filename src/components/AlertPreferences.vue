@@ -145,7 +145,7 @@ onScopeDispose(() => {
         <template v-if="state && draft">
           <p class="text-body-medium mb-2">
             <strong>{{ state.enabled ? '已开启' : '未开启' }}</strong> ·
-            与前台提醒相互独立。退出账号后仍可能在锁屏上显示通知标题，请仅授权私人设备。
+            与前台提醒相互独立；退出账号后锁屏仍可能显示通知标题，请只授权私人设备。
           </p>
           <p v-if="!state.publicKey" role="status">服务端尚未配置 Web Push，仍可管理已授权设备。</p>
           <p v-else-if="!supported" role="status">
@@ -195,7 +195,7 @@ onScopeDispose(() => {
                       <v-checkbox v-model="draft.digest" label="每日摘要" hide-details />
                     </div>
                     <p class="text-body-small mb-4">
-                      以下筛选同时生效，留空表示不限。只想接收汇总时，仅勾选每日摘要。
+                      筛选同时生效，留空为不限。只收汇总时，仅勾选每日摘要。
                     </p>
                     <v-autocomplete
                       v-model="draft.sources"

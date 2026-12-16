@@ -1781,8 +1781,7 @@ onBeforeUnmount(() => {
           class="mb-4"
           role="status"
         >
-          当前筛选在本批
-          {{ PAGE_SIZE * MAX_PAGES_PER_BATCH }} 条通知中暂无匹配，可继续查找后续页面。
+          最近 {{ PAGE_SIZE * MAX_PAGES_PER_BATCH }} 条通知里没有符合条件的。
         </AppBanner>
       </div>
       <SkeletonLoader v-if="initialLoading" type="card" />
@@ -1871,16 +1870,13 @@ onBeforeUnmount(() => {
         </v-btn>
       </div>
 
-      <AppBanner
+      <p
         v-if="finished && displayNotices.length > 0 && !requestError"
-        type="info"
-        variant="tonal"
-        density="compact"
-        class="mx-4"
-        icon="$checkCircleOutline"
+        class="text-body-small text-on-surface-variant text-center py-4"
+        role="status"
       >
-        没有更多通知了
-      </AppBanner>
+        没有更多通知
+      </p>
 
       <v-empty-state
         v-if="
@@ -1894,15 +1890,17 @@ onBeforeUnmount(() => {
         icon="$inboxOutline"
         class="px-2 py-6"
       >
-        <h2 class="text-title-large mb-2">暂无通知</h2>
-        <p class="text-body-medium">
-          {{ buildQueryContext().subscribedSources?.length ?? '全部' }} 个来源 ·
+        <h2 class="text-title-large mb-2">没有符合条件的通知</h2>
+        <p v-if="starredOnly && !starredSources.length" class="text-body-medium">
+          还没有星标来源，点击通知来源旁的星标即可添加。
+        </p>
+        <p v-else class="text-body-medium">
+          当前范围：{{ buildQueryContext().subscribedSources?.length ?? '全部' }} 个来源 ·
           {{ buildQueryContext().categories.length || '全部' }} 个分类 ·
           {{ store.blacklistKeywords.length }} 个屏蔽词
         </p>
-        <p v-if="defaultFeed">已读通知默认隐藏；待分析通知仍可查看。</p>
-        <p v-if="starredOnly && !starredSources.length">
-          还没有星标来源。点击通知来源旁的星标即可添加。
+        <p v-if="defaultFeed" class="text-body-small text-on-surface-variant">
+          已读通知默认隐藏。
         </p>
         <v-btn
           v-if="hasExtraFilters || advancedFilters || searchQuery"

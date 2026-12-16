@@ -97,7 +97,7 @@ request.interceptors.response.use(
       ? error.code === 'ECONNABORTED'
         ? '请求超时，请稍后重试'
         : error.response?.status
-          ? `通知服务请求失败（${error.response.status}）`
+          ? '通知服务暂时不可用，请稍后重试'
           : '无法连接通知服务，请检查网络'
       : '网络请求失败'
     console.error('[API Error]', message)

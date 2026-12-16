@@ -77,7 +77,7 @@ test('opens a shared notice before showing onboarding on the home page', async (
   await page.evaluate(() => window.localStorage.removeItem('notifai_has_onboarded'))
   const sharedPage = await context.newPage()
   await sharedPage.goto(page.url())
-  const onboarding = sharedPage.getByRole('heading', { name: '欢迎使用 NotifAI-USTC' })
+  const onboarding = sharedPage.getByRole('heading', { name: '选择身份' })
   await expect(sharedPage.getByText('AI 摘要', { exact: true })).toBeVisible()
   await expect(onboarding).toHaveCount(0)
 
@@ -172,7 +172,7 @@ test('reopens onboarding from the user center', async ({ page }) => {
 
   await page.getByText('重新进行入门引导', { exact: true }).click()
   await expect(page).toHaveURL(/\/#\/$/)
-  await expect(page.getByRole('heading', { name: '欢迎使用 NotifAI-USTC' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: '选择身份' })).toBeVisible()
   await expect(page.getByRole('button', { name: /暂不设置/ })).toBeVisible()
 })
 

@@ -815,8 +815,7 @@ onBeforeUnmount(() => {
       class="d-flex ga-2 align-center flex-wrap px-3 py-2"
     >
       <span role="status"
-        >已加载 {{ notices.length }} /
-        {{ lastLoadedRange.total }} 条，按日统计仅含已加载通知。</span
+        >已加载 {{ notices.length }} / {{ lastLoadedRange.total }} 条通知。</span
       >
       <v-btn
         variant="tonal"
@@ -1059,7 +1058,7 @@ onBeforeUnmount(() => {
         </div>
         <div class="text-body-small text-on-surface-variant">
           <p id="calendar-export-note">
-            一次性导出所选图层{{ layers.personal ? '（含我的安排）' : '' }}。
+            导出所选图层{{ layers.personal ? '（含我的安排）' : '' }}，不会自动更新。
           </p>
           <p v-if="layers.personal">我的安排保存在本设备，网页打开时检查提醒。</p>
         </div>

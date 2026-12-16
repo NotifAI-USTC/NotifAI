@@ -147,7 +147,7 @@ it('renders snippets as text, compares history and clears the old timeline on a 
   await wrapper.setProps({ noticeId: 'id2' })
   await flushPromises()
   expect(wrapper.find('table').exists()).toBe(false)
-  expect(wrapper.get('[role="alert"]').text()).toContain('格式异常')
+  expect(wrapper.get('[role="alert"]').text()).toContain('加载失败')
   wrapper.unmount()
 })
 

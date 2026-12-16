@@ -257,16 +257,12 @@ function preview(event: MouseEvent) {
             <RouterLink v-else :to="`/detail/${item.noticeId}`" class="ms-2">详情</RouterLink>
           </p>
         </details>
-        <details
-          v-if="hit.reasons.length || hit.matchSnippet || hit.score || origin"
-          class="ms-auto"
-        >
+        <details v-if="hit.reasons.length || hit.matchSnippet || origin" class="ms-auto">
           <summary>匹配说明</summary>
           <p v-if="hit.reasons.length">{{ hit.reasons.join(' · ') }}</p>
           <p v-if="hit.matchSnippet">
             {{ field.get(hit.matchField) || '摘录' }}：{{ hit.matchSnippet }}
           </p>
-          <p>排序分 {{ hit.score }}</p>
           <a v-if="origin" :href="origin" target="_blank" rel="noopener noreferrer">查看来源页面</a>
         </details>
       </div>

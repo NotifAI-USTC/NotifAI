@@ -115,7 +115,7 @@ function apply(search: Search) {
     source: search.sourceId,
     category: search.category,
   })
-  note.value = '仅带入来源、分类和字面关键词，不含智能检索、对象、文体及日期条件。'
+  note.value = '只带入来源、分类和关键词。'
 }
 function applyRule(rule: SavedRule) {
   const { query } = publicSearch('notices', rule.query, false, settings.blacklistKeywords)
@@ -125,7 +125,7 @@ function applyRule(rule: SavedRule) {
     category: '',
   })
   note.value =
-    '仅带入可公开的字面关键词和来源。对象、屏蔽词、活动分类及时间条件不会同步，请核对下方公开范围。'
+    '只带入可公开的关键词和来源，请核对下方预览。'
 }
 async function copyPublic(url: string) {
   const current = links.value
@@ -148,7 +148,7 @@ async function copyPublic(url: string) {
     <v-card-text>
       <p>
         {{ owner === 'guest' ? '访客' : '当前账号' }}的搜索在打开时重新检索，不在后台推送。{{
-          syncEnabled ? '已启用发现偏好同步，旧版搜索仍仅保存在本机。' : '搜索条件仅保存在本机。'
+          syncEnabled ? '已开启偏好同步，旧版搜索仍只保存在本机。' : '搜索条件只保存在本机。'
         }}
       </p>
       <v-btn class="my-2" variant="tonal" color="primary" to="/discover">前往校园发现</v-btn>
@@ -198,7 +198,7 @@ async function copyPublic(url: string) {
       <v-divider class="my-4" />
       <h3 class="text-title-medium mb-2">公开订阅链接</h3>
       <p>
-        任何人可读取链接里的筛选词，请勿填写个人信息。Atom 提供最新通知，ICS 提供发布或截止日期。
+        链接公开可读，不要填写个人信息。Atom 提供最新通知，ICS 提供发布或截止日期。
       </p>
       <p v-if="note" class="mt-2" role="status">{{ note }}</p>
       <div class="fields my-4">
@@ -269,7 +269,7 @@ async function copyPublic(url: string) {
       <p v-if="!owner || owner === 'guest'">登录后可创建或撤销私有日历。</p>
       <template v-else>
         <p class="my-2">
-          叠加上方日历筛选，只读取已同步的数据。持有链接的人在到期或撤销前都能读取，请勿公开分享。
+          持有链接的人在到期或撤销前都能读取，请勿公开分享。
         </p>
         <v-select
           v-model="scope"

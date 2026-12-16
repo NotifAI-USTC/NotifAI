@@ -12,6 +12,7 @@ import { buildNoticeUrl } from '../utils/appUrl'
 import { buildMonthIcs, downloadIcs } from '../utils/ics'
 import { copyText } from '../utils/share'
 import {
+  UNKNOWN_AUDIENCE,
   actionTime,
   deadlineState,
   groupActions,
@@ -31,6 +32,10 @@ const agenda = useAgenda()
 const snackbar = useSnackbar()
 const { role } = useCampusPreferences()
 const groups = computed(() => groupActions(props.session, role.value, props.selected))
+// A single unnamed group needs no heading: its one audience is the placeholder.
+const bare = computed(() => groups.value.length === 1 && groups.value[0]!.unknown)
+// One action is its own summary; the lead line would repeat it.
+const single = computed(() => groups.value.length === 1 && groups.value[0]!.actions.length === 1)
 const active = computed(() => props.session.status === 'active')
 const event = computed(() => props.session.actions.find((a) => a.kind === 'event' && actionable(a)))
 const lead = computed(() => {
@@ -161,8 +166,9 @@ function download() {
       }}
     </h2>
     <p v-if="!active" class="mt-1">此场次已失效，已停止提醒。</p>
-    <p v-else-if="lead" class="my-3 bg-background rounded-lg pa-3 font-weight-medium">
-      {{ lead.audience }} · {{ lead.action.label }} · {{ actionTime(lead.action) }}
+    <p v-else-if="lead && !single" class="my-3 bg-background rounded-lg pa-3 font-weight-medium">
+      <template v-if="lead.audience !== UNKNOWN_AUDIENCE">{{ lead.audience }} · </template
+      >{{ lead.action.label }} · {{ actionTime(lead.action) }}
       <span v-if="lead.action.status !== 'active'">（{{ statusLabels[lead.action.status] }}）</span>
       <span v-else-if="!actionable(lead.action)"
         >（{{ verificationLabels[lead.action.verification] }}）</span
@@ -215,13 +221,14 @@ function download() {
         >
       </template>
     </div>
-    <details
+    <component
+      :is="bare ? 'div' : 'details'"
       v-for="group in groups"
       :key="group.audience"
       :open="!group.other || group.priority === 0"
       class="mt-2"
     >
-      <summary class="font-weight-bold">
+      <summary v-if="!bare" class="font-weight-bold">
         {{ group.other ? '其他角色 · ' : '' }}{{ group.audience }}
         <v-chip size="small" variant="tonal" class="ms-1">{{ group.actions.length }} 项</v-chip>
       </summary>
@@ -294,7 +301,7 @@ function download() {
           </details>
         </div>
       </article>
-    </details>
+    </component>
     <div
       v-if="(ordinal || session.category) && features.events"
       class="d-flex flex-wrap align-center ga-2 mt-1"

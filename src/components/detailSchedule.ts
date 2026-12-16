@@ -15,8 +15,10 @@ export const verificationLabels = {
   unknown: '时间待核对',
 }
 
+export const UNKNOWN_AUDIENCE = '适用对象未注明'
+
 function audienceFor(session: Session, action: Action) {
-  return action.audience || session.audience || '适用对象未注明'
+  return action.audience || session.audience || UNKNOWN_AUDIENCE
 }
 
 // Only collapse explicit role distinctions. A preference is not a qualification check.
@@ -46,6 +48,7 @@ export function groupActions(session: Session, role: string, selected: string) {
       audience,
       actions,
       other,
+      unknown: audience === UNKNOWN_AUDIENCE,
       priority: index >= 0 ? 0 : other ? 3 : role && audience.includes(role) ? 1 : 2,
     }
   }).sort((a, b) => a.priority - b.priority)

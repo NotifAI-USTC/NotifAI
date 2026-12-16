@@ -300,7 +300,7 @@ it('rejects a registration deadline mislabeled as an event start', async () => {
     ],
   })
   const { wrapper } = await openPage('/discover?mode=activities')
-  expect(wrapper.get('[role=alert]').text()).toContain('数据格式异常')
+  expect(wrapper.get('[role=alert]').text()).toContain('加载失败')
   expect(wrapper.find('article').exists()).toBe(false)
   wrapper.unmount()
 })
@@ -424,7 +424,6 @@ it('keeps submitted evidence distinct from edits and restores saved filters afte
   expect(article.text()).toContain('截止：2026-12-01')
   expect(article.text()).toContain('摘要：<b>分享</b>')
   expect(article.find('b').exists()).toBe(false)
-  expect(article.text()).toContain('排序分 8')
   wrapper.unmount()
 })
 
@@ -448,7 +447,7 @@ it('shows range errors before searching and clears invalid filters for a preset'
     .trigger('keydown', { key: 'Enter' })
   await flushPromises()
   expect(wrapper.find('[role=alert]').exists()).toBe(false)
-  expect(wrapper.text()).toContain('已达到结果或候选上限')
+  expect(wrapper.text()).toContain('已达结果上限')
   expect(wrapper.text()).toContain('暂无匹配')
   expect(network).toHaveBeenCalledTimes(1)
   expect(new URL(network.mock.calls[0]![0].url).searchParams.has('deadlineFrom')).toBe(false)

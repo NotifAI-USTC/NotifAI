@@ -92,7 +92,7 @@ function confirm() {
             <label class="d-flex align-center ga-2 py-3"><input v-model="side" type="radio" value="remote">冲突项采用云端修改</label>
           </fieldset>
           <p v-if="plan.overflow" role="alert">合并结果超出容量或引用无效。请调整设置，系统不会截断数据。</p>
-          <p v-else>合并会保留双方不冲突的修改，包括删除和移动。请先展开上方各项核对。</p>
+          <p v-else>合并会保留双方不冲突的修改，请先核对上方各项。</p>
         </section>
         <v-btn v-if="plan" color="primary" :disabled="conflictBusy || !plan.settings" @click="confirmation = 'merge'">合并双方修改</v-btn>
         <v-btn v-if="account.conflictReadable" :disabled="conflictBusy" @click="confirmation = 'remote'">使用云端版本</v-btn>

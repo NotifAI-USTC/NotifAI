@@ -6,7 +6,7 @@ export class DiscoveryError extends Error {}
 
 export function check(
   condition: unknown,
-  message = '数据格式异常，请稍后重试。',
+  message = '加载失败，请稍后重试。',
 ): asserts condition {
   if (!condition) throw new DiscoveryError(message)
 }
@@ -166,5 +166,5 @@ export async function request(
 export class SessionError extends DiscoveryError {}
 
 export function problem(error: unknown) {
-  return error instanceof DiscoveryError ? error.message : '数据格式异常，请稍后重试。'
+  return error instanceof DiscoveryError ? error.message : '加载失败，请稍后重试。'
 }

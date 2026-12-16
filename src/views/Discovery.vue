@@ -382,7 +382,7 @@ const resultFilters = computed(() => result.value && filters(result.value.search
           <p v-if="result.interpretation.length" class="text-body-medium mt-1">
             检索理解：{{ result.interpretation.join(' · ') }}
           </p>
-          <p v-if="result.truncated" class="mt-2">已达到结果或候选上限，建议缩小范围。</p>
+          <p v-if="result.truncated" class="mt-2">已达结果上限，可缩小范围。</p>
           <p v-if="!result.items.length" class="mt-2">暂无匹配，请更换关键词或放宽条件。</p>
         </header>
         <div class="grid">

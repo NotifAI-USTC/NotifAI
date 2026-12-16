@@ -44,7 +44,7 @@ onMounted(() => void consent.check(props.userId))
       </AppBanner>
       <template v-if="consent.settings">
         <p :id="descriptionId" class="text-body-medium">
-          根据你标记为「感兴趣」的通知、已同步的收藏和订阅推荐通知，不使用点击或已读历史。标记为「不感兴趣」的通知不再推荐。关闭后会清除兴趣反馈。
+            根据「感兴趣」标记、收藏和订阅推荐，不使用点击或已读记录。关闭推荐会清除这些标记。
         </p>
         <p v-if="revokeOnly" class="text-body-medium mt-2">云端偏好暂不可用，仍可关闭推荐。</p>
         <div @change="restoreConfirmed">
@@ -88,7 +88,7 @@ onMounted(() => void consent.check(props.userId))
             @update:model-value="consent.setMode($event === true ? 'strict' : 'discover')"
           />
           <p :id="modeId" class="text-body-small">
-            开启后，推荐须符合你已设置的来源和分类订阅。关闭时也会推荐订阅范围外的通知。仅保存在本机，按账号区分。
+            开启后只在已订阅的来源和分类里推荐。此设置只保存在本机。
           </p>
           <p v-if="!consent.modeSaved" class="text-body-small text-error" role="alert">
             本机无法保存此偏好，仅本次访问生效。

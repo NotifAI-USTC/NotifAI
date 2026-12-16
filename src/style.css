@@ -36,6 +36,10 @@
     outline-offset: 2px;
     scroll-margin-block: 12px;
   }
+  /* 对话框和跳转目标只在脚本移动焦点时获得焦点，不需要焦点环。 */
+  [tabindex='-1']:focus-visible {
+    outline: none;
+  }
 
   /* 用完整输入框显示键盘焦点，避免内层 input 的轮廓穿过浮动标签。 */
   @supports selector(:has(:focus-visible)) {

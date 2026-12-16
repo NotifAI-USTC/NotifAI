@@ -116,10 +116,10 @@ it('rejects token smuggling, unsafe origins, changed scopes and untrusted error 
     { path, expiresAt: feed.createdAt },
   ]) {
     network.mockResolvedValueOnce(Response.json({ ...feed, ...change }, { status: 201 }))
-    await expect(createFeed(user, 'filtered', options, signal)).rejects.toThrow('格式异常')
+    await expect(createFeed(user, 'filtered', options, signal)).rejects.toThrow('加载失败')
   }
   network.mockResolvedValueOnce(Response.json({ items: [{ ...feed, path }] }))
-  await expect(listFeeds(user, signal)).rejects.toThrow('格式异常')
+  await expect(listFeeds(user, signal)).rejects.toThrow('加载失败')
   network.mockRejectedValueOnce(new Error(path))
   await expect(listFeeds(user, signal)).rejects.toThrow('无法连接')
   vi.stubEnv('VITE_API_BASE_URL', 'http://api.example.org/api')

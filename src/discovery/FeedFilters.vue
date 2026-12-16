@@ -129,7 +129,7 @@ const dateFields = computed(() => (props.mode === 'activities' ? dates.slice(0, 
   </div>
   <div class="d-flex flex-wrap align-center justify-space-between ga-2 my-3">
     <p class="text-body-small text-on-surface-variant">
-      日期按北京时间计算，活动看开场、通知看发布。范围含首尾两天。<span v-if="mode !== 'notices'"
+      按北京时间；活动看开场，通知看发布，含首尾两天。<span v-if="mode !== 'notices'"
         >优先校区不排除其他校区。</span
       >
     </p>

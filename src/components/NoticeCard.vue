@@ -215,7 +215,7 @@ function removeTag(tag: string) {
           "
           class="notice-summary text-body-medium text-on-surface-variant my-2"
         >
-          {{ notice.matchSnippet || notice.aiSummary || '待分析 · 可直接阅读原文' }}
+          {{ notice.matchSnippet || notice.aiSummary || '暂无摘要' }}
         </p>
       </div>
       <slot />

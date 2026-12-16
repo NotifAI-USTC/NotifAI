@@ -220,7 +220,7 @@ onBeforeUnmount(() => {
               >
             </div>
             <p class="mt-3 text-on-surface-variant">
-              开关决定关注范围；星标优先显示同一天的内容。
+              开关决定关注范围；星标只影响排序。
             </p>
             <p v-if="preferenceError" class="mt-2 text-error" role="alert">{{ preferenceError }}</p>
             <p v-if="loading" role="status" class="mt-3">正在更新来源目录，可先使用本地列表。</p>
@@ -254,7 +254,7 @@ onBeforeUnmount(() => {
             <v-divider />
             <div class="atom-row d-flex flex-wrap align-center ga-2 px-4 py-2">
               <p class="text-body-medium text-on-surface-variant">
-                Atom 阅读器每次刷新获取最新通知，不受本页开关影响。
+                Atom 订阅不受本页开关影响。
               </p>
               <v-btn
                 :href="atomFeedUrl"
@@ -373,7 +373,7 @@ onBeforeUnmount(() => {
           <v-card-text>
             <h2 ref="keywordSection" tabindex="-1" class="section-title">屏蔽关键词</h2>
             <p class="mt-1 mb-3 text-on-surface-variant">
-              屏蔽词会过滤通知，不会隐藏已添加的个人待办。
+              屏蔽词只过滤通知，不影响已加入的待办。
             </p>
             <p v-if="store.blacklistKeywords.length > 100" class="mb-3 text-warning" role="status">
               发现页最多支持 100 个屏蔽词。目前有
@@ -417,7 +417,7 @@ onBeforeUnmount(() => {
           <v-card-text>
             <h2 ref="campusSection" tabindex="-1" class="section-title">校园偏好</h2>
             <p class="mt-1 text-on-surface-variant">
-              优先展示与你身份相关的事项。
+              优先显示与你身份相关的通知。
             </p>
             <div class="d-flex flex-wrap ga-2 my-3" role="group" aria-label="我的身份">
               <v-btn
@@ -432,7 +432,7 @@ onBeforeUnmount(() => {
             </div>
             <p>已星标 {{ starredSources.length }} 个来源，已保存 {{ searches.length }} 个搜索。</p>
             <p v-if="!account.user" class="mt-1 text-on-surface-variant">
-              访客的身份、星标和保存的搜索仅保存在本设备，登录后不会自动导入。
+              游客设置只存在本设备，登录后不会自动导入。
             </p>
             <template v-else>
               <v-switch
@@ -444,7 +444,7 @@ onBeforeUnmount(() => {
                 @update:model-value="setSyncEnabled($event === true)"
               />
               <p class="text-on-surface-variant">
-                开启后，身份、来源星标和主动保存的搜索条件会同步到本账号。不会同步浏览记录或私人待办。关闭后保留本机和云端各自的副本，不影响原有订阅同步。
+                开启后，身份、来源星标和保存的搜索会同步到账号；浏览记录和待办不同步。
               </p>
               <p v-if="!syncAvailable" role="status">账号暂不可用，校园偏好仅保存在本机。</p>
               <template v-else-if="syncEnabled">
@@ -500,7 +500,7 @@ onBeforeUnmount(() => {
           <v-card-text>
             <h2 ref="categorySection" tabindex="-1" class="section-title">阶段主题</h2>
             <p class="mt-1 text-on-surface-variant">
-              临时切换通知分类，来源和屏蔽词不变。恢复订阅或刷新页面即可退出，主题不会同步到其他设备。
+              临时切换分类，来源和屏蔽词不变；刷新页面后恢复原订阅。
             </p>
             <div class="d-flex flex-wrap ga-2 my-3" role="group" aria-label="阶段主题">
               <v-btn
@@ -542,7 +542,7 @@ onBeforeUnmount(() => {
             {{
               store.stageTheme
                 ? '当前使用阶段主题。请在上方恢复先前订阅后再编辑分类。'
-                : '多个分类之间为“或”；分类筛选会与来源订阅同时生效。'
+                : '满足任一所选分类即显示，并受来源订阅限制。'
             }}
           </p>
 

@@ -20,7 +20,7 @@ const identities: IdentityPreset[] = [
   {
     value: 'undergraduate',
     title: '本科生',
-    description: '教务处、质量工程 · 选课、奖学金、竞赛等',
+    description: '选课、奖学金、竞赛',
     icon: '$school',
     sources: ['teach', 'pms'],
     categories: [
@@ -35,7 +35,7 @@ const identities: IdentityPreset[] = [
   {
     value: 'postgraduate',
     title: '研究生',
-    description: '研究生院 · 讲座、科研、毕业等',
+    description: '讲座、科研、毕业',
     icon: '$flask',
     sources: ['gradschool'],
     categories: ['academic_lecture', 'research', 'graduation', 'internship_job', 'abroad'],
@@ -43,7 +43,7 @@ const identities: IdentityPreset[] = [
   {
     value: 'freshman',
     title: '新生',
-    description: '教务处、本科招生网、瀚海教学网 · 课程与校园生活等',
+    description: '课程与校园生活',
     icon: '$domain',
     sources: ['teach', 'zsb', 'course'],
     categories: [
@@ -102,13 +102,11 @@ function enter(preset?: IdentityPreset) {
       <v-card-text class="onboarding-body">
         <header class="onboarding-header mb-4">
           <img src="/icons/icon.svg" alt="" width="40" height="40" class="app-logo" />
-          <h2 id="onboarding-title" class="text-title-large font-weight-bold">
-            欢迎使用 NotifAI-USTC
-          </h2>
+          <h2 id="onboarding-title" class="text-title-large font-weight-bold">选择身份</h2>
         </header>
-        <p class="text-body-medium mb-1">选择身份，优先查看与你相关的通知。</p>
+        <p class="text-body-medium mb-1">优先显示与你相关的通知。</p>
         <p class="text-body-small text-on-surface-variant mb-4">
-          无需登录。偏好保存在本设备，可在首页「学院与屏蔽词」中调整。
+          不用登录；偏好只存在这台设备，之后可在「学院与屏蔽词」里改。
         </p>
         <div class="d-flex flex-column ga-2" role="group" aria-label="选择身份并进入首页">
           <v-btn

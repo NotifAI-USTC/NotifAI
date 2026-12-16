@@ -365,7 +365,7 @@ watch(result, async () => {
         @click="keywordFallback"
         >改用知识检索</v-btn
       >
-      <p>知识检索保留关键词、指定来源和对象，暂不应用活动、未读与个人范围等其他条件。</p>
+      <p>知识检索只保留关键词、来源和对象。</p>
     </AppBanner>
     <p v-if="fallbackError" role="alert">{{ fallbackError }}</p>
     <section v-if="fallback">
@@ -417,7 +417,7 @@ watch(result, async () => {
         </RuleControls>
       </header>
       <p v-if="result.truncated" class="text-body-small mt-2">
-        只统计已检索的候选，缩小范围可查看更多。
+        仅统计已检索的候选，缩小范围可看到更多。
       </p>
       <p v-if="result.literal && !result.submitted.literal">未能解析这句话，已按原句检索。</p>
       <div class="row conditions" role="group" aria-label="本次检索条件">
@@ -496,13 +496,15 @@ watch(result, async () => {
         </v-card>
         <div v-for="bucket in group.sections" :key="bucket.category" class="mb-3">
           <div v-if="bucket.category" class="row">
+            <h3 class="text-title-small">{{ bucket.category }}</h3>
             <v-btn
               variant="text"
+              size="small"
               :aria-expanded="!expanded.has('collapse:' + bucket.category)"
               @click="toggle('collapse:' + bucket.category)"
-              >{{ bucket.category }} ·
-              {{ expanded.has('collapse:' + bucket.category) ? '展开' : '收起' }}</v-btn
+              >{{ expanded.has('collapse:' + bucket.category) ? '展开' : '收起' }}</v-btn
             >
+            <v-spacer />
             <v-btn
               variant="text"
               color="primary-darken-1"

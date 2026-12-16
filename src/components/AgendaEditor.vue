@@ -187,7 +187,7 @@ function remove() {
           <p v-for="point in draft.proposed" :key="point.occurrenceId ?? point.label">
             {{ point.evidence }} {{ point.reason }}
           </p>
-          <p>旧日期不再提醒。仅按已核实的新时间计算自动提醒，自定义时间不会改动。</p>
+          <p>旧日期不再提醒；自动提醒按新时间计算，自定义时间不变。</p>
           <v-btn
             v-if="!draft.actionId || draft.proposed.length"
             type="button"
@@ -252,7 +252,7 @@ function remove() {
             <p v-if="point.capacityLimited">额满即止。</p>
             <p v-if="point.reason">{{ point.reason }}</p>
             <p v-if="!point.verification || point.verification === 'legacy'">旧版日期，待核对</p>
-            <p v-else-if="point.verification === 'inferred'">日期来自推断，非公开核验结果。</p>
+            <p v-else-if="point.verification === 'inferred'">日期来自推断，尚未核验。</p>
             <p v-else-if="point.verification === 'conflict' || point.verification === 'unknown'">
               时间待核对，相关提醒暂停。
             </p>
@@ -316,7 +316,7 @@ function remove() {
           }}时间，请调整。原值会保留。
         </AppBanner>
         <p class="text-body-small">
-          保存在本设备，网页打开时检查提醒。没有通知权限时仍有页内提示。完成或隐藏后暂停提醒。
+          只保存在本设备，网页打开时检查提醒，没有通知权限时仍有页内提示；完成或隐藏后暂停。
         </p>
         <section aria-label="材料清单">
           <div class="d-flex align-center flex-wrap">

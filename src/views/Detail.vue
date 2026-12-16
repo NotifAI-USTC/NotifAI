@@ -468,7 +468,7 @@ function handleContentKeydown(event: KeyboardEvent): void {
 
       <AnalysisPanel :notice="notice" :has-schedule="hasSchedule" @locate="locateEvidence" />
       <AppBanner v-if="schedule.error.value" type="warning" role="alert" class="mb-4">
-        暂时无法核对动作和场次。{{ schedule.error.value }}
+        暂时无法核对办理时间。{{ schedule.error.value }}
         <v-btn variant="text" @click="schedule.retry">重新核对</v-btn>
       </AppBanner>
       <p
@@ -476,7 +476,7 @@ function handleContentKeydown(event: KeyboardEvent): void {
         class="mb-3"
         role="status"
       >
-        未找到指定场次或动作，以下为最新记录。
+          未找到该场次，以下为最新记录。
       </p>
       <SessionActions
         v-for="{ session, ordinal } in ordered"

@@ -1,11 +1,19 @@
 <script setup lang="ts">
-import { watch } from 'vue'
+import { computed, watch } from 'vue'
 import { relatedNotices, type Related } from '../discovery/api'
 import { EvidenceCard } from '../discovery/EvidenceCard'
 import { useResource } from '../discovery/useResource'
 
 const props = defineProps<{ noticeId: string }>()
 const { data, load, error, pending, clear, retry } = useResource<Related>()
+// Nothing related is the common case: leave the page free of an empty section.
+const shown = computed(
+  () =>
+    !!data.value &&
+    (data.value.timeline.length > 1 ||
+      data.value.history.length > 0 ||
+      data.value.differences.length > 0),
+)
 watch(
   () => props.noticeId,
   (id) => {
@@ -17,7 +25,7 @@ watch(
 </script>
 
 <template>
-  <section v-if="noticeId" class="mt-6 related">
+  <section v-if="noticeId && (error || shown)" class="mt-6 related">
     <div class="d-flex align-center flex-wrap ga-2">
       <h2 class="text-title-large">关联事件</h2>
       <v-btn v-if="data || error" variant="text" :disabled="pending" @click="retry">{{
@@ -29,11 +37,15 @@ watch(
       {{ error }} {{ data ? '仍展示上次结果。' : '' }}
     </p>
     <template v-if="data">
-      <p class="text-body-medium my-3">
-        按发布日期排列。
-      </p>
-      <p v-if="data.truncated" role="status">已达到检索上限。</p>
-      <v-timeline side="end" density="compact" align="start" truncate-line="both" class="my-4">
+      <p v-if="data.truncated" role="status" class="text-body-small mt-2">只显示部分关联通知。</p>
+      <v-timeline
+        v-if="data.timeline.length"
+        side="end"
+        density="compact"
+        align="start"
+        truncate-line="both"
+        class="my-4"
+      >
         <v-timeline-item
           v-for="hit in data.timeline"
           :key="hit.id"
@@ -45,8 +57,8 @@ watch(
         </v-timeline-item>
       </v-timeline>
       <p v-if="data.timeline.length === 1">没有找到其他相关发布。</p>
-      <h3 class="text-title-medium mt-5 mb-2">年度时间对比</h3>
       <template v-if="data.history.length">
+        <h3 class="text-title-medium mt-5 mb-2">年度时间对比</h3>
         <p>
           往年样本
           {{ data.history.length }} 条，按标题相似度匹配。
@@ -90,8 +102,7 @@ watch(
           </v-expansion-panel>
         </v-expansion-panels>
       </template>
-      <p v-else>暂无往年相似通知。</p>
-      <h3 v-if="data.differences.length" class="text-title-medium my-2">差异线索</h3>
+      <h3 v-if="data.differences.length" class="text-title-medium mt-5 mb-2">差异线索</h3>
       <p v-for="(difference, i) in data.differences" :key="i" class="mb-2">{{ difference }}</p>
     </template>
   </section>

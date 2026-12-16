@@ -279,7 +279,7 @@ onScopeDispose(() => {
             </v-expansion-panel>
           </v-expansion-panels>
           <p class="px-3 px-sm-4 pb-3 text-body-small text-on-surface-variant">
-            仅汇总已加载的订阅、收藏和本机事项，数据不完整。{{ more ? '还有历史变更未检查。' : '' }}
+              只汇总了已加载的内容。{{ more ? '还有历史变更未检查。' : '' }}
           </p>
         </v-card>
 
@@ -419,7 +419,7 @@ onScopeDispose(() => {
             <v-expand-transition>
               <div v-show="guidanceOpen" id="agenda-guidance" class="px-4 pb-3 text-body-medium">
                 <p>
-                  事项仅保存在本设备，不跨设备同步。网页打开时检查提醒，没有通知权限时仍可使用页内提醒。
+                  事项只存在本设备，网页打开时才检查提醒。
                 </p>
                 <p id="task-export-note">导出为一次性日历文件。</p>
                 <v-btn to="/user/feeds" variant="text" prepend-icon="$rss">查看日历订阅</v-btn>
