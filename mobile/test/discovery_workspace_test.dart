@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:notifai_mobile/app.dart';
+import 'package:notifai_mobile/data/campus_feed_api.dart';
 import 'package:notifai_mobile/data/discovery_api.dart';
 import 'package:notifai_mobile/data/local_store.dart';
 import 'package:notifai_mobile/data/notice_repository.dart';
@@ -93,9 +94,25 @@ void main() {
     );
     await tester.pumpWidget(
       MaterialApp(
-        home: DiscoveryScreen(services: services, api: api),
+        home: DiscoveryScreen(
+          services: services,
+          api: api,
+          feedApi: CampusFeedApi(
+            repo,
+            client: MockClient((_) async => http.Response('', 503)),
+          ),
+        ),
       ),
     );
+    await tester.pump();
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('更多服务'));
+    await tester.pumpAndSettle();
+    expect(find.text('地点'), findsOneWidget);
+    expect(find.text('办事服务'), findsOneWidget);
+    await tester.tap(find.text('知识检索'));
+    await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), '报名 & 课程');
     await tester.tap(find.byTooltip('提交检索'));
     Future<void> settleRequest() async {
@@ -110,7 +127,7 @@ void main() {
     expect(requests.single.url.queryParameters, {'q': '报名 & 课程'});
     expect(requests.single.headers.containsKey('authorization'), isFalse);
     expect(find.textContaining('<b>报名</b>'), findsOneWidget);
-    expect(find.textContaining('未覆盖全部记录'), findsOneWidget);
+    expect(find.textContaining('只显示了部分结果'), findsOneWidget);
     expect(find.text('查看官网'), findsNothing);
     await tester.ensureVisible(find.text('查看关联'));
     await tester.tap(find.text('查看关联'));

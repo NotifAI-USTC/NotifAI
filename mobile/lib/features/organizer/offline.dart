@@ -8,7 +8,7 @@ Future<void> _exportSelected(
   final ok = await _confirm(
     context,
     '导出 ${rows.length} 条通知？',
-    'JSON 文件包含当前可见的通知数据、已缓存的正文与附件链接，不含个人标签、待办或账号信息。请妥善保管文件。',
+    'JSON 文件包含所选通知、已缓存的正文和附件链接，不含个人标签、待办或账号信息。请妥善保管。',
   );
   if (!ok || !context.mounted || !workspace.active) return;
   await perform(context, () => exportCollection(rows));
@@ -26,9 +26,99 @@ class _OfflineScreenState extends State<_OfflineScreen> {
     widget.services.store,
     widget.services.settings,
   );
-  late Future<List<Notice>> _rows = _workspace.offline();
+  late Future<List<Notice>> _rows = _load();
   final _selected = <String>{};
   String _query = '';
+  Map<String, OfflineState> _states = const {};
+  String? _status;
+  bool _busy = false;
+  bool _stop = false;
+
+  Future<List<Notice>> _load() async {
+    final rows = await _workspace.offline();
+    await _inspect(rows);
+    return rows;
+  }
+
+  /// Compare each copy with the local summary; never touches the network.
+  Future<void> _inspect(List<Notice> rows) async {
+    final cards = <String, Notice>{};
+    for (final row in rows) {
+      try {
+        final cached = await widget.services.repository.cachedNotice(row.id);
+        if (cached != null && cached.value.id == row.id) {
+          cards[row.id] = cached.value;
+        }
+      } catch (_) {
+        // An unreadable summary leaves the copy without a comparison.
+      }
+    }
+    try {
+      final states = await _workspace.offlineStates(
+        rows.map((row) => row.id),
+        cards: cards,
+      );
+      if (!mounted || !_workspace.active) return;
+      setState(() => _states = states);
+    } catch (_) {
+      // Keep the previous states rather than hiding the pack.
+    }
+  }
+
+  Future<void> _update() async {
+    if (_busy) return;
+    final all = await _rows;
+    final ids = _selected.isNotEmpty
+        ? [
+            for (final row in all)
+              if (_selected.contains(row.id)) row.id,
+          ]
+        : [for (final row in all) row.id];
+    if (ids.isEmpty || !mounted) return;
+    setState(() {
+      _busy = true;
+      _stop = false;
+      _status = '正在更新正文：0 / ${ids.length}';
+    });
+    var saved = 0;
+    var failed = 0;
+    try {
+      await perform(context, () async {
+        for (var start = 0; start < ids.length; start += offlineRunLimit) {
+          if (_stop) break;
+          final result = await _workspace.refreshOffline(
+            widget.services.repository,
+            ids.skip(start).take(offlineRunLimit).toList(),
+            onProgress: (done, total) {
+              if (mounted) {
+                setState(
+                  () => _status = '正在更新正文：${start + done} / ${ids.length}',
+                );
+              }
+            },
+            isStopped: () => _stop,
+          );
+          saved += result.saved;
+          failed += result.failed;
+          if (result.stopped) break;
+        }
+        if (!mounted || !_workspace.active) return;
+        setState(
+          () => _status = _stop
+              ? '操作已停止，已完成的更改保留。'
+              : '正文更新：成功 $saved 条，失败 $failed 条',
+        );
+      });
+    } finally {
+      if (mounted && _workspace.active) {
+        setState(() {
+          _busy = false;
+          _stop = false;
+          _rows = _load();
+        });
+      }
+    }
+  }
 
   Future<void> _remove() async {
     final ids = {..._selected};
@@ -41,7 +131,7 @@ class _OfflineScreenState extends State<_OfflineScreen> {
       if (mounted) {
         setState(() {
           _selected.clear();
-          _rows = _workspace.offline();
+          _rows = _load();
         });
       }
     });
@@ -61,7 +151,7 @@ class _OfflineScreenState extends State<_OfflineScreen> {
               if (snapshot.hasError) {
                 return ErrorNotice(
                   message: '离线包读取失败',
-                  onRetry: () => setState(() => _rows = _workspace.offline()),
+                  onRetry: () => setState(() => _rows = _load()),
                 );
               }
               if (!snapshot.hasData) {
@@ -79,9 +169,7 @@ class _OfflineScreenState extends State<_OfflineScreen> {
                     return Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text(
-                          '本机保存的正文副本，最多 100 条。图片与附件不下载，不自动更新。取消收藏不会删除副本。',
-                        ),
+                        const Text('本机最多保存 100 条正文，不含图片和附件。副本需手动更新，取消收藏后仍保留。'),
                         const SizedBox(height: 16),
                         TextField(
                           decoration: const InputDecoration(
@@ -94,10 +182,14 @@ class _OfflineScreenState extends State<_OfflineScreen> {
                           }),
                         ),
                         if (rows.isEmpty)
-                          const EmptyNotice(
+                          EmptyNotice(
                             icon: Icons.offline_pin_outlined,
-                            title: '没有离线记录',
-                            message: '在收藏中批量保存，或在通知详情中存入离线包。',
+                            title: _query.trim().isEmpty
+                                ? '暂无离线通知'
+                                : '没有匹配的离线通知',
+                            message: _query.trim().isEmpty
+                                ? '在收藏或通知详情中保存正文。'
+                                : '换个关键词试试。',
                           )
                         else
                           Wrap(
@@ -135,28 +227,49 @@ class _OfflineScreenState extends State<_OfflineScreen> {
                                 onPressed: _selected.isEmpty ? null : _remove,
                                 child: const Text('移除副本'),
                               ),
+                              if (_busy)
+                                TextButton(
+                                  onPressed: () => setState(() => _stop = true),
+                                  child: const Text('停止更新'),
+                                )
+                              else
+                                TextButton(
+                                  onPressed: _update,
+                                  child: Text(
+                                    _selected.isEmpty ? '联网更新全部' : '联网更新所选',
+                                  ),
+                                ),
                             ],
+                          ),
+                        if (_status != null)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 8),
+                            child: Text(_status!),
                           ),
                       ],
                     );
                   }
                   final notice = rows[index - 1];
+                  final state = _states[notice.id];
                   return Card.outlined(
                     child: ExpansionTile(
                       leading: Checkbox(
                         value: _selected.contains(notice.id),
                         semanticLabel: '选择 ${notice.title}',
-                        onChanged: (value) => setState(() {
-                          if (value == true) {
-                            _selected.add(notice.id);
-                          } else {
-                            _selected.remove(notice.id);
-                          }
-                        }),
+                        onChanged: _busy
+                            ? null
+                            : (value) => setState(() {
+                                if (value == true) {
+                                  _selected.add(notice.id);
+                                } else {
+                                  _selected.remove(notice.id);
+                                }
+                              }),
                       ),
                       title: Text(notice.title),
                       subtitle: Text(
-                        '${notice.source} · ${publishDateLabel(notice.publishDate)}',
+                        '${notice.source} · ${publishDateLabel(notice.publishDate)}'
+                        ' · ${state?.label ?? '检查缓存中'}',
                       ),
                       children: [_OfflineBody(notice)],
                     ),

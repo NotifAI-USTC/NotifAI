@@ -13,13 +13,16 @@ import 'data/models.dart';
 import 'data/notice_repository.dart';
 import 'features/detail.dart';
 import 'features/feed.dart';
+import 'features/notice_correction.dart';
 import 'features/organizer.dart';
+import 'features/personal_tasks.dart';
 import 'services/desktop_bridge.dart';
 import 'services/notice_link.dart';
 import 'services/platform_actions.dart';
 import 'services/reminder_service.dart';
 import 'services/runtime_platform.dart';
 import 'state/account.dart';
+import 'state/campus_preferences.dart';
 import 'state/recommendations.dart';
 import 'state/user_settings.dart';
 import 'ui/harmony_design.dart';
@@ -44,6 +47,7 @@ class AppServices {
     required this.reminders,
     this.account,
     this.recommendations,
+    this.campusPreferences,
   });
   final LocalStore store;
   final NoticeRepository repository;
@@ -52,6 +56,10 @@ class AppServices {
   final ReminderService reminders;
   final AccountController? account;
   final RecommendationController? recommendations;
+
+  /// Shared by the subscription page, the detail page and discovery; tests may
+  /// leave it null and get the neutral defaults.
+  final CampusPreferencesController? campusPreferences;
 }
 
 final _lightTheme = _brandTheme(Brightness.light);
@@ -153,6 +161,12 @@ class _NotifaiAppState extends State<NotifaiApp> with WidgetsBindingObserver {
     widget.services.settings.addListener(_settingsChanged);
     _notificationOpened();
     unawaited(_loadWallpaperThemes());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        widget.services.reminders.startTaskChecks(_showTaskReminder);
+        widget.services.reminders.startDdlChecks(_showTaskReminder);
+      }
+    });
     if (widget.handleAppLinks) {
       _desktop = DesktopBridge(widget.services.repository, _desktopEntry);
       unawaited(_listenLinks());
@@ -197,7 +211,7 @@ class _NotifaiAppState extends State<NotifaiApp> with WidgetsBindingObserver {
         webBaseUrl: defaultWebBase,
       );
       if (id == null) {
-        _showError('请分享单条可信的 NotifAI HTTPS 通知链接');
+        _showError('请分享一个有效的 NotifAI 通知链接。');
         return;
       }
       _queueNotice(id);
@@ -274,7 +288,7 @@ class _NotifaiAppState extends State<NotifaiApp> with WidgetsBindingObserver {
         }
         return;
       }
-      _showError('无法识别或不可信的通知链接');
+      _showError('无法打开此通知链接。');
       return;
     }
     _queueNotice(id);
@@ -370,11 +384,19 @@ class _NotifaiAppState extends State<NotifaiApp> with WidgetsBindingObserver {
     }
   }
 
+  void _showTaskReminder(String message) {
+    _messenger.currentState?.showSnackBar(
+      SnackBar(content: Text(message), showCloseIcon: true),
+    );
+  }
+
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _links?.cancel();
     _desktop?.dispose();
+    widget.services.reminders.stopDdlChecks();
+    widget.services.reminders.stopTaskChecks();
     widget.services.reminders.openedNotice.removeListener(_notificationOpened);
     widget.services.settings.removeListener(_settingsChanged);
     super.dispose();
@@ -532,7 +554,11 @@ class _MainShellState extends State<_MainShell> {
                 child: switch (tab) {
                   0 =>
                     services.settings.onboarded || services.settings.readOnly
-                        ? FeedScreen(services: services)
+                        ? FeedScreen(
+                            services: services,
+                            openTask: (context, task) =>
+                                openPersonalTask(context, services, task),
+                          )
                         : OnboardingScreen(services: services),
                   1 => CalendarScreen(services: services),
                   2 => FavoritesScreen(services: services),

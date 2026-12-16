@@ -15,6 +15,7 @@ import 'services/platform_actions.dart';
 import 'services/reminder_service.dart';
 import 'services/runtime_platform.dart';
 import 'state/account.dart';
+import 'state/campus_preferences.dart';
 import 'state/user_settings.dart';
 
 const _harmonySessions = MethodChannel('notifai/session');
@@ -95,7 +96,9 @@ Future<AppServices> createAppServices({
     final reminders = ReminderService(store, repository, settings);
     // Queue initialization first, but don't gate the public feed on native
     // calls. Explicit reminder actions use the same serial queue.
-    unawaited(reminders.initialize().then<void>((_) {}, onError: (Object _) {}));
+    unawaited(
+      reminders.initialize().then<void>((_) {}, onError: (Object _) {}),
+    );
     return AppServices(
       store: store,
       repository: repository,
@@ -104,6 +107,11 @@ Future<AppServices> createAppServices({
       reminders: reminders,
       account: account,
       recommendations: account.recommendations,
+      campusPreferences: CampusPreferencesController(
+        store: store,
+        settings: settings,
+        account: account,
+      ),
     );
   } catch (_) {
     await store.close();
@@ -142,10 +150,10 @@ class _AppBootstrapState extends State<AppBootstrap> {
                         children: [
                           const Icon(Icons.storage_outlined, size: 48),
                           const SizedBox(height: 16),
-                          const Text('无法启动本地客户端'),
+                          const Text('NotifAI 启动失败'),
                           const SizedBox(height: 8),
                           Text(
-                            '${snapshot.error}',
+                            '请重试。若仍无法启动，请检查设备存储空间。',
                             textAlign: TextAlign.center,
                           ),
                           const SizedBox(height: 16),

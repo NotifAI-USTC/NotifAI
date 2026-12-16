@@ -81,13 +81,15 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    final entry = find.text('反馈问题与建议');
+    final entry = find.text('意见反馈');
     await tester.scrollUntilVisible(entry, 400);
+    await tester.ensureVisible(entry);
+    await tester.pumpAndSettle();
     await tester.tap(entry);
     await tester.pumpAndSettle();
 
-    expect(find.text('意见反馈'), findsOneWidget);
-    expect(find.text('欢迎通过邮件反馈你的想法或建议'), findsOneWidget);
+    expect(find.text('邮件反馈'), findsOneWidget);
+    expect(find.text('反馈邮箱'), findsOneWidget);
     expect(find.text(PlatformActions.feedbackEmail), findsOneWidget);
     expect(find.text('复制邮箱'), findsOneWidget);
     expect(find.text('发邮件'), findsOneWidget);

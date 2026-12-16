@@ -118,6 +118,11 @@ class _RecommendationSettingsSectionState
     }
   }
 
+  Future<void> _retryClose() async {
+    if (widget.controller.settingsBusy) return;
+    await widget.controller.setEnabled(false);
+  }
+
   Future<void> _changeMode(bool strict) async {
     try {
       await widget.controller.setStrict(strict);
@@ -154,8 +159,8 @@ class _RecommendationSettingsSectionState
                   const Padding(
                     padding: EdgeInsets.fromLTRB(16, 16, 16, 8),
                     child: Text(
-                      '个性化推荐参考你标记为「感兴趣」的通知，以及已同步到云端的收藏、订阅和筛选偏好。'
-                      '推荐不跟踪点击，也不使用已读记录。标记为「不感兴趣」的通知不会再推荐；关闭后会清除兴趣反馈和相关原因。',
+                      '推荐依据：兴趣标记和已同步的收藏、订阅及筛选设置。不记录点击，不使用已读记录。\n'
+                      '标为“不感兴趣”的通知不再推荐。关闭后会清除兴趣反馈及原因。',
                     ),
                   ),
                   if (preferences != null && !preferences.available)
@@ -164,7 +169,7 @@ class _RecommendationSettingsSectionState
                       child: Text(
                         preferences.enabled
                             ? '个性化推荐暂不可用；仍可关闭并清除兴趣反馈。'
-                            : '个性化推荐暂不可用，服务配置完成后可开启。',
+                            : '个性化推荐暂不可用。',
                       ),
                     ),
                   if (preferences != null)
@@ -177,12 +182,10 @@ class _RecommendationSettingsSectionState
                           ? _changeEnabled
                           : null,
                     ),
-                  if (preferences?.enabled == true)
+                  if (controller.enabled)
                     SwitchListTile(
-                      title: const Text('严格订阅'),
-                      subtitle: const Text(
-                        '开启后，仅推荐同时符合所选来源和分类的通知。关闭时也可发现订阅范围外的通知。仅对本机当前账号生效。',
-                      ),
+                      title: const Text('只推荐订阅范围内的通知'),
+                      subtitle: const Text('来源和分类都要符合订阅设置。此选项只对本机上的这个账号生效。'),
                       value: controller.strict,
                       onChanged:
                           busy || controller.savingMode || !controller.enabled
@@ -198,12 +201,19 @@ class _RecommendationSettingsSectionState
                   if (controller.settingsError != null)
                     Padding(
                       padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-                      child: ErrorNotice(
-                        message: controller.settingsError!,
-                        onRetry: busy
-                            ? null
-                            : () => controller.loadSettings(force: true),
-                      ),
+                      child:
+                          controller.revokePending &&
+                              preferences?.enabled == true
+                          ? _RevokePendingNotice(
+                              message: controller.settingsError!,
+                              onRetry: busy ? null : _retryClose,
+                            )
+                          : ErrorNotice(
+                              message: controller.settingsError!,
+                              onRetry: busy
+                                  ? null
+                                  : () => controller.loadSettings(force: true),
+                            ),
                     ),
                 ],
               ),
@@ -213,6 +223,46 @@ class _RecommendationSettingsSectionState
       );
     },
   );
+}
+
+/// The server still reports recommendations as enabled after a failed opt-out.
+class _RevokePendingNotice extends StatelessWidget {
+  const _RevokePendingNotice({required this.message, this.onRetry});
+
+  final String message;
+  final VoidCallback? onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Semantics(
+      liveRegion: true,
+      child: Card.filled(
+        color: scheme.secondaryContainer,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                message,
+                style: TextStyle(color: scheme.onSecondaryContainer),
+              ),
+              if (onRetry != null)
+                TextButton.icon(
+                  style: TextButton.styleFrom(
+                    foregroundColor: scheme.onSecondaryContainer,
+                  ),
+                  onPressed: onRetry,
+                  icon: const Icon(Icons.refresh),
+                  label: const Text('重试关闭'),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class RecommendationFeedbackActions extends StatefulWidget {
@@ -597,8 +647,8 @@ class _DismissalDialogState extends State<_DismissalDialog> {
               children: [
                 Text(
                   dismissed
-                      ? '可多选；再次提交会替换上次为这条通知选择的原因。'
-                      : '可多选。原因只影响推荐；这条通知会在下次刷新时从默认首页隐藏，仍可搜索。',
+                      ? '可多选。提交后替换上次的原因。'
+                      : '可多选。原因只用于推荐。下次刷新后，这条通知会从“关注”隐藏，仍可搜索。',
                 ),
                 const SizedBox(height: 8),
                 CheckboxListTile(

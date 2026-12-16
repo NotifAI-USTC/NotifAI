@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import '../state/user_settings.dart';
+import 'campus_preferences.dart';
 import 'models.dart';
 
 class AccountUser {
@@ -32,6 +33,42 @@ class CloudSnapshot {
 
   final int revision;
   final UserPreferences? settings;
+}
+
+class DeviceSession {
+  const DeviceSession({
+    required this.current,
+    required this.createdAt,
+    required this.expiresAt,
+  });
+
+  final bool current;
+  final DateTime createdAt;
+  final DateTime expiresAt;
+
+  factory DeviceSession.fromJson(Object? value) {
+    final item = validatedRecord(value);
+    final current = item['current'];
+    final created = _privacyTime(item['createdAt']);
+    final expires = _privacyTime(item['expiresAt']);
+    if (!_exactKeys(item, const ['current', 'createdAt', 'expiresAt']) ||
+        current is! bool ||
+        !expires.isAfter(created)) {
+      throw _invalidPrivacy;
+    }
+    return DeviceSession(
+      current: current,
+      createdAt: created,
+      expiresAt: expires,
+    );
+  }
+}
+
+class DeleteChallenge {
+  const DeleteChallenge({required this.challenge, required this.expiresAt});
+
+  final String challenge;
+  final DateTime expiresAt;
 }
 
 enum RecommendationInterest { interested, notInterested }
@@ -117,6 +154,8 @@ const _maxRevision = 9007199254740991;
 const _maxItems = 10000;
 const _maxResponseBytes = 2 * 1024 * 1024;
 const _deadline = Duration(seconds: 3);
+const _exportPath = '/me/export';
+const _invalidPrivacy = DataValidationException('账号数据格式无效');
 const _cookie = 'notifai_session';
 const _accountHeader = 'X-NotifAI-Account';
 const _appSsoPath = '/auth/sso/oidc/app';
@@ -135,11 +174,14 @@ const _errorStatuses = {
   'SSO_SIGNUP_REQUIRED': 401,
   'SSO_APP_EXPIRED': 401,
   'ORIGIN_NOT_ALLOWED': 403,
+  'REAUTH_REQUIRED': 403,
   'RECOMMENDATIONS_DISABLED': 403,
   'ACCOUNTS_DISABLED': 404,
   'NOTICE_NOT_FOUND': 404,
   'SSO_PROVIDER_UNAVAILABLE': 404,
   'ACCOUNT_CHANGED': 409,
+  'DELETE_CONFIRMATION_REQUIRED': 409,
+  'CALENDAR_FEED_LIMIT': 409,
   'SSO_ALREADY_REGISTERED': 409,
   'SSO_APP_PENDING': 409,
   'REVISION_EXHAUSTED': 409,
@@ -238,6 +280,10 @@ class AccountApi {
       .toString()
       .replaceFirst(RegExp(r'/+$'), '');
   late final _webOrigin = _configuredUrl(_webBaseUrl, web: true).origin;
+
+  /// The validated endpoints, for clients bound to this account's session.
+  String get apiBase => _base;
+  String get webOrigin => _webOrigin;
   final http.Client _client;
   final bool _ownsClient;
   bool _disposed = false;
@@ -328,6 +374,163 @@ class AccountApi {
   Future<void> logout(String token, String userId) async {
     _checkCredentials(token, userId);
     await _send('POST', '/auth/logout', 204, token: token, userId: userId);
+  }
+
+  Future<List<DeviceSession>> listSessions(String token, String userId) async {
+    _checkCredentials(token, userId);
+    final (value, _) = await _send(
+      'GET',
+      '/me/sessions',
+      200,
+      token: token,
+      userId: userId,
+    );
+    final data = validatedRecord(value);
+    final items = data['items'];
+    if (!_exactKeys(data, const ['items']) || items is! List) {
+      throw _invalidPrivacy;
+    }
+    return items.map(DeviceSession.fromJson).toList(growable: false);
+  }
+
+  Future<int> revokeOthers(String token, String userId) async {
+    _checkCredentials(token, userId);
+    final (value, _) = await _send(
+      'POST',
+      '/me/sessions/revoke-others',
+      200,
+      token: token,
+      userId: userId,
+    );
+    final data = validatedRecord(value);
+    final count = data['revoked'];
+    if (!_exactKeys(data, const ['revoked']) || count is! int) {
+      throw _invalidPrivacy;
+    }
+    return validatedCount(count);
+  }
+
+  Future<Uint8List> exportAccount(String token, String userId) async {
+    _checkCredentials(token, userId);
+    final (bytes, _) = await _send(
+      'GET',
+      _exportPath,
+      200,
+      token: token,
+      userId: userId,
+    );
+    return bytes as Uint8List;
+  }
+
+  Future<DeleteChallenge> getDeleteChallenge(
+    String token,
+    String userId,
+  ) async {
+    _checkCredentials(token, userId);
+    final (value, _) = await _send(
+      'POST',
+      '/me/delete-challenge',
+      200,
+      token: token,
+      userId: userId,
+    );
+    final data = validatedRecord(value);
+    final challenge = data['challenge'];
+    if (!_exactKeys(data, const ['challenge', 'expiresAt']) ||
+        challenge is! String ||
+        !_matches(_opaqueToken, challenge)) {
+      throw _invalidPrivacy;
+    }
+    return DeleteChallenge(
+      challenge: challenge,
+      expiresAt: _privacyTime(data['expiresAt']),
+    );
+  }
+
+  Future<void> deleteAccount(
+    String token,
+    String userId,
+    String challenge,
+  ) async {
+    _checkCredentials(token, userId);
+    if (!_matches(_opaqueToken, challenge)) throw _invalidInput;
+    await _send(
+      'POST',
+      '/me/delete',
+      204,
+      token: token,
+      userId: userId,
+      body: {'challenge': challenge, 'confirmation': 'DELETE'},
+    );
+  }
+
+  Future<Object?> calendarFeeds(
+    String token,
+    String userId, {
+    Map<String, dynamic>? create,
+    String? revokeId,
+  }) async {
+    _checkCredentials(token, userId);
+    const path = '/me/calendar-feeds';
+    if (revokeId != null) {
+      if (create != null || !_matches(_accountId, revokeId)) {
+        throw _invalidInput;
+      }
+      await _send(
+        'POST',
+        '$path/$revokeId/revoke',
+        204,
+        token: token,
+        userId: userId,
+      );
+      return null;
+    }
+    final (value, _) = await _send(
+      create == null ? 'GET' : 'POST',
+      path,
+      create == null ? 200 : 201,
+      token: token,
+      userId: userId,
+      body: create,
+    );
+    return validatedRecord(value);
+  }
+
+  Future<CampusSnapshot> getCampusPreferences(
+    String token,
+    String userId,
+  ) async {
+    _checkCredentials(token, userId);
+    final (value, headers) = await _send(
+      'GET',
+      '/me/campus-preferences',
+      200,
+      token: token,
+      userId: userId,
+    );
+    return _parseCampusSnapshot(value, headers['etag']);
+  }
+
+  Future<CampusSnapshot> putCampusPreferences(
+    String token,
+    String userId,
+    int revision,
+    CampusPreferences preferences,
+  ) async {
+    _checkCredentials(token, userId);
+    if (!_isRevision(revision)) throw _invalidInput;
+    final (value, headers) = await _send(
+      'PUT',
+      '/me/campus-preferences',
+      200,
+      token: token,
+      userId: userId,
+      ifMatch: '"$revision"',
+      body: {'schemaVersion': 1, 'preferences': preferences.toJson()},
+    );
+    final snapshot = _parseCampusSnapshot(value, headers['etag']);
+    if (snapshot.revision != revision + 1) throw _invalidResponse;
+    return snapshot;
   }
 
   Future<CloudSnapshot> getSettings(String token, String userId) async {
@@ -575,6 +778,9 @@ class AccountApi {
     // URLs before the transport can send even a read-only account request.
     final base = _base;
     final origin = _webOrigin;
+    // Full exports include all feedback and corrections, not just settings.
+    final exporting = path == _exportPath;
+    final byteLimit = exporting ? 16 * 1024 * 1024 : _maxResponseBytes;
     final abort = Completer<void>();
     StreamIterator<List<int>>? reader;
     Future<(http.StreamedResponse, Uint8List)?> transfer() async {
@@ -600,7 +806,7 @@ class AccountApi {
       final response = await _client.send(request);
       if (abort.isCompleted ||
           (response.statusCode >= 300 && response.statusCode < 400) ||
-          (response.contentLength ?? 0) > _maxResponseBytes) {
+          (response.contentLength ?? 0) > byteLimit) {
         // Also release a client that returns a stream after the deadline.
         final subscription = response.stream.listen(
           null,
@@ -613,7 +819,7 @@ class AccountApi {
       final bytes = BytesBuilder(copy: false);
       while (await iterator.moveNext()) {
         final chunk = iterator.current;
-        if (chunk.length > _maxResponseBytes - bytes.length) return null;
+        if (chunk.length > byteLimit - bytes.length) return null;
         bytes.add(chunk);
       }
       return (response, bytes.takeBytes());
@@ -621,7 +827,9 @@ class AccountApi {
 
     final (http.StreamedResponse, Uint8List)? result;
     try {
-      result = await transfer().timeout(_deadline);
+      result = await transfer().timeout(
+        exporting ? const Duration(seconds: 30) : _deadline,
+      );
     } catch (_) {
       // Transport exceptions can contain request headers/body, including secrets.
       throw _network;
@@ -655,6 +863,11 @@ class AccountApi {
       }
       throw _invalidResponse;
     }
+    if (exporting) {
+      _validateAccountExport(value, userId!);
+      // Keep the original UTF-8 payload, without re-encoding or normalizing it.
+      return (bytes, response.headers);
+    }
     // A settings PUT may advance consent. Every data response must echo
     // the exact generation that authorized the request.
     if (generation != null &&
@@ -664,6 +877,246 @@ class AccountApi {
     }
     return (value, response.headers);
   }
+}
+
+DateTime _privacyTime(Object? value) {
+  final text = validatedTimestamp(value);
+  if (text == null) throw _invalidPrivacy;
+  final time = DateTime.parse(text);
+  if (!time.isUtc) throw _invalidPrivacy;
+  return time;
+}
+
+Iterable<Map<String, dynamic>> _exportRecords(Object? value) {
+  if (value is! List) throw _invalidPrivacy;
+  return value.map(validatedRecord);
+}
+
+void _validateAccountExport(Object? value, String userId) {
+  final data = validatedRecord(value);
+  final user = validatedRecord(data['user']);
+  final username = user['username'];
+  final name = user['displayName'];
+  if (!_exactKeys(data, const [
+        'exportedAt',
+        'user',
+        'cloud',
+        'campusPreferences',
+        'recommendationsEnabled',
+        'feedback',
+        'calendarFeeds',
+        'alertsEnabled',
+        'alertPreferences',
+        'corrections',
+        'sessions',
+      ]) ||
+      !_exactKeys(user, const ['id', 'username', 'displayName', 'ssoLinked']) ||
+      user['id'] != userId ||
+      user['ssoLinked'] is! bool ||
+      (username != null &&
+          (username is! String || !_matches(_username, username))) ||
+      name is! String ||
+      !_validDisplayName(name) ||
+      data['recommendationsEnabled'] is! bool ||
+      data['alertsEnabled'] is! bool) {
+    throw _invalidPrivacy;
+  }
+  _privacyTime(data['exportedAt']);
+  final cloud = _exportSnapshot(data['cloud'], 'settings');
+  if (cloud != null && !_isCloudSettings(cloud)) throw _invalidPrivacy;
+  _validateExportCampus(data['campusPreferences']);
+  for (final row in _exportRecords(data['sessions'])) {
+    DeviceSession.fromJson(row);
+  }
+  for (final row in _exportRecords(data['feedback'])) {
+    _validateExportFeedback(row);
+  }
+  for (final feed in _exportRecords(data['calendarFeeds'])) {
+    _validateExportFeed(feed);
+  }
+  for (final row in _exportRecords(data['corrections'])) {
+    _validateExportCorrection(row);
+  }
+  if (data['alertPreferences'] != null) {
+    _validateExportAlerts(validatedRecord(data['alertPreferences']));
+  }
+}
+
+final _campusSource = RegExp(
+  r'^(?:[A-Za-z0-9_.-]{1,200}|partner:(?:official|api):[a-z][a-z0-9_-]{0,47}:[a-z][a-z0-9_-]{0,47})$',
+);
+
+bool _isCampusSource(Object? value) =>
+    value is String && _matches(_campusSource, value);
+
+void _validateExportCampus(Object? value) {
+  final campus = _exportSnapshot(value, 'preferences');
+  if (campus == null) return;
+  if (!_exactKeys(campus, const ['role', 'starredSources', 'searches']) ||
+      !const {'', '本科生', '研究生', '新生', '暂不设置'}.contains(campus['role']) ||
+      !_validList(campus['starredSources'], _isCampusSource, limit: 500)) {
+    throw _invalidPrivacy;
+  }
+  final searches = _exportRecords(campus['searches']);
+  if (searches.length > 50) throw _invalidPrivacy;
+  for (final search in searches) {
+    final weekday = search['weekday'];
+    if (search.keys.any(
+          (key) => !const {'id', 'label', 'query', 'weekday'}.contains(key),
+        ) ||
+        !_isId(search['id']) ||
+        search['label'] is! String ||
+        validatedRecord(search['query']).values.any((v) => v is! String) ||
+        (weekday != null && (weekday is! int || weekday < 1 || weekday > 7))) {
+      throw _invalidPrivacy;
+    }
+  }
+}
+
+void _validateExportFeedback(Map<String, dynamic> row) {
+  validatedNoticeId(row['noticeId']);
+  if (!_exactKeys(row, const [
+        'noticeId',
+        'interest',
+        'updatedAt',
+        'reasons',
+      ]) ||
+      !const {'interested', 'not_interested'}.contains(row['interest'])) {
+    throw _invalidPrivacy;
+  }
+  if (row['updatedAt'] != null) _privacyTime(row['updatedAt']);
+  if (row['reasons'] != null) {
+    final reasons = validatedRecord(row['reasons']);
+    if (reasons.keys.any(
+          (key) =>
+              !const {'source', 'categories', 'keyword', 'other'}.contains(key),
+        ) ||
+        (reasons['source'] != null && reasons['source'] is! String) ||
+        (reasons['keyword'] != null && reasons['keyword'] is! String) ||
+        (reasons.containsKey('other') && reasons['other'] is! bool) ||
+        (reasons.containsKey('categories') &&
+            !_validList(
+              reasons['categories'],
+              categoryNames.containsKey,
+              limit: categoryNames.length,
+            ))) {
+      throw _invalidPrivacy;
+    }
+  }
+}
+
+void _validateExportFeed(Map<String, dynamic> feed) {
+  final days = feed.containsKey('days') ? feed['days'] : 30;
+  if (!_isId(feed['id']) ||
+      !const {'starred', 'filtered'}.contains(feed['scope']) ||
+      (feed.containsKey('kind') &&
+          !const {'all', 'deadline', 'campus'}.contains(feed['kind'])) ||
+      days is! int ||
+      days < 1 ||
+      days > 90 ||
+      feed.keys.any(
+        (key) => !const {
+          'id',
+          'scope',
+          'kind',
+          'days',
+          'createdAt',
+          'expiresAt',
+          'keyword',
+          'category',
+          'source',
+        }.contains(key),
+      )) {
+    throw _invalidPrivacy;
+  }
+  for (final key in const ['keyword', 'category', 'source']) {
+    if (feed[key] != null && !_isText(feed[key], 128)) throw _invalidPrivacy;
+  }
+  _privacyTime(feed['createdAt']);
+  _privacyTime(feed['expiresAt']);
+}
+
+void _validateExportCorrection(Map<String, dynamic> row) {
+  validatedNoticeId(row['noticeId']);
+  final description = row['description'];
+  if (row.keys.any(
+        (key) => !const {
+          'id',
+          'noticeId',
+          'revision',
+          'type',
+          'description',
+          'status',
+          'createdAt',
+          'updatedAt',
+        }.contains(key),
+      ) ||
+      !_isRevision(row['revision']) ||
+      row['revision'] == 0 ||
+      row['id'] is! String ||
+      row['createdAt'] is! String ||
+      row['updatedAt'] is! String ||
+      (description != null &&
+          (description is! String || description.runes.length > 500)) ||
+      !const {
+        'pending',
+        'reviewing',
+        'resolved',
+        'rejected',
+      }.contains(row['status']) ||
+      !const {
+        'deadline',
+        'summary',
+        'category',
+        'source',
+        'content',
+        'attachment',
+        'duplicate',
+        'withdrawn',
+      }.contains(row['type'])) {
+    throw _invalidPrivacy;
+  }
+}
+
+void _validateExportAlerts(Map<String, dynamic> preferences) {
+  for (final entry in preferences.entries) {
+    final value = entry.value;
+    final valid = switch (entry.key) {
+      'new' || 'digest' || 'changes' || 'deadlines' => value is bool,
+      'dailyLimit' => value is int && value >= 1 && value <= 50,
+      'devicePolicy' => value == 'latest' || value == 'all',
+      'digestAt' || 'quietStart' || 'quietEnd' =>
+        value is String &&
+            RegExp(r'^(?:[01]\d|2[0-3]):[0-5]\d$').hasMatch(value),
+      'mutedIds' => _validList(value, _isId, limit: 200),
+      'sources' => _validList(value, _isCampusSource, limit: 200),
+      'keywords' => _validList(value, (item) => _isText(item, 60), limit: 30),
+      'categories' => _validList(
+        value,
+        categoryNames.containsKey,
+        limit: categoryNames.length,
+      ),
+      _ => false,
+    };
+    if (!valid) throw _invalidPrivacy;
+  }
+}
+
+Map<String, dynamic>? _exportSnapshot(Object? value, String field) {
+  final snapshot = validatedRecord(value);
+  final version = snapshot.containsKey('schemaVersion')
+      ? snapshot['schemaVersion']
+      : 1;
+  final revision = snapshot['revision'];
+  if (version is! int ||
+      version != 1 ||
+      !_isRevision(revision) ||
+      snapshot.length != (snapshot.containsKey('schemaVersion') ? 3 : 2) ||
+      !snapshot.containsKey(field) ||
+      (revision == 0) != (snapshot[field] == null)) {
+    throw _invalidPrivacy;
+  }
+  return revision == 0 ? null : validatedRecord(snapshot[field]);
 }
 
 String _readGeneration(Map<String, String> headers) {
@@ -706,6 +1159,7 @@ const _recommendationNoticeKeys = [
 const _allowedRecommendationKeys = {
   ..._recommendationNoticeKeys,
   'deadlineOccurrences',
+  'activityPreview',
   'canonicalId',
   'sourceId',
   'revision',
@@ -723,6 +1177,8 @@ Notice _parseRecommendationNotice(Object? value) {
   if (value is! Map<String, dynamic> ||
       !_recommendationNoticeKeys.every(value.containsKey) ||
       !value.keys.every(_allowedRecommendationKeys.contains) ||
+      (value.containsKey('activityPreview') &&
+          value['activityPreview'] is! bool) ||
       !_isId(value['id']) ||
       value['aiSummary'] is! String ||
       value['targetAudience'] is! String ||
@@ -804,6 +1260,28 @@ AccountUser _parseUser(Object? value) {
 
 bool _isRevision(Object? value) =>
     value is int && value >= 0 && value <= _maxRevision;
+
+CampusSnapshot _parseCampusSnapshot(Object? value, String? etag) {
+  if (value is! Map<String, dynamic> ||
+      !_exactKeys(value, const ['schemaVersion', 'revision', 'preferences']) ||
+      value['schemaVersion'] != 1) {
+    throw _invalidResponse;
+  }
+  final revision = value['revision'];
+  final preferences = value['preferences'];
+  if (revision is! int ||
+      !_isRevision(revision) ||
+      etag != '"$revision"' ||
+      (revision == 0) != (preferences == null)) {
+    throw _invalidResponse;
+  }
+  return CampusSnapshot(
+    revision: revision,
+    preferences: preferences == null
+        ? null
+        : CampusPreferences.fromJson(preferences),
+  );
+}
 
 CloudSnapshot _parseSnapshot(Object? value, String? etag) {
   if (value is! Map<String, dynamic> ||

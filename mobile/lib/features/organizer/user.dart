@@ -66,18 +66,18 @@ class _UserScreenState extends State<UserScreen> {
   Future<void> _createFolder() async {
     final name = await askText(
       context,
-      title: '新建收藏目录',
-      hint: '目录名称',
+      title: '新建收藏夹',
+      hint: '收藏夹名称',
       maxLength: 20,
     );
     if (!mounted || name == null || name.trim().isEmpty) return;
-    await _run(() => _settings.createFolder(name.trim()), success: '收藏目录已创建');
+    await _run(() => _settings.createFolder(name.trim()), success: '收藏夹已创建');
   }
 
   Future<void> _renameFolder(NoticeFolder folder) async {
     final name = await askText(
       context,
-      title: '重命名目录',
+      title: '重命名收藏夹',
       initial: folder.name,
       maxLength: 20,
     );
@@ -89,22 +89,18 @@ class _UserScreenState extends State<UserScreen> {
     }
     await _run(
       () => _settings.renameFolder(folder.id, name.trim()),
-      success: '目录已重命名',
+      success: '收藏夹已重命名',
     );
   }
 
   Future<void> _deleteFolder(NoticeFolder folder) async {
-    if (!await _confirm(
-      context,
-      '删除“${folder.name}”？',
-      '目录中的收藏会移入默认收藏，不会取消收藏。',
-    )) {
+    if (!await _confirm(context, '删除“${folder.name}”？', '其中的收藏会移到“默认收藏”。')) {
       return;
     }
     if (!mounted) return;
     await _run(
       () => _settings.deleteFolder(folder.id),
-      success: '目录已删除，收藏已移至默认目录',
+      success: '收藏夹已删除，收藏已移到“默认收藏”。',
     );
   }
 
@@ -130,11 +126,7 @@ class _UserScreenState extends State<UserScreen> {
   }
 
   Future<void> _resetOnboarding() async {
-    if (!await _confirm(
-      context,
-      '重新设置身份与订阅？',
-      '将重新显示四步引导。现有收藏、重要事项、已读记录和目录均保留。',
-    )) {
+    if (!await _confirm(context, '重新设置身份与订阅？', '现有收藏、重要通知、已读记录和收藏夹都会保留。')) {
       return;
     }
     if (!mounted || _settings.accountMode) return;
@@ -192,15 +184,15 @@ class _UserScreenState extends State<UserScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('你的校园信息工作台', style: Theme.of(context).textTheme.headlineSmall),
+            Text('通知概览', style: Theme.of(context).textTheme.headlineSmall),
             const SizedBox(height: 8),
             Text(
-              '${_settings.accountMode ? '账号模式' : '无需登录 · 数据保存在本机'}'
+              '${_settings.accountMode ? '账号模式' : '游客模式 · 设置保存在本机'}'
               '${identity == null ? '' : ' · ${identity.title}'}',
             ),
             const SizedBox(height: 16),
             if (!_settings.profileReady)
-              const Text('偏好尚未就绪，暂时无法修改或导出。可在下方重新连接，或仅退出本机以使用游客偏好。')
+              const Text('账号设置尚未加载，无法修改或导出。请重新连接，或仅退出本机。')
             else
               Wrap(
                 spacing: 20,
@@ -218,7 +210,7 @@ class _UserScreenState extends State<UserScreen> {
   }
 
   Widget _workspace() => _Section(
-    '日常工作区',
+    '常用功能',
     child: Card(
       child: Column(
         children: [
@@ -247,9 +239,31 @@ class _UserScreenState extends State<UserScreen> {
               ),
             ),
           ),
+          ListTile(
+            leading: const Icon(Icons.rss_feed),
+            title: const Text('智能订阅'),
+            subtitle: const Text('已保存的搜索、公开订阅链接和私有日历'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => FeedsScreen(services: widget.services),
+              ),
+            ),
+          ),
+          ListTile(
+            leading: const Icon(Icons.monitor_heart_outlined),
+            title: const Text('来源状态'),
+            subtitle: const Text('各来源的更新周期、最近成功时间和处理情况'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => SourceStatusScreen(services: widget.services),
+              ),
+            ),
+          ),
           const ExpansionTile(
             leading: Icon(Icons.privacy_tip_outlined),
-            title: Text('隐私与数据边界'),
+            title: Text('隐私与数据存储'),
             childrenPadding: EdgeInsets.fromLTRB(20, 0, 20, 16),
             children: [
               Text(
@@ -272,7 +286,7 @@ class _UserScreenState extends State<UserScreen> {
             title: const Text('订阅管理'),
             subtitle: Text(
               '${value.subscriptionMode == 'all' ? '全部来源' : '${value.subscribedDepts.length} 个来源'} · '
-              '${value.categoryMode == 'all' ? '全部分类' : '${value.subscribedCategories.length} 个分类'} · '
+              '${_settings.visibleCategoryMode == 'all' ? '全部分类' : '${_settings.visibleCategories.length} 个分类'} · '
               '${value.blacklistKeywords.length} 个屏蔽词',
             ),
             trailing: const Icon(Icons.chevron_right),
@@ -288,8 +302,8 @@ class _UserScreenState extends State<UserScreen> {
           if (!_settings.accountMode)
             ListTile(
               leading: const Icon(Icons.restart_alt),
-              title: const Text('重新进行身份引导'),
-              subtitle: const Text('保留收藏、目录与阅读数据'),
+              title: const Text('重新设置身份与订阅'),
+              subtitle: const Text('保留收藏、收藏夹与阅读数据'),
               onTap: _busy || _settings.readOnly ? null : _resetOnboarding,
             ),
         ],
@@ -298,8 +312,7 @@ class _UserScreenState extends State<UserScreen> {
   }
 
   Widget _folderSection() => _Section(
-    '收藏目录',
-    description: '删除目录只移动其中的收藏，不会删除通知。',
+    '收藏夹',
     child: Card(
       child: Column(
         children: [
@@ -333,7 +346,7 @@ class _UserScreenState extends State<UserScreen> {
             child: TextButton.icon(
               onPressed: _busy || _settings.readOnly ? null : _createFolder,
               icon: const Icon(Icons.create_new_folder_outlined),
-              label: const Text('新建收藏目录'),
+              label: const Text('新建收藏夹'),
             ),
           ),
         ],
@@ -349,7 +362,7 @@ class _UserScreenState extends State<UserScreen> {
           ListTile(
             leading: const Icon(Icons.manage_search_outlined),
             title: Text('查看已读通知（${_settings.value.readIds.length}）'),
-            subtitle: const Text('按阅读记录加载通知，支持离线缓存'),
+            subtitle: const Text('可离线查看已缓存的通知'),
             trailing: const Icon(Icons.chevron_right),
             onTap: _busy
                 ? null
@@ -369,8 +382,7 @@ class _UserScreenState extends State<UserScreen> {
           ),
           ListTile(
             leading: const Icon(Icons.done_all),
-            title: const Text('将缓存通知标为已读'),
-            subtitle: const Text('仅处理本机实际缓存的通知，不会将服务器所有通知标为已读'),
+            title: const Text('将本机缓存的通知标为已读'),
             onTap: _busy || _settings.readOnly ? null : _markCachedRead,
           ),
           ListTile(
@@ -391,7 +403,7 @@ class _UserScreenState extends State<UserScreen> {
     '备份与恢复',
     description: _settings.accountMode
         ? '可导出当前偏好和本机阅读记录。账号模式不提供 JSON 导入。'
-        : 'JSON 备份兼容网页版，包含订阅、收藏、目录、标签与阅读记录。导入会替换本机偏好，请先导出备份。',
+        : 'JSON 备份兼容网页版，包含订阅、收藏、收藏夹、标签与阅读记录。导入会替换本机偏好，请先导出备份。',
     child: Card(
       child: Column(
         children: [
@@ -399,9 +411,7 @@ class _UserScreenState extends State<UserScreen> {
             leading: const Icon(Icons.file_upload_outlined),
             title: const Text('导出偏好备份'),
             subtitle: Text(
-              _settings.profileReady
-                  ? '通过系统文件选择器保存 JSON 文件'
-                  : '偏好尚未就绪，暂时无法导出备份',
+              _settings.profileReady ? '保存为 JSON 文件' : '偏好尚未就绪，暂时无法导出备份',
             ),
             onTap: _busy || !_settings.profileReady
                 ? null
@@ -420,7 +430,7 @@ class _UserScreenState extends State<UserScreen> {
                       if (!await _confirm(
                         context,
                         '导入并替换本机偏好？',
-                        '请确认已备份当前设置。文件校验失败时不会覆盖现有数据；取消文件选择不会更改设置。',
+                        '导入会替换本机设置，建议先备份。文件无效时不会覆盖原设置。',
                       )) {
                         return;
                       }
@@ -443,7 +453,7 @@ class _UserScreenState extends State<UserScreen> {
       ..sort((a, b) => a.when.compareTo(b.when));
     return _Section(
       '本地截止提醒',
-      description: '仅在本机为已知截止通知安排提醒；请在通知详情中选择时间。不是服务器推送，系统权限和省电设置可能影响送达。',
+      description: '在通知详情中设置截止提醒。提醒仅在本机生效，可能受系统权限和省电设置影响。',
       child: Card(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -495,10 +505,7 @@ class _UserScreenState extends State<UserScreen> {
               ),
             ),
             if (plans.isEmpty)
-              const Padding(
-                padding: EdgeInsets.all(16),
-                child: Text('尚未安排本地提醒。在有截止日期的通知详情中设置提醒。'),
-              ),
+              const Padding(padding: EdgeInsets.all(16), child: Text('暂无提醒')),
             for (final plan in plans)
               ListTile(
                 title: Text(plan.title),
@@ -597,7 +604,7 @@ class _UserScreenState extends State<UserScreen> {
             ),
           if (_settings.error != null) ErrorNotice(message: _settings.error!),
           if (_settings.profileReady && _settings.readOnly)
-            const ErrorNotice(message: '本机偏好由更新版本创建，当前只读。请先升级应用，避免覆盖数据。'),
+            const ErrorNotice(message: '设置由新版应用创建，目前只读。请升级应用后再修改。'),
           if (widget.services.account case final account?)
             _Section(
               '账号与同步',
@@ -609,13 +616,16 @@ class _UserScreenState extends State<UserScreen> {
                 allowLogin: !_settings.accountMode,
               ),
             ),
+          AccountPrivacySection(
+            services: widget.services,
+            onExport: widget.services.actions.exportAccount,
+          ),
           if (widget.services.recommendations case final recommendations?)
             RecommendationSettingsSection(controller: recommendations),
           _Section('订阅与身份', child: _subscriptions()),
           _workspace(),
           _Section(
-            '重要 DDL',
-            description: '你标记的重要通知；网络异常时保留已经缓存的内容。',
+            '重要通知',
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -626,7 +636,7 @@ class _UserScreenState extends State<UserScreen> {
                     _importantOpen ? Icons.expand_less : Icons.expand_more,
                   ),
                   label: Text(
-                    '${_importantOpen ? '收起' : '展开'}重要事项（${_settings.value.importantIds.length}）',
+                    '${_importantOpen ? '收起' : '展开'}（${_settings.value.importantIds.length}）',
                   ),
                 ),
                 if (_importantOpen)
@@ -645,8 +655,7 @@ class _UserScreenState extends State<UserScreen> {
             child: Card(
               child: ListTile(
                 leading: const Icon(Icons.feedback_outlined),
-                title: const Text('反馈问题与建议'),
-                subtitle: const Text('查看反馈邮箱，可复制或直接发邮件'),
+                title: const Text('意见反馈'),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: _busy ? null : _showFeedback,
               ),
@@ -681,7 +690,7 @@ class _FeedbackDialogState extends State<_FeedbackDialog> {
       await widget.actions.copy(PlatformActions.feedbackEmail);
       if (mounted) showMessage(context, '邮箱已复制');
     } catch (error) {
-      if (mounted) setState(() => _error = '$error');
+      if (mounted) setState(() => _error = '复制邮箱失败，请重试。');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -697,7 +706,7 @@ class _FeedbackDialogState extends State<_FeedbackDialog> {
       await widget.actions.feedback();
       if (mounted) Navigator.of(context).pop();
     } catch (error) {
-      if (mounted) setState(() => _error = '$error');
+      if (mounted) setState(() => _error = '无法打开邮件应用，请复制邮箱地址。');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -708,11 +717,11 @@ class _FeedbackDialogState extends State<_FeedbackDialog> {
     final colors = Theme.of(context).colorScheme;
     return AlertDialog(
       icon: const Icon(Icons.email_outlined),
-      title: const Text('意见反馈'),
+      title: const Text('邮件反馈'),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const Text('欢迎通过邮件反馈你的想法或建议'),
+          const Text('反馈邮箱'),
           const SizedBox(height: 12),
           SelectableText(
             PlatformActions.feedbackEmail,

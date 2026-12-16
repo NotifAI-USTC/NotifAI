@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:notifai_mobile/app.dart';
 import 'package:notifai_mobile/data/local_store.dart';
 import 'package:notifai_mobile/data/models.dart';
@@ -14,7 +16,11 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 class FakeDetailRepository extends NoticeRepository {
   FakeDetailRepository({required super.store})
-    : super(baseUrl: 'https://example.org/api');
+    : super(
+        baseUrl: 'https://example.org/api',
+        // Session, related and issue sections borrow this client.
+        client: MockClient((_) async => http.Response('{}', 404)),
+      );
 
   static final notice = Notice(
     id: 'null-date',
@@ -141,16 +147,32 @@ void main() {
     expect(find.textContaining('23:59'), findsNothing);
     expect(find.textContaining('11:00'), findsOneWidget);
     expect(find.text('申请表'), findsOneWidget);
-    await tester.tap(find.text('定位原文：请先登记'));
+    await tester.tap(find.text('查看原文：请先登记'));
     await tester.pumpAndSettle();
-    expect(find.text('原文证据'), findsOneWidget);
+    expect(find.text('原文摘录'), findsOneWidget);
     await tester.tap(find.text('关闭'));
     await tester.pumpAndSettle();
+    // Opening and saving the editor both wait for SQLite on another isolate.
+    Future<void> settleTask(String label) async {
+      for (var i = 0; i < 10 && find.text(label).evaluate().isEmpty; i++) {
+        await tester.pump();
+        await tester.runAsync(() => store.read('tasks.v2:guest'));
+      }
+      await tester.pumpAndSettle();
+      expect(find.text(label), findsOneWidget);
+    }
+
     await tester.tap(find.text('添加此项待办').last);
-    await tester.pumpAndSettle();
-    expect(find.text('11:00'), findsOneWidget);
-    expect(find.text('2026-03-02'), findsOneWidget);
-    expect(find.textContaining('提交 · '), findsOneWidget);
+    await settleTask('保存待办');
+    expect(find.text('2026-03-02 11:00'), findsOneWidget);
+    expect(find.text('提交 · ${notice.title}'), findsOneWidget);
+    expect(find.text('申请表'), findsOneWidget);
+    await tester.tap(find.text('保存待办'));
+    await settleTask('待办已保存在本机');
+    final saved = await tester.runAsync(() => store.read('tasks.v2:guest'));
+    expect((saved as List).single, containsPair('personalTime', '11:00'));
+    expect(saved.single, containsPair('personalDate', '2026-03-02'));
+    expect(saved.single, containsPair('title', '提交 · ${notice.title}'));
   });
 
   testWidgets('轻量截止投影可选第二阶段创建待办和设置提醒', (tester) async {
@@ -197,10 +219,26 @@ void main() {
       await tester.pumpAndSettle();
     }
 
+    Future<void> settleTask(String label) async {
+      for (var i = 0; i < 10 && find.text(label).evaluate().isEmpty; i++) {
+        await tester.pump();
+        await tester.runAsync(() => store.read('tasks.v2:guest'));
+      }
+      await tester.pumpAndSettle();
+      expect(find.text(label), findsOneWidget);
+    }
+
     await choose('转为个人待办');
-    expect(find.text('15:30'), findsOneWidget);
-    expect(find.textContaining('提交材料 · 研究生 · '), findsOneWidget);
-    await tester.tap(find.text('取消'));
+    await settleTask('保存待办');
+    expect(find.text('$day 15:30'), findsOneWidget);
+    expect(find.text('提交材料 · 研究生 · ${n.title}'), findsOneWidget);
+    await tester.tap(find.text('保存待办'));
+    await settleTask('待办已保存在本机');
+    final saved = await tester.runAsync(() => store.read('tasks.v2:guest'));
+    expect((saved as List).single, containsPair('occurrenceId', 'b' * 32));
+    expect(saved.single, containsPair('personalTime', '15:30'));
+    expect(saved.single, containsPair('personalDate', day));
+    await tester.pump(const Duration(seconds: 5));
     await tester.pumpAndSettle();
     await tester.binding.setSurfaceSize(const Size(820, 375));
     await tester.pumpAndSettle();
@@ -222,7 +260,7 @@ void main() {
         .toLocal()
         .toString()
         .substring(0, 16);
-    expect(find.text('最近抓取：$local'), findsOneWidget);
+    expect(find.text('最近获取：$local'), findsOneWidget);
   });
 
   testWidgets('详情滚动后底部操作保持可见且可打开分享', (tester) async {
@@ -285,14 +323,14 @@ void main() {
       ),
     );
     expect(find.text(preview.title), findsOneWidget);
-    expect(find.textContaining('正在尝试获取完整详情'), findsOneWidget);
+    expect(find.textContaining('正在加载正文'), findsOneWidget);
 
     pending.completeError(const ApiException('离线'));
     await tester.pumpAndSettle();
     expect(find.text(preview.title), findsOneWidget);
     expect(find.text(preview.aiSummary), findsOneWidget);
     expect(find.textContaining('正文尚未缓存'), findsOneWidget);
-    expect(find.text('暂无原文内容'), findsNothing);
+    expect(find.text('暂无原文'), findsNothing);
 
     await tester.tap(find.text('重试'));
     await tester.pumpAndSettle();
@@ -323,7 +361,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text(summary.title), findsOneWidget);
     expect(find.text(FakeDetailRepository.notice.title), findsNothing);
-    expect(find.textContaining('详情 ID 与请求不一致'), findsOneWidget);
+    expect(find.textContaining('正文尚未缓存，加载失败。'), findsOneWidget);
     expect(settings.reads, [summary.id]);
   });
 

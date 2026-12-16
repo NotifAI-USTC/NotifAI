@@ -4,9 +4,11 @@ import 'package:flutter/semantics.dart';
 
 import '../app.dart';
 import '../data/models.dart';
+import '../data/personal_workspace.dart';
 import 'common.dart';
 import 'notice_card.dart';
 import 'notice_quick_actions.dart';
+import 'share_sheet.dart';
 
 class HomeNoticeCard extends StatefulWidget {
   const HomeNoticeCard({
@@ -15,11 +17,13 @@ class HomeNoticeCard extends StatefulWidget {
     required this.services,
     this.onOpen,
     this.recommended = false,
+    this.onOpenTask,
   });
   final Notice notice;
   final AppServices services;
   final VoidCallback? onOpen;
   final bool recommended;
+  final ValueChanged<PersonalTask>? onOpenTask;
 
   @override
   State<HomeNoticeCard> createState() => _HomeNoticeCardState();
@@ -44,6 +48,17 @@ class _HomeNoticeCardState extends State<HomeNoticeCard> {
     });
     // A swipe changes a local flag. It must never delete/dismiss the notice.
     return false;
+  }
+
+  Future<void> _toggleSourceStar(String id) async {
+    final settings = widget.services.settings;
+    try {
+      await settings.toggleSourceStar(id);
+    } catch (_) {
+      if (mounted) {
+        showMessage(context, settings.error ?? '星标来源保存失败，请重试。', error: true);
+      }
+    }
   }
 
   Future<void> _menu() async {
@@ -91,7 +106,11 @@ class _HomeNoticeCardState extends State<HomeNoticeCard> {
       case 'favorite':
         await chooseFavorite(context, widget.services, widget.notice);
       case 'share':
-        await widget.services.actions.showShareOptions(context, widget.notice);
+        await ShareSheet.show(
+          context,
+          notice: widget.notice,
+          actions: widget.services.actions,
+        );
       case 'tags':
         await editTags(context, widget.services, widget.notice);
     }
@@ -201,7 +220,10 @@ class _HomeNoticeCardState extends State<HomeNoticeCard> {
                   notice: widget.notice,
                   services: widget.services,
                   onOpen: widget.onOpen,
+                  onSourceStar: _toggleSourceStar,
                   showActions: false,
+                  showTasks: true,
+                  onOpenTask: widget.onOpenTask,
                   recommended: widget.recommended,
                   footer: NoticeQuickActions(
                     services: widget.services,

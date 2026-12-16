@@ -5,6 +5,9 @@ import 'package:flutter/services.dart';
 
 import '../data/account_api.dart';
 import '../state/account.dart';
+import '../state/cloud_merge.dart';
+
+export 'account_privacy.dart' show AccountPrivacySection;
 
 class AccountPanel extends StatefulWidget {
   const AccountPanel({
@@ -25,11 +28,21 @@ class AccountPanel extends StatefulWidget {
 class _AccountPanelState extends State<AccountPanel> {
   bool _working = false;
   String? _error;
+  MergeSide? _side;
+  int? _sideRevision;
 
   AccountController get _account => widget.account;
   bool get _blocked => widget.disabled || _account.busy || _working;
 
-  Future<void> _run(Future<void> Function() action, String errorMessage) async {
+  /// A side chosen for an older cloud version must not be reused silently.
+  MergeSide? _sideFor(CloudConflict? conflict) =>
+      conflict != null && _sideRevision == conflict.revision ? _side : null;
+
+  Future<void> _run(
+    Future<void> Function() action,
+    String errorMessage, {
+    String Function(Object error)? describe,
+  }) async {
     if (_blocked) return;
     setState(() {
       _working = true;
@@ -37,8 +50,10 @@ class _AccountPanelState extends State<AccountPanel> {
     });
     try {
       await action();
-    } catch (_) {
-      if (mounted) setState(() => _error = errorMessage);
+    } catch (error) {
+      if (mounted) {
+        setState(() => _error = describe?.call(error) ?? errorMessage);
+      }
     } finally {
       if (mounted) setState(() => _working = false);
     }
@@ -59,7 +74,7 @@ class _AccountPanelState extends State<AccountPanel> {
     final user = account.user;
     if (!await _confirm(
       '仅退出本机？',
-      '此操作不会注销服务器会话。账号草稿将保留在本机，退出后恢复游客偏好。',
+      '只在本机退出，服务器上的登录仍有效。账号草稿会保留，并恢复游客设置。',
       '确认仅退出本机',
     )) {
       return;
@@ -70,7 +85,7 @@ class _AccountPanelState extends State<AccountPanel> {
 
   Future<void> _overwrite() async {
     final user = _account.user;
-    if (!await _confirm('覆盖云端设置？', '此操作会用当前本机偏好替换已读取的云端版本。', '确认覆盖')) {
+    if (!await _confirm('覆盖云端设置？', '将用本机设置覆盖云端设置。', '确认覆盖')) {
       return;
     }
     if (!mounted ||
@@ -80,6 +95,50 @@ class _AccountPanelState extends State<AccountPanel> {
       return;
     }
     await _run(_account.overwriteCloud, '覆盖云端设置失败，请重试');
+  }
+
+  Future<void> _useCloudVersion() async {
+    final user = _account.user;
+    if (!await _confirm('使用云端版本？', '将丢弃所有尚未同步的本机修改，改用云端设置。', '确认使用云端')) {
+      return;
+    }
+    if (!mounted ||
+        user?.id != _account.user?.id ||
+        _account.status != AccountStatus.conflict) {
+      return;
+    }
+    await _run(
+      _account.useCloudVersion,
+      '读取云端设置失败，请重试',
+      describe: (error) =>
+          error is AccountApiException && error.code == 'REVISION_CONFLICT'
+          ? '云端设置已更新，请重新核对差异后再试。'
+          : '读取云端设置失败，请重试',
+    );
+  }
+
+  Future<void> _merge(CloudConflict conflict, MergeSide? side) async {
+    final user = _account.user;
+    final sideNote = side == null
+        ? ''
+        : '有冲突的项目以${side == MergeSide.local ? '本机' : '云端'}为准。';
+    if (!await _confirm(
+      '合并双方修改？',
+      '将同步双方的新增、删除、重命名与移动操作。$sideNote确认已核对差异？',
+      '确认合并',
+    )) {
+      return;
+    }
+    if (!mounted ||
+        user?.id != _account.user?.id ||
+        _account.status != AccountStatus.conflict) {
+      return;
+    }
+    await _run(() async {
+      if (!await _account.mergeConflict(conflict, side: side)) {
+        throw StateError('stale');
+      }
+    }, '未能合并，云端版本或冲突选项已变化，请重新核对差异。');
   }
 
   Future<bool> _confirm(String title, String message, String label) async =>
@@ -121,8 +180,20 @@ class _AccountPanelState extends State<AccountPanel> {
     builder: (context, _) {
       final user = _account.user;
       final status = _account.status;
+      final conflict = status == AccountStatus.conflict
+          ? _account.conflict
+          : null;
+      final side = _sideFor(conflict);
+      final plan = conflict == null
+          ? null
+          : planCloudMerge(
+              base: conflict.base,
+              local: conflict.local,
+              remote: conflict.remote,
+              side: side,
+            );
       final statusLabel = switch (status) {
-        AccountStatus.guest => '当前为游客模式',
+        AccountStatus.guest => '游客模式',
         AccountStatus.checking => '正在检查登录状态…',
         AccountStatus.unavailable => '暂时无法连接账号服务',
         AccountStatus.loading => '正在读取云端偏好…',
@@ -165,7 +236,7 @@ class _AccountPanelState extends State<AccountPanel> {
                   onPressed: _blocked
                       ? null
                       : () => _run(_account.restore, '检查登录状态失败，请重试'),
-                  child: const Text('重新连接账号服务'),
+                  child: const Text('重新连接'),
                 ),
               if (user == null &&
                   widget.allowLogin &&
@@ -183,10 +254,57 @@ class _AccountPanelState extends State<AccountPanel> {
                     child: const Text('重试同步'),
                   ),
                 if (status == AccountStatus.conflict) ...[
+                  if (conflict != null) ...[
+                    Text(
+                      '与上次同步相比 · 云端版本 ${conflict.revision}',
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                    const SizedBox(height: 4),
+                    for (final row in plan!.diffs) _FieldDiffTile(row: row),
+                    if (plan.conflicts.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      const Text('请选择冲突项的处理方式'),
+                      Text(plan.conflicts.join('、')),
+                      RadioGroup<MergeSide>(
+                        groupValue: side,
+                        onChanged: (value) {
+                          if (_blocked) return;
+                          setState(() {
+                            _side = value;
+                            _sideRevision = conflict.revision;
+                          });
+                        },
+                        child: const Column(
+                          children: [
+                            RadioListTile<MergeSide>(
+                              value: MergeSide.local,
+                              title: Text('冲突项采用本机修改'),
+                            ),
+                            RadioListTile<MergeSide>(
+                              value: MergeSide.remote,
+                              title: Text('冲突项采用云端修改'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 4),
+                    Text(
+                      plan.overflow
+                          ? '合并结果超出容量或引用无效。请调整设置，系统不会截断数据。'
+                          : '合并会保留双方不冲突的修改，请先核对上方各项。',
+                    ),
+                    const SizedBox(height: 8),
+                    FilledButton(
+                      onPressed: _blocked || plan.settings == null
+                          ? null
+                          : () => _merge(conflict, side),
+                      child: const Text('合并双方修改'),
+                    ),
+                  ] else
+                    const Text('缺少上次同步的基线，无法逐项比较，请选择整份版本。'),
                   OutlinedButton(
-                    onPressed: _blocked
-                        ? null
-                        : () => _run(_account.useCloudVersion, '读取云端设置失败，请重试'),
+                    onPressed: _blocked ? null : _useCloudVersion,
                     child: const Text('使用云端版本'),
                   ),
                   OutlinedButton(
@@ -207,9 +325,7 @@ class _AccountPanelState extends State<AccountPanel> {
                 if (status == AccountStatus.synced &&
                     _account.hasImportCandidate &&
                     !_account.hasUnsynced) ...[
-                  const Text(
-                    '云端还没有设置。可导入游客的订阅、收藏、置顶和标签等偏好。重要标记与提醒不会导入，游客数据不会删除。',
-                  ),
+                  const Text('云端暂无设置。可导入游客的订阅、收藏、置顶和标签等，保留原数据。重要标记和提醒不导入。'),
                   const SizedBox(height: 8),
                   FilledButton.tonal(
                     onPressed: _blocked
@@ -236,6 +352,26 @@ class _AccountPanelState extends State<AccountPanel> {
         ),
       );
     },
+  );
+}
+
+class _FieldDiffTile extends StatelessWidget {
+  const _FieldDiffTile({required this.row});
+
+  final FieldDiff row;
+
+  @override
+  Widget build(BuildContext context) => ExpansionTile(
+    title: Text(
+      '${row.field} · 本机 ${row.local.length} 项，云端 ${row.remote.length} 项',
+    ),
+    childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+    expandedCrossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Text('本机：${row.local.isEmpty ? '未修改' : row.local.join('；')}'),
+      const SizedBox(height: 4),
+      Text('云端：${row.remote.isEmpty ? '未修改' : row.remote.join('；')}'),
+    ],
   );
 }
 
@@ -389,7 +525,7 @@ class _AccountLoginDialogState extends State<_AccountLoginDialog> {
         _checkOnResume = false;
       }
       _error = switch (error.code) {
-        'SSO_APP_PENDING' => '认证尚未完成。请完成校园认证后重试。',
+        'SSO_APP_PENDING' => '请先完成校园认证，再继续登录。',
         'SSO_APP_EXPIRED' => '认证失败或已过期，请重新发起。',
         'SSO_ALREADY_REGISTERED' => '此身份已有账号，请重新发起登录。',
         'ACCOUNT_CHANGED' => '当前登录状态已改变，请重新登录。',
@@ -555,7 +691,7 @@ class _AccountLoginDialogState extends State<_AccountLoginDialog> {
                   ),
                 ),
               ] else if (_capabilities != null) ...[
-                const Text('当前服务未开放移动端密码登录。'),
+                const Text('暂不支持密码登录。'),
               ],
               if (_error case final error?) ...[
                 const SizedBox(height: 8),
@@ -581,7 +717,7 @@ class _AccountLoginDialogState extends State<_AccountLoginDialog> {
               if (!_discovering && _capabilities == null)
                 OutlinedButton(
                   onPressed: _blocked ? null : _discover,
-                  child: const Text('重试检查登录方式'),
+                  child: const Text('重新检查登录方式'),
                 ),
               if (_capabilities?.hasOidc == true) ...[
                 const SizedBox(height: 16),

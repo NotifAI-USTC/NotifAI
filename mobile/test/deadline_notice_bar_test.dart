@@ -4,13 +4,14 @@ import 'package:notifai_mobile/data/models.dart';
 import 'package:notifai_mobile/ui/deadline_notice_bar.dart';
 
 void main() {
-  final today = DateTime(2026, 10, 30);
+  final today = DateTime.utc(2026, 10, 30, 4);
   DeadlineEntry entry(String id, String date, {String? title}) => DeadlineEntry(
     id: id,
     title: title ?? id,
     source: '教务处',
     publishDate: '2026-10-29',
     deadline: date,
+    occurrenceId: id.codeUnits.first.toRadixString(16).padLeft(32, '0'),
   );
   Future<void> render(
     WidgetTester tester,
@@ -18,6 +19,9 @@ void main() {
     double width = 390,
     double scale = 1,
     ValueChanged<String>? onOpen,
+    Set<String> todayOccurrenceIds = const {},
+    VoidCallback? onLoadMore,
+    bool incomplete = false,
   }) async {
     tester.view.physicalSize = Size(width, 900);
     tester.view.devicePixelRatio = 1;
@@ -32,6 +36,9 @@ void main() {
             child: DeadlineNoticeBar(
               notices: entries,
               now: today,
+              todayOccurrenceIds: todayOccurrenceIds,
+              onLoadMore: onLoadMore,
+              incomplete: incomplete,
               onOpen: onOpen ?? (_) {},
             ),
           ),
@@ -47,7 +54,7 @@ void main() {
     String? opened;
     final semantics = tester.ensureSemantics();
     await render(tester, [
-      entry('远期', '2026-11-03'),
+      entry('远期', '2026-11-06'),
       entry('第三天', '2026-11-02'),
       entry('过期', '2026-10-29'),
       entry('今天', '2026-10-30'),
@@ -70,20 +77,20 @@ void main() {
       tester
           .widget<IconButton>(
             find.byWidgetPredicate(
-              (widget) => widget is IconButton && widget.tooltip == '上一条紧急 DDL',
+              (widget) => widget is IconButton && widget.tooltip == '上一条截止通知',
             ),
           )
           .onPressed,
       isNull,
     );
-    await tester.tap(find.byTooltip('下一条紧急 DDL'));
+    await tester.tap(find.byTooltip('下一条截止通知'));
     await tester.pumpAndSettle();
     expect(find.text('2/2'), findsOneWidget);
     expect(
       tester
           .widget<IconButton>(
             find.byWidgetPredicate(
-              (widget) => widget is IconButton && widget.tooltip == '下一条紧急 DDL',
+              (widget) => widget is IconButton && widget.tooltip == '下一条截止通知',
             ),
           )
           .onPressed,
@@ -91,10 +98,70 @@ void main() {
     );
     await tester.tap(find.text('第三天'));
     expect(opened, '第三天');
-    await tester.tap(find.byTooltip('上一条紧急 DDL'));
+    await tester.tap(find.byTooltip('上一条截止通知'));
     await tester.pumpAndSettle();
     expect(find.text('1/2'), findsOneWidget);
   });
+  testWidgets('七天含今天，排除无确认阶段、当天到点、日前及今天要办，支持展开和收起', (tester) async {
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    DeadlineEntry due(String id, {String? time, bool before = false}) =>
+        DeadlineEntry(
+          id: id,
+          title: id,
+          source: '教务处',
+          publishDate: null,
+          deadline: '2026-10-30',
+          occurrenceId: id == 'legacy' ? null : id * 32,
+          deadlineTime: time,
+          before: before,
+        );
+    final opened = <String>[];
+    await render(
+      tester,
+      [
+        due('legacy'),
+        due('a', time: '12:00'),
+        due('b', before: true),
+        due('c', time: '12:01'),
+        due('c', time: '12:01'),
+        due('d'),
+        due('e'),
+        entry('末日', '2026-11-05'),
+        entry('远期', '2026-11-06'),
+      ],
+      todayOccurrenceIds: {'d' * 32},
+      onOpen: opened.add,
+    );
+    await tester.tap(find.text('全部 3 项'));
+    await tester.pumpAndSettle();
+    expect(find.text('c'), findsOneWidget);
+    expect(find.text('e'), findsOneWidget);
+    expect(find.textContaining('12:01截止'), findsOneWidget);
+    expect(find.text('远期'), findsNothing);
+    await tester.tap(find.text('末日'));
+    expect(opened, ['末日']);
+    await tester.tap(find.text('收起截止项'));
+    await tester.pumpAndSettle();
+    expect(find.text('1/3'), findsOneWidget);
+  });
+
+  testWidgets('本页全部过滤后仍可继续加载，不完整结果保留提示', (tester) async {
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    var requested = false;
+    await render(tester, [
+      entry('旧', '2026-10-29'),
+    ], onLoadMore: () => requested = true);
+    expect(find.text('仅显示已加载的截止项'), findsOneWidget);
+    await tester.tap(find.text('继续加载'));
+    expect(requested, isTrue);
+    await render(tester, [entry('新', '2026-10-31')], incomplete: true);
+    expect(find.text('新'), findsOneWidget);
+    expect(find.text('部分截止项未能加载'), findsOneWidget);
+    expect(find.text('继续加载'), findsNothing);
+  });
+
   testWidgets('同一通知不同截止阶段均可打开，打开目标始终为原通知', (tester) async {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
@@ -113,7 +180,7 @@ void main() {
         ),
     ], onOpen: opened.add);
     await tester.tap(find.textContaining('报名 · 15:00'));
-    await tester.tap(find.byTooltip('下一条紧急 DDL'));
+    await tester.tap(find.byTooltip('下一条截止通知'));
     await tester.pumpAndSettle();
     await tester.tap(find.textContaining('缴费 · 17:00'));
     expect(opened, ['notice', 'notice']);
@@ -134,13 +201,19 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('2/3'), findsOneWidget);
-    await tester.tap(find.byTooltip('下一条紧急 DDL'));
+    await tester.tap(find.text('全部 3 项'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('收起截止项'));
+    await tester.pumpAndSettle();
+    expect(find.text('二').hitTestable(), findsOneWidget);
+    expect(find.text('2/3'), findsOneWidget);
+    await tester.tap(find.byTooltip('下一条截止通知'));
     await tester.pumpAndSettle();
     await render(tester, notices.take(2).toList());
     expect(find.text('2/2'), findsOneWidget);
     expect(find.text('二').hitTestable(), findsOneWidget);
     await render(tester, [notices.first]);
-    expect(find.byTooltip('下一条紧急 DDL'), findsNothing);
+    expect(find.byTooltip('下一条截止通知'), findsNothing);
     expect(find.text('一').hitTestable(), findsOneWidget);
     await render(tester, []);
     expect(find.byType(PageView), findsNothing);
@@ -152,13 +225,13 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
     final notices = [entry('一', '2026-10-30'), entry('二', '2026-10-31')];
     await render(tester, notices);
-    await tester.tap(find.byTooltip('下一条紧急 DDL'));
+    await tester.tap(find.byTooltip('下一条截止通知'));
     await tester.pumpAndSettle();
     await render(tester, notices, width: 800);
     expect(find.text('2/2'), findsOneWidget);
     expect(find.text('二').hitTestable(), findsOneWidget);
     await render(tester, notices, width: 1200);
-    expect(find.text('紧急 DDL'), findsOneWidget);
+    expect(find.textContaining('近期截止'), findsOneWidget);
     await render(tester, notices, width: 390);
     expect(find.text('2/2'), findsOneWidget);
     expect(find.text('二').hitTestable(), findsOneWidget);
@@ -179,18 +252,17 @@ void main() {
         tester
             .getSize(
               find.byWidgetPredicate(
-                (widget) =>
-                    widget is IconButton && widget.tooltip == '下一条紧急 DDL',
+                (widget) => widget is IconButton && widget.tooltip == '下一条截止通知',
               ),
             )
             .width,
         greaterThanOrEqualTo(48),
       );
-      await tester.tap(find.byTooltip('下一条紧急 DDL'));
+      await tester.tap(find.byTooltip('下一条截止通知'));
       await tester.pumpAndSettle();
       expect(find.text('2/2'), findsOneWidget);
       expect(find.text('剩 1 天').hitTestable(), findsOneWidget);
-      await tester.tap(find.byTooltip('上一条紧急 DDL'));
+      await tester.tap(find.byTooltip('上一条截止通知'));
       await tester.pumpAndSettle();
     }
   });

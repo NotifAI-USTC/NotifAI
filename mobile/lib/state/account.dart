@@ -4,7 +4,9 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 
 import '../data/account_api.dart';
+import '../data/campus_preferences.dart';
 import '../data/local_store.dart';
+import 'cloud_merge.dart';
 import 'recommendations.dart';
 import 'user_settings.dart';
 
@@ -28,11 +30,15 @@ const _draftWriteNotice = '无法保存本机偏好草稿，请检查设备存�
 const _draftCleanupNotice = '无法清除本机偏好草稿，重启后将重新检查。';
 
 class _CloudDraft {
-  _CloudDraft(this.value, this.key, this.revision);
+  _CloudDraft(this.value, this.key, this.revision, {this.base});
 
   final UserPreferences value;
   final String key;
   final int revision;
+
+  /// Last cloud version this device acknowledged before the draft. Without it
+  /// a conflict cannot tell local additions from changes the cloud already had.
+  final UserPreferences? base;
 }
 
 /// This link carries no credential, and only asks the active flow to check.
@@ -79,6 +85,12 @@ class AccountController extends ChangeNotifier {
   }
 
   AccountSession? _session;
+
+  /// The verified session and endpoints, for the few requests outside
+  /// [AccountApi].
+  AccountSession? get session => _session;
+  AccountApi get api => _api;
+
   AccountUser? _user;
   AccountStatus _status = AccountStatus.guest;
   Timer? _timer;
@@ -89,11 +101,13 @@ class AccountController extends ChangeNotifier {
   bool _applyingCloud = false;
   int _revision = 0;
   String _baseline = '';
+  UserPreferences? _base;
   _CloudDraft? _draft;
   Future<bool> _draftWrites = Future<bool>.value(true);
   Future<bool>? _draftWrite;
   UserPreferences? _importCandidate;
   CloudSnapshot? _conflict;
+  DeleteChallenge? _deletion;
   String? _notice;
 
   AccountUser? get user => _user;
@@ -109,28 +123,29 @@ class AccountController extends ChangeNotifier {
   bool get hasUnsynced => _draft != null;
   String? get notice => _notice;
 
+  /// The three versions a conflict must be decided from, or null when the
+  /// cloud version has not been read yet or the baseline is unknown.
+  CloudConflict? get conflict {
+    final remote = _conflict;
+    final pending = _draft;
+    final base = _base;
+    if (remote == null ||
+        pending == null ||
+        base == null ||
+        _status != AccountStatus.conflict) {
+      return null;
+    }
+    return CloudConflict(
+      base: base,
+      local: pending.value,
+      remote: remote.settings ?? UserPreferences.defaults(),
+      revision: remote.revision,
+    );
+  }
+
   void _emit() {
     if (!_disposed) notifyListeners();
   }
-
-  String _key(UserPreferences value) {
-    final settings = projectCloudSettings(value);
-    // JSON object order is immaterial, including numeric-looking notice IDs.
-    for (final key in const ['starredFolderMap', 'customTags']) {
-      final map = settings[key] as Map<String, Object?>;
-      if (map.length > 1) {
-        settings[key] = {
-          for (final id in map.keys.toList()..sort()) id: map[id],
-        };
-      }
-    }
-    return jsonEncode(settings);
-  }
-
-  bool _bounded(String settings) =>
-      settings.length <= maxPreferenceBytes &&
-      (settings.length <= maxPreferenceBytes ~/ 3 ||
-          utf8.encode(settings).length <= maxPreferenceBytes);
 
   Future<({_CloudDraft draft, List<String>? legacyImportantIds})?> _readDraft(
     String userId,
@@ -141,14 +156,19 @@ class AccountController extends ChangeNotifier {
     await _draftWrites;
     try {
       final raw = await store.read('$prefix$userId');
-      if (raw is! Map<String, dynamic> || raw.length != 2) return null;
+      if (raw is! Map<String, dynamic> ||
+          raw.length < 2 ||
+          raw.length > 3 ||
+          !raw.keys.every(const {'revision', 'settings', 'base'}.contains)) {
+        return null;
+      }
       final revision = raw['revision'];
       final settings = raw['settings'];
       if (revision is! int ||
           revision < 0 ||
           revision > _maxRevision ||
           settings is! String ||
-          !_bounded(settings)) {
+          !boundedCloudSettings(settings)) {
         return null;
       }
       final decoded = jsonDecode(settings);
@@ -157,7 +177,12 @@ class AccountController extends ChangeNotifier {
       final legacy = decoded.remove('importantIds');
       final value = parseCloudSettings(decoded);
       return (
-        draft: _CloudDraft(value, _key(value), revision),
+        draft: _CloudDraft(
+          value,
+          cloudSettingsKey(value),
+          revision,
+          base: _readBase(raw['base']),
+        ),
         legacyImportantIds: legacy is List
             ? UserPreferences.fromJson({'importantIds': legacy}).importantIds
             : null,
@@ -165,6 +190,19 @@ class AccountController extends ChangeNotifier {
     } on FormatException {
       return null;
     } on AccountApiException {
+      return null;
+    }
+  }
+
+  /// A draft written before baselines were stored keeps its edits; only the
+  /// three-way merge is unavailable for it.
+  UserPreferences? _readBase(Object? raw) {
+    if (raw is! String || !boundedCloudSettings(raw)) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map<String, dynamic>) return null;
+      return parseCloudSettings(decoded);
+    } catch (_) {
       return null;
     }
   }
@@ -177,12 +215,16 @@ class AccountController extends ChangeNotifier {
     // a write is queued, the newest edit must follow any earlier cleanup.
     final write = _draftWrites = _draftWrites.then((_) async {
       try {
-        if (draft != null && !_bounded(draft.key)) return false;
+        if (draft != null && !boundedCloudSettings(draft.key)) return false;
         await store.write(
           '$prefix${session.userId}',
           draft == null
               ? null
-              : {'revision': draft.revision, 'settings': draft.key},
+              : {
+                  'revision': draft.revision,
+                  'settings': draft.key,
+                  if (draft.base != null) 'base': cloudSettingsKey(draft.base!),
+                },
         );
         return true;
       } catch (_) {
@@ -229,17 +271,18 @@ class AccountController extends ChangeNotifier {
     _importCandidate = null;
     if (_settings.accountMode || _settings.readOnly) return;
     final candidate = _settings.value;
-    if (_key(candidate) != _key(UserPreferences.defaults())) {
+    if (cloudSettingsKey(candidate) !=
+        cloudSettingsKey(UserPreferences.defaults())) {
       _importCandidate = candidate;
     }
   }
 
-  Future<void> _run(Future<void> Function() action) async {
+  Future<T> _run<T>(Future<T> Function() action) async {
     if (busy || _disposed) throw const AccountApiException('ACCOUNT_CHANGED');
     _busy = true;
     _emit();
     try {
-      await action();
+      return await action();
     } finally {
       _busy = false;
       _emit();
@@ -276,7 +319,7 @@ class AccountController extends ChangeNotifier {
     try {
       _session = await _readSession();
     } catch (_) {
-      _notice = '无法读取本机会话，当前使用游客偏好。请重试账号服务。';
+      _notice = '无法读取登录信息，已使用游客设置。请重新连接。';
       _status = AccountStatus.unavailable;
       _emit();
       return;
@@ -317,8 +360,8 @@ class AccountController extends ChangeNotifier {
       if (_disposed) return;
       _status = AccountStatus.unavailable;
       _notice = _settings.accountMode
-          ? '暂时无法验证会话或加载账号偏好。公告仍可浏览；账号偏好未启用。'
-          : '无法读取本机会话，当前使用游客偏好。请重试账号服务。';
+          ? '无法确认登录状态或读取账号设置，仍可浏览通知。'
+          : '无法读取登录信息，已使用游客设置。请重新连接。';
     }
   });
 
@@ -347,7 +390,7 @@ class AccountController extends ChangeNotifier {
     try {
       await _writeSession(session);
     } catch (_) {
-      _notice = '会话未能保存到系统安全存储，重启后可能需要重新登录。';
+      _notice = '登录信息未能保存，重启后可能需要重新登录。';
     }
     if (_disposed || _session != session) return;
     try {
@@ -355,7 +398,7 @@ class AccountController extends ChangeNotifier {
     } catch (_) {
       if (_disposed) return;
       _status = AccountStatus.unavailable;
-      _notice = '已登录，但暂时无法加载账号偏好。公告仍可浏览，请重试。';
+      _notice = '已登录，但账号设置加载失败。仍可浏览通知，请稍后重试。';
     }
   }
 
@@ -395,6 +438,13 @@ class AccountController extends ChangeNotifier {
         } else {
           _status = AccountStatus.conflict;
           _conflict = snapshot;
+          // The draft was made against an older acknowledged version. That
+          // version, not the one just read, is the merge baseline. A draft
+          // written before baselines were stored has none, and the version
+          // just read must never be mistaken for one.
+          final base = stored.base;
+          _base = base;
+          _baseline = base == null ? '' : cloudSettingsKey(base);
         }
       }
     } on AccountApiException catch (error) {
@@ -405,11 +455,111 @@ class AccountController extends ChangeNotifier {
   }
 
   void _observe(CloudSnapshot snapshot, {String? key}) {
+    final base = snapshot.settings ?? UserPreferences.defaults();
     _revision = snapshot.revision;
-    _baseline = key ?? _key(snapshot.settings ?? UserPreferences.defaults());
+    _base = base;
+    _baseline = key ?? cloudSettingsKey(base);
     if (_revision != 0) _importCandidate = null;
     _conflict = null;
   }
+
+  Future<T> _withSession<T>(
+    Future<T> Function(String token, String userId) request, {
+    String? owner,
+  }) async {
+    final session = _session;
+    if (session == null ||
+        _user?.id != session.userId ||
+        (owner != null && owner != session.userId) ||
+        !_settings.profileReady ||
+        _settings.accountId != session.userId) {
+      throw const AccountApiException('ACCOUNT_CHANGED');
+    }
+    final T result;
+    try {
+      result = await request(session.token, session.userId);
+    } on AccountApiException catch (error) {
+      if (!_disposed && _session == session) await _identityFailure(error);
+      rethrow;
+    }
+    if (_disposed ||
+        _session != session ||
+        _settings.accountId != session.userId) {
+      throw const AccountApiException('ACCOUNT_CHANGED');
+    }
+    return result;
+  }
+
+  Future<Object?> calendarFeeds(
+    String owner, {
+    Map<String, dynamic>? create,
+    String? revokeId,
+  }) => _run(
+    () => _withSession(
+      (token, userId) =>
+          _api.calendarFeeds(token, userId, create: create, revokeId: revokeId),
+      owner: owner,
+    ),
+  );
+
+  Future<CampusSnapshot> campusPreferences() =>
+      _run(() => _withSession(_api.getCampusPreferences));
+
+  Future<CampusSnapshot> saveCampusPreferences(
+    int revision,
+    CampusPreferences preferences,
+  ) => _run(
+    () => _withSession(
+      (token, userId) =>
+          _api.putCampusPreferences(token, userId, revision, preferences),
+    ),
+  );
+
+  Future<List<DeviceSession>> listSessions() =>
+      _run(() => _withSession(_api.listSessions));
+
+  Future<int> revokeOthers() => _run(() => _withSession(_api.revokeOthers));
+
+  Future<Uint8List> exportAccount() =>
+      _run(() => _withSession(_api.exportAccount));
+
+  Future<DateTime> beginDelete() => _run(() async {
+    _deletion = null;
+    if (hasUnsynced) throw const AccountApiException('ACCOUNT_UNSYNCED');
+    final proof = await _withSession(_api.getDeleteChallenge);
+    if (hasUnsynced) throw const AccountApiException('ACCOUNT_UNSYNCED');
+    if (!proof.expiresAt.isAfter(DateTime.now())) {
+      throw const AccountApiException('DELETE_CONFIRMATION_REQUIRED');
+    }
+    _deletion = proof;
+    return proof.expiresAt;
+  });
+
+  void cancelDelete() => _deletion = null;
+
+  Future<void> deleteSelf(String confirmation) => _run(() async {
+    final proof = _deletion;
+    _deletion = null;
+    if (hasUnsynced) throw const AccountApiException('ACCOUNT_UNSYNCED');
+    final session = _session;
+    if (proof == null ||
+        session == null ||
+        confirmation != 'DELETE' ||
+        !proof.expiresAt.isAfter(DateTime.now())) {
+      throw const AccountApiException('DELETE_CONFIRMATION_REQUIRED');
+    }
+    await _withSession(
+      (token, userId) => _api.deleteAccount(token, userId, proof.challenge),
+    );
+    // The server has committed the deletion. Retire the session even if local
+    // cleanup fails, and serialize removal after any queued draft writes.
+    final removal = _persistDraft(session, null);
+    await _retire(null);
+    final draftCleared = removal == null || await removal;
+    _notice = draftCleared && _notice == null
+        ? '账号已删除，已切换到游客模式。'
+        : '账号已删除，但本机数据未能完全清除，请检查设备存储。';
+  });
 
   Future<void> signOut() => _run(() async {
     final session = _session;
@@ -438,7 +588,7 @@ class AccountController extends ChangeNotifier {
     if (_disposed || _session != session) return;
     await _writeSession(null);
     if (!_disposed && _session == session) {
-      await _retire('已仅退出本机，未注销服务器会话。账号草稿和游客偏好均已保留。', sessionCleared: true);
+      await _retire('已退出本机，服务器上的登录仍有效。账号草稿和游客设置已保留。', sessionCleared: true);
     }
   });
 
@@ -460,8 +610,10 @@ class AccountController extends ChangeNotifier {
     _timer = null;
     _session = null;
     _user = null;
+    _deletion = null;
     _revision = 0;
     _baseline = '';
+    _base = null;
     _draft = null;
     _draftWrite = null;
     _conflict = null;
@@ -519,7 +671,7 @@ class AccountController extends ChangeNotifier {
       return;
     }
     final value = _settings.value;
-    final key = _key(value);
+    final key = cloudSettingsKey(value);
     final current = _draft;
     if (key == current?.key || (current == null && key == _baseline)) return;
     final stopped =
@@ -530,7 +682,7 @@ class AccountController extends ChangeNotifier {
     } else {
       _setDraft(
         session,
-        _CloudDraft(value, key, current?.revision ?? _revision),
+        _CloudDraft(value, key, current?.revision ?? _revision, base: _base),
       );
       if (!stopped) {
         _status = AccountStatus.saving;
@@ -574,7 +726,8 @@ class AccountController extends ChangeNotifier {
         pending.value,
       );
       if (_disposed || _session != session) return;
-      if (result.settings == null || _key(result.settings!) != pending.key) {
+      if (result.settings == null ||
+          cloudSettingsKey(result.settings!) != pending.key) {
         throw const AccountApiException('INVALID_RESPONSE');
       }
       _observe(result, key: pending.key);
@@ -586,7 +739,7 @@ class AccountController extends ChangeNotifier {
         // confirmed write allows rebasing it, and it needs its own acknowledgement.
         _setDraft(
           session,
-          _CloudDraft(latest.value, latest.key, result.revision),
+          _CloudDraft(latest.value, latest.key, result.revision, base: _base),
         );
       }
     } on AccountApiException catch (error) {
@@ -646,7 +799,9 @@ class AccountController extends ChangeNotifier {
       final snapshot = await _api.getSettings(session.token, session.userId);
       if (_disposed || _session != session) return;
       final pending = _draft;
-      final key = _key(snapshot.settings ?? UserPreferences.defaults());
+      final key = cloudSettingsKey(
+        snapshot.settings ?? UserPreferences.defaults(),
+      );
       if (pending != null && pending.key == key) {
         _observe(snapshot, key: key);
         await _clearDraft(session, pending);
@@ -691,6 +846,14 @@ class AccountController extends ChangeNotifier {
     if (!identical(_draft, pending) || !identical(_settings.value, expected)) {
       throw StateError(changed);
     }
+    final reviewed = _conflict;
+    if (reviewed != null && reviewed.revision != snapshot.revision) {
+      // The cloud moved while the user was reviewing. Refresh the preview and
+      // make them confirm against the version they can now see.
+      _conflict = snapshot;
+      _emit();
+      throw const AccountApiException('REVISION_CONFLICT');
+    }
     // Do not discard the in-memory version if its durable backup cannot be
     // removed; otherwise it could be unexpectedly restored on the next launch.
     final removal = _persistDraft(session, null);
@@ -725,15 +888,66 @@ class AccountController extends ChangeNotifier {
     _observe(conflict);
     _setDraft(
       session,
-      _CloudDraft(pending.value, pending.key, conflict.revision),
+      _CloudDraft(pending.value, pending.key, conflict.revision, base: _base),
     );
     _status = AccountStatus.saving;
     await _flush();
   }
 
+  /// Applies the merge the user reviewed. Returns false when the cloud version
+  /// or the local draft changed since [reviewed] was shown, or when the plan
+  /// cannot be applied; the preview must then be read and confirmed again.
+  Future<bool> mergeConflict(CloudConflict reviewed, {MergeSide? side}) async {
+    final session = _session;
+    final observed = _conflict;
+    final versions = conflict;
+    if (busy ||
+        session == null ||
+        observed == null ||
+        versions == null ||
+        reviewed.revision != observed.revision ||
+        cloudSettingsKey(reviewed.local) != cloudSettingsKey(versions.local)) {
+      return false;
+    }
+    final merged = planCloudMerge(
+      base: versions.base,
+      local: versions.local,
+      remote: versions.remote,
+      side: side,
+    ).settings;
+    if (merged == null) return false;
+    final expected = _settings.value;
+    _applyingCloud = true;
+    try {
+      await _settings.replaceCloud(merged, expected: expected);
+    } finally {
+      _applyingCloud = false;
+    }
+    if (_disposed || _session != session) return false;
+    // Advance the merge base before retrying. A second 412 must rebase against
+    // the version just reviewed, not the original or the unacknowledged PUT.
+    _observe(observed);
+    _setDraft(
+      session,
+      _CloudDraft(
+        merged,
+        cloudSettingsKey(merged),
+        observed.revision,
+        base: _base,
+      ),
+    );
+    _status = AccountStatus.saving;
+    _timer?.cancel();
+    _timer = null;
+    _emit();
+    await _flush();
+    return true;
+  }
+
   @override
   void dispose() {
     _disposed = true;
+    _deletion = null;
     _timer?.cancel();
     _settings.removeListener(_settingsChanged);
     unawaited(_oidcBrowserReturns.close());

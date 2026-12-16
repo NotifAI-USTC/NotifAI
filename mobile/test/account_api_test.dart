@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:notifai_mobile/data/account_api.dart';
+import 'package:notifai_mobile/data/models.dart' show DataValidationException;
 import 'package:notifai_mobile/state/user_settings.dart';
 
 const _id = '0123456789abcdef0123456789abcdef';
@@ -77,6 +78,245 @@ void _serveJson(HttpResponse response, Object? value, {int status = 200}) {
 }
 
 void main() {
+  const device = {
+    'current': true,
+    'createdAt': '2026-06-01T11:00:00+08:00',
+    'expiresAt': '2026-06-08T03:00:00Z',
+  };
+
+  test('隐私接口绑定当前会话，删除仅发送一次性确认', () async {
+    final proof = 'p' * 43;
+    final api = _api(
+      client: MockClient((request) async {
+        expect(request.headers['cookie'], 'notifai_session=$_token');
+        expect(request.headers['x-notifai-account'], _id);
+        expect(
+          request.headers['origin'],
+          request.method == 'GET' ? null : _webBaseUrl,
+        );
+        if (request.url.path != '/api/me/delete') expect(request.body, isEmpty);
+        switch ((request.method, request.url.path)) {
+          case ('GET', '/api/me/sessions'):
+            return _json({
+              'items': [device],
+            });
+          case ('POST', '/api/me/sessions/revoke-others'):
+            return _json({'revoked': 0});
+          case ('POST', '/api/me/delete-challenge'):
+            return _json({
+              'challenge': proof,
+              'expiresAt': device['expiresAt'],
+            });
+          case ('POST', '/api/me/delete'):
+            expect(jsonDecode(request.body), {
+              'challenge': proof,
+              'confirmation': 'DELETE',
+            });
+            return http.Response('', 204);
+          default:
+            throw StateError('unexpected path');
+        }
+      }),
+    );
+    final current = (await api.listSessions(_token, _id)).single;
+    expect(current.current, isTrue);
+    expect(current.createdAt, DateTime.utc(2026, 6, 1, 3));
+    expect(current.expiresAt, DateTime.utc(2026, 6, 8, 3));
+    expect(await api.revokeOthers(_token, _id), 0);
+    final challenge = await api.getDeleteChallenge(_token, _id);
+    expect(challenge.expiresAt, current.expiresAt);
+    await api.deleteAccount(_token, _id, challenge.challenge);
+  });
+
+  test('拒绝无效会话、注销数量和删除确认', () async {
+    late Object response;
+    final api = _api(client: MockClient((_) async => _json(response)));
+    final invalid = throwsA(isA<DataValidationException>());
+    for (final bad in [
+      {...device, 'current': 1},
+      {...device, 'createdAt': '2026-02-30T01:00:00Z'},
+      {...device, 'expiresAt': device['createdAt']},
+      {...device, 'token': _token},
+    ]) {
+      response = {
+        'items': [device, bad],
+      };
+      await expectLater(api.listSessions(_token, _id), invalid);
+    }
+    for (final count in [-1, 1.5, '3', 9007199254740992]) {
+      response = {'revoked': count};
+      await expectLater(api.revokeOthers(_token, _id), invalid);
+    }
+    response = {'challenge': 'bad', 'expiresAt': device['expiresAt']};
+    await expectLater(api.getDeleteChallenge(_token, _id), invalid);
+    await expectLater(
+      api.deleteAccount(_token, _id, 'bad'),
+      _error('INVALID_INPUT'),
+    );
+  });
+
+  test('导出保留原始账号数据，拒绝身份不符、异常字段或泄露私密链接', () async {
+    final exported = {
+      'exportedAt': device['createdAt'],
+      'user': {..._user, 'ssoLinked': true},
+      'cloud': _snapshot(1, _settings()),
+      'campusPreferences': {
+        'revision': 2,
+        'preferences': {
+          'role': '研究生',
+          'starredSources': ['teach'],
+          'searches': [
+            {
+              'id': 's1',
+              'label': '课程',
+              'query': {'source': 'teach'},
+              'weekday': 3,
+            },
+          ],
+        },
+      },
+      'recommendationsEnabled': true,
+      'feedback': [
+        {
+          'noticeId': 'first',
+          'interest': 'not_interested',
+          'reasons': {'source': 'dept'},
+          'updatedAt': null,
+        },
+      ],
+      'calendarFeeds': [
+        {...device}
+          ..remove('current')
+          ..addAll({'id': _id, 'scope': 'starred'}),
+      ],
+      'alertsEnabled': true,
+      'alertPreferences': {
+        'dailyLimit': 10,
+        'digestAt': '18:00',
+        'sources': ['lib'],
+      },
+      'corrections': [
+        {
+          'id': 'r1',
+          'noticeId': 'first',
+          'type': 'deadline',
+          'revision': 1,
+          'status': 'pending',
+          'createdAt': device['createdAt'],
+          'updatedAt': device['createdAt'],
+        },
+      ],
+      'sessions': [device],
+    };
+    var response = exported;
+    final api = _api(
+      client: MockClient((request) async {
+        expect(request.method, 'GET');
+        expect(request.url.path, '/api/me/export');
+        expect(request.headers['x-notifai-account'], _id);
+        return _json(response);
+      }),
+    );
+    expect(
+      await api.exportAccount(_token, _id),
+      utf8.encode(jsonEncode(exported)),
+    );
+    for (final bad in [
+      {
+        'user': {..._user, 'ssoLinked': false, 'id': 'f' * 32},
+      },
+      {
+        'sessions': [
+          {'current': true},
+        ],
+      },
+      {'alertsEnabled': 1},
+      {
+        'alertPreferences': {'endpoint': 'secret'},
+      },
+      {
+        'campusPreferences': {
+          'revision': 0,
+          'preferences': null,
+          'token': 'secret',
+        },
+      },
+      {
+        'feedback': [
+          {
+            'noticeId': 'first',
+            'interest': 'not_interested',
+            'reasons': {'token': 'secret'},
+            'updatedAt': null,
+          },
+        ],
+      },
+      {'cloud': _snapshot(1, null)},
+      {
+        'feedback': [
+          {'noticeId': '../bad'},
+        ],
+      },
+      {
+        'calendarFeeds': [
+          {
+            'id': _id,
+            'scope': 'starred',
+            'createdAt': device['createdAt'],
+            'expiresAt': device['expiresAt'],
+            'path': 'private',
+          },
+        ],
+      },
+      {'password': 'unexpected'},
+    ]) {
+      response = {...exported, ...bad};
+      await expectLater(
+        api.exportAccount(_token, _id),
+        throwsA(isA<DataValidationException>()),
+      );
+    }
+  });
+
+  test('私密日历使用账号鉴权，拒绝非法撤销路径并识别上限', () async {
+    final calls = <String>[];
+    final api = _api(
+      client: MockClient((request) async {
+        expect(request.headers['x-notifai-account'], _id);
+        expect(request.headers['cookie'], 'notifai_session=$_token');
+        calls.add('${request.method} ${request.url.path}');
+        if (request.method == 'GET') return _json({'items': []});
+        if (request.url.path.endsWith('/revoke')) return http.Response('', 204);
+        expect(jsonDecode(request.body), {'scope': 'starred'});
+        return calls.length == 2
+            ? _json({'path': 'private'}, status: 201)
+            : _json({'detail': 'CALENDAR_FEED_LIMIT'}, status: 409);
+      }),
+    );
+    expect(await api.calendarFeeds(_token, _id), {'items': []});
+    const create = {'scope': 'starred'};
+    expect(await api.calendarFeeds(_token, _id, create: create), {
+      'path': 'private',
+    });
+    await expectLater(
+      api.calendarFeeds(_token, _id, create: create),
+      _error('CALENDAR_FEED_LIMIT'),
+    );
+    for (final bad in ['../path', 'A' * 32, 'a' * 31]) {
+      await expectLater(
+        api.calendarFeeds(_token, _id, revokeId: bad),
+        _error('INVALID_INPUT'),
+      );
+    }
+    await api.calendarFeeds(_token, _id, revokeId: _id);
+    expect(calls, [
+      'GET /api/me/calendar-feeds',
+      'POST /api/me/calendar-feeds',
+      'POST /api/me/calendar-feeds',
+      'POST /api/me/calendar-feeds/$_id/revoke',
+    ]);
+  });
+
   test('only cloud fields are projected from local preferences', () {
     final preferences = UserPreferences.fromJson({
       ..._settings(),
@@ -517,7 +757,9 @@ void main() {
 
       for (final changes in <Map<String, dynamic>>[
         {'darkMode': 'dark'},
-        {'importantIds': ['old-cloud-field']},
+        {
+          'importantIds': ['old-cloud-field'],
+        },
         {'subscribedDepts': []},
         {
           'subscribedCategories': ['unknown'],
@@ -660,8 +902,7 @@ void main() {
     addTearDown(transport.close);
     final api = _api(client: transport);
     await expectLater(api.getCapabilities(), _error('NETWORK'));
-    await Future.wait([aborted.future, cancelled.future]).timeout(
-      const Duration(seconds: 1),
-    );
+    await Future.wait([aborted.future, cancelled.future])
+        .timeout(const Duration(seconds: 1));
   });
 }

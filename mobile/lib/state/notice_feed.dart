@@ -4,11 +4,32 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 
 import '../data/models.dart';
+import '../data/notice_analysis.dart';
 import '../data/notice_repository.dart';
 import 'recommendations.dart';
 import 'user_settings.dart';
 
 enum FeedScope { following, all, discover }
+
+enum FeedQuickFilter { unread, sourceStars, updated, upcoming }
+
+/// The deadline endpoint and the notice feed share this Beijing civil week.
+class DeadlineWindow {
+  DeadlineWindow(DateTime now) : this._(CampusDue.beijing(now));
+  DeadlineWindow._(DateTime local)
+    : today = dateOnly(local),
+      lastDay = dateOnly(local.add(const Duration(days: 6))),
+      minute = local.toIso8601String().substring(11, 16);
+
+  final String today, lastDay, minute;
+
+  bool includes(String date, String? time, bool before) {
+    if (date == today) {
+      return time == null ? !before : time.compareTo(minute) > 0;
+    }
+    return date.compareTo(today) > 0 && date.compareTo(lastDay) <= 0;
+  }
+}
 
 class FeedFilters {
   const FeedFilters({
@@ -50,7 +71,12 @@ class FeedFilters {
 }
 
 class NoticeFeed extends ChangeNotifier {
-  NoticeFeed(this.repository, this.settings, {this.recommendations}) {
+  NoticeFeed(
+    this.repository,
+    this.settings, {
+    this.recommendations,
+    this.clock = DateTime.now,
+  }) {
     _availableSources = repository.liveSourceNames;
     _preferenceKey = _preferencesKey();
     settings.addListener(_onPreferences);
@@ -62,6 +88,24 @@ class NoticeFeed extends ChangeNotifier {
   final NoticeRepository repository;
   final UserSettings settings;
   final RecommendationController? recommendations;
+  final DateTime Function() clock;
+  bool? _unread;
+  bool _updated = false, _upcoming = false, _sourceStars = false;
+  DeadlineWindow? _window;
+  bool get hasQuickFilters =>
+      _unread != null || _updated || _upcoming || _sourceStars;
+  bool get emptySourceStars => _sourceStars && settings.starredSources.isEmpty;
+  bool? get readFilter => _unread == null
+      ? filters?.isRead
+      : _unread!
+      ? false
+      : null;
+  bool selected(FeedQuickFilter filter) => switch (filter) {
+    FeedQuickFilter.unread => isBrowsingDefault || readFilter == false,
+    FeedQuickFilter.sourceStars => _sourceStars,
+    FeedQuickFilter.updated => _updated,
+    FeedQuickFilter.upcoming => _upcoming,
+  };
   final List<Notice> _items = [];
   FeedFilters? filters;
   FeedScope scope = FeedScope.following;
@@ -83,7 +127,10 @@ class NoticeFeed extends ChangeNotifier {
   bool _feedbackEnabled = false;
   List<Notice> get loaded => List.unmodifiable(_items);
   bool get isBrowsingDefault =>
-      scope == FeedScope.following && filters == null && keyword.trim().isEmpty;
+      scope == FeedScope.following &&
+      filters == null &&
+      keyword.trim().isEmpty &&
+      !hasQuickFilters;
   bool get discovering =>
       scope == FeedScope.discover && filters == null && keyword.trim().isEmpty;
   bool get useRecommendations => isBrowsingDefault || discovering;
@@ -95,7 +142,46 @@ class NoticeFeed extends ChangeNotifier {
   Future<void> switchScope(FeedScope next, {bool clearHidden = false}) async {
     scope = next;
     _ignoreHidden = clearHidden;
+    _updated = _upcoming = _sourceStars = false;
     await apply(null);
+  }
+
+  Future<void> toggleQuickFilter(FeedQuickFilter filter) async {
+    switch (filter) {
+      case FeedQuickFilter.unread:
+        final defaultScope =
+            scope == FeedScope.following &&
+            filters == null &&
+            keyword.trim().isEmpty &&
+            !_updated &&
+            !_upcoming &&
+            !_sourceStars;
+        if (selected(filter)) {
+          _unread = defaultScope || filters?.isRead != null ? false : null;
+        } else {
+          _unread = defaultScope ? null : true;
+        }
+      case FeedQuickFilter.sourceStars:
+        _sourceStars = !_sourceStars;
+      case FeedQuickFilter.updated:
+        _updated = !_updated;
+      case FeedQuickFilter.upcoming:
+        if (filters?.hasDeadline == false) return;
+        _upcoming = !_upcoming;
+    }
+    _preferenceKey = _preferencesKey();
+    await refresh(useCache: true, clear: true);
+  }
+
+  Future<void> updateDeadlineClock() async {
+    if (!_upcoming) return;
+    final next = DeadlineWindow(clock());
+    if (_window?.today != next.today) {
+      await refresh(clear: true);
+    } else {
+      _window = next;
+      _notify();
+    }
   }
 
   // null means all sources; an empty custom intersection means no results.
@@ -125,10 +211,11 @@ class NoticeFeed extends ChangeNotifier {
       subscribedSources,
       if (subscribedSources case final sources?)
         [for (final name in sources) repository.liveSourceIds[name]],
-      p.categoryMode,
-      p.subscribedCategories,
+      settings.visibleCategoryMode,
+      settings.visibleCategories,
       p.blacklistKeywords,
-      if (filters?.isRead == false) p.readIds,
+      if (readFilter == false) p.readIds,
+      if (_sourceStars) settings.starredSources.toList(),
       if (filters?.isStarred == false) p.starredIds,
     ]);
   }
@@ -196,7 +283,7 @@ class NoticeFeed extends ChangeNotifier {
     final f = filters;
     final inherited =
         followsSubscriptions &&
-        p.categoryMode == 'custom' &&
+        settings.visibleCategoryMode == 'custom' &&
         (f?.categories.isEmpty ?? true);
     final term = keyword.trim();
     final single = f?.source != null || f?.sourceId != null;
@@ -217,15 +304,17 @@ class NoticeFeed extends ChangeNotifier {
       sourceIds: [?selectedId, for (final name in names) ?ids[name]],
       contentType: f?.contentType,
       categories: inherited
-          ? p.subscribedCategories
+          ? settings.visibleCategories
           : f?.categories ?? const [],
       includeUnanalyzed: inherited,
       sources: names,
       dateFrom: filters?.dateFrom,
       dateTo: filters?.dateTo,
-      hasDeadline: filters?.hasDeadline,
+      rangeFrom: _window?.today,
+      rangeTo: _window?.lastDay,
+      hasDeadline: _upcoming ? true : filters?.hasDeadline,
       excludeIds: {
-        if (filters?.isRead == false) ...p.readIds,
+        if (readFilter == false) ...p.readIds,
         if (filters?.isStarred == false) ...p.starredIds,
       }.take(500).toList(),
     );
@@ -245,6 +334,19 @@ class NoticeFeed extends ChangeNotifier {
 
   bool _matches(Notice n, NoticeQuery q) {
     if (_hiddenOnDefault(n.id)) return false;
+    if (_sourceStars && !settings.starredSources.contains(n.sourceId)) {
+      return false;
+    }
+    if (_updated && (n.revision ?? 0) < 2) return false;
+    if (_window case final window?) {
+      if (!n.deadlineOccurrences.any(
+        (point) =>
+            point.occurrenceId.isNotEmpty &&
+            window.includes(point.date, point.time, point.before),
+      )) {
+        return false;
+      }
+    }
     final p = settings.value;
     // The server searches full content; light responses omit that content, so
     // keyword matches cannot be rechecked against only the visible fields.
@@ -264,8 +366,7 @@ class NoticeFeed extends ChangeNotifier {
             (n.publishDate != null &&
                 n.publishDate!.compareTo(q.dateTo!) <= 0)) &&
         (q.hasDeadline == null || n.hasDeadline == q.hasDeadline) &&
-        (filters?.isRead == null ||
-            p.readIds.contains(n.id) == filters!.isRead) &&
+        (readFilter == null || p.readIds.contains(n.id) == readFilter) &&
         (filters?.isStarred == null ||
             p.starredIds.contains(n.id) == filters!.isStarred) &&
         !_blacklisted(n) &&
@@ -280,10 +381,7 @@ class NoticeFeed extends ChangeNotifier {
     final featured = useRecommendations && _feedbackEnabled
         ? [
             for (final item in _recommendationItems)
-              if (discovering
-                  ? !_hiddenOnDefault(item.id) && !_blacklisted(item)
-                  : !emptySubscription && _matches(item, q))
-                item,
+              if (!emptySubscription && _matches(item, q)) item,
           ]
         : const <Notice>[];
     final featuredIds = featured.isEmpty
@@ -325,6 +423,8 @@ class NoticeFeed extends ChangeNotifier {
       scope = next.allSources ? FeedScope.all : FeedScope.following;
     }
     filters = next?.hasConstraints == true ? next : null;
+    _unread = null;
+    if (filters?.hasDeadline == false) _upcoming = false;
     keyword = next?.keyword ?? '';
     _preferenceKey = _preferencesKey();
     await refresh(useCache: true, clear: true);
@@ -332,6 +432,7 @@ class NoticeFeed extends ChangeNotifier {
 
   Future<void> refresh({bool useCache = false, bool clear = false}) async {
     final generation = ++_generation;
+    _window = _upcoming ? DeadlineWindow(clock()) : null;
     // Keep cards marked read during this load visible until the next refresh.
     _hiddenReadIds = isBrowsingDefault
         ? settings.value.readIds.toSet()
@@ -343,7 +444,7 @@ class NoticeFeed extends ChangeNotifier {
         unawaited(Future.microtask(controller.refreshRecommendations));
       }
     }
-    if (discovering || emptySubscription) {
+    if (discovering || emptySubscription || emptySourceStars) {
       // Omitting sources[] would otherwise request every source.
       _items.clear();
       total = invalidItemCount = 0;
@@ -407,11 +508,11 @@ class NoticeFeed extends ChangeNotifier {
           total = cached.value.total ?? cached.value.items.length;
           invalidItemCount = cached.value.invalidItemCount;
           cacheMessage =
-              '显示${cached.stale ? '较旧的' : ''}本地缓存（${cached.savedAt.toLocal().toString().substring(0, 16)}）。';
+              '上次更新：${cached.savedAt.toLocal().toString().substring(0, 16)}${cached.stale ? '。内容可能已过时。' : ''}';
           _notify();
         }
       } catch (e) {
-        if (_current(generation)) error = '缓存读取失败：$e';
+        if (_current(generation)) error = '无法读取本机通知。';
       }
     }
     await _fetch(q, generation, replacing: true);
@@ -428,18 +529,20 @@ class NoticeFeed extends ChangeNotifier {
 
   bool _mayFilterLocally(NoticeQuery q) {
     if (_hiddenReadIds.isNotEmpty) return true;
+    if (_sourceStars || _updated || _upcoming || readFilter != null) {
+      return true;
+    }
     if (isBrowsingDefault && _feedbackEnabled) return true;
     final f = filters;
     final preferences = settings.value;
     if (!_ignoreHidden && preferences.blacklistKeywords.isNotEmpty) return true;
     if (f == null) return false;
-    if (f.isRead == true || f.isStarred == true || f.tags.isNotEmpty) {
+    if (f.isStarred == true || f.tags.isNotEmpty) {
       return true;
     }
     // excludeIds is capped at 500 server-side; larger stores can still need
     // local filtering for read/starred "not" queries.
-    return q.excludeIds.length >= 500 &&
-        (f.isRead == false || f.isStarred == false);
+    return q.excludeIds.length >= 500 && f.isStarred == false;
   }
 
   Future<void> _fetch(
@@ -467,7 +570,7 @@ class NoticeFeed extends ChangeNotifier {
         if (snapshot != null &&
             response.snapshot != null &&
             snapshot != response.snapshot) {
-          throw const ApiException('分页快照已变更，请刷新');
+          throw const ApiException('通知列表有更新，请刷新。');
         }
         snapshot ??= response.snapshot;
         invalid += response.invalidItemCount;
@@ -477,7 +580,7 @@ class NoticeFeed extends ChangeNotifier {
             snapshot != null ||
             count == null;
         if (response.nextCursor != null && !cursors.add(response.nextCursor!)) {
-          throw const ApiException('服务端返回重复分页游标，请重试');
+          throw const ApiException('无法继续加载，请重试。');
         }
         batch.addAll(response.items);
         cursor = response.nextCursor;
@@ -521,11 +624,11 @@ class NoticeFeed extends ChangeNotifier {
           ),
         );
       } catch (e) {
-        if (_current(generation)) cacheMessage = '通知已更新，但离线缓存保存失败：$e';
+        if (_current(generation)) cacheMessage = '通知已更新，但未能保存到本机。';
       }
     } catch (e) {
       if (_current(generation)) {
-        error = '$e${_items.isNotEmpty ? '；当前保留已加载数据。' : ''}';
+        error = '通知更新失败，${_items.isNotEmpty ? '仍显示上次内容。' : '请稍后重试。'}';
       }
     } finally {
       if (_current(generation)) {

@@ -63,8 +63,8 @@ enum DiscoveryMode {
 class DiscoveryApi {
   DiscoveryApi(NoticeRepository repository, {http.Client? client})
     : _base = repository.atomFeedUrl().resolve('discovery/'),
-      _client = client ?? http.Client(),
-      _owned = client == null;
+      _client = client ?? repository.httpClient,
+      _owned = false;
   final Uri _base;
   final http.Client _client;
   final bool _owned;
@@ -72,10 +72,8 @@ class DiscoveryApi {
     if (_owned) _client.close();
   }
 
-  Future<_Json> _get(String path, [String? q]) async {
-    final uri = _base
-        .resolve(path)
-        .replace(queryParameters: q == null ? null : {'q': q});
+  Future<_Json> _get(String path, [Map<String, String>? params]) async {
+    final uri = _base.resolve(path).replace(queryParameters: params);
     final request = http.Request('GET', uri)..followRedirects = false;
     const timeout = Duration(seconds: 15);
     final response = await _client.send(request).timeout(timeout);
@@ -87,12 +85,17 @@ class DiscoveryApi {
       bytes.add(chunk);
     }
     if (response.statusCode != 200) {
-      throw ApiException('发现服务返回 ${response.statusCode}，请调整检索条件或稍后重试');
+      throw ApiException('搜索失败，请调整关键词或稍后重试。');
     }
     return validatedRecord(jsonDecode(utf8.decode(bytes.takeBytes())));
   }
 
-  Future<DiscoveryResult> search(DiscoveryMode mode, String keyword) async {
+  Future<DiscoveryResult> search(
+    DiscoveryMode mode,
+    String keyword, {
+    String sourceId = '',
+    String audience = '',
+  }) async {
     final q = keyword.trim();
     if (mode == DiscoveryMode.search && q.isEmpty) {
       throw const ApiException('请输入检索词');
@@ -100,7 +103,16 @@ class DiscoveryApi {
     if (q.runes.length > (mode == DiscoveryMode.search ? 160 : 80)) {
       throw const ApiException('检索词过长');
     }
-    final result = await _get(mode.name, q);
+    final search = mode == DiscoveryMode.search;
+    if (search && audience.trim().runes.length > 48) {
+      throw const ApiException('知识检索的适用对象最多 48 个字。');
+    }
+    final result = await _get(mode.name, {
+      'q': q,
+      if (search && sourceId.isNotEmpty)
+        'sourceId': validatedSourceId(sourceId)!,
+      if (search && audience.trim().isNotEmpty) 'audience': audience.trim(),
+    });
     if (mode == DiscoveryMode.search) {
       final hits = _hits(result['items']);
       return DiscoveryResult(
@@ -132,13 +144,13 @@ class DiscoveryApi {
   Future<DiscoveryResult> related(String id) async {
     final result = await _get('related/${validatedNoticeId(id)}');
     final notice = DiscoveryHit(validatedRecord(result['notice']));
-    if (notice.id != id) throw const ApiException('关联结果与当前通知不匹配');
+    if (notice.id != id) throw const ApiException('无法加载相关通知，请重试。');
     final timeline = _hits(result['timeline']);
     final history = _hits(result['history']);
     return DiscoveryResult(
       [
-        DiscoveryGroup('当前通知', [notice]),
-        DiscoveryGroup('可能相关的时间线（含当前通知）', timeline),
+        DiscoveryGroup('原通知', [notice]),
+        DiscoveryGroup('相关时间线', timeline),
         DiscoveryGroup('往年相似通知', history),
       ],
       notes: [

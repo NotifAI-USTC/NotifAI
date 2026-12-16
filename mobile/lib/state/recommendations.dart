@@ -18,10 +18,14 @@ class _AccountScope {
   Future<void>? settingsChange;
   int settingsReadVersion = 0;
   bool savingMode = false;
+
+  /// An opt-out the server has not confirmed yet: recommendations stay paused.
+  bool revoking = false;
   _ConsentScope consent = _ConsentScope();
 
   bool get enabled =>
       settingsChange == null &&
+      !revoking &&
       preferences?.available == true &&
       preferences?.enabled == true;
 
@@ -75,6 +79,9 @@ class RecommendationController extends ChangeNotifier {
   bool get settingsBusy =>
       _account?.settingsLoad != null || _account?.settingsChange != null;
   String? get settingsError => _account?.settingsError;
+
+  /// True until the server confirms a requested opt-out.
+  bool get revokePending => _account?.revoking ?? false;
   List<Notice> get items => enabled ? _account!.consent.items : const [];
   String? get listError => enabled ? _account!.consent.listError : null;
 
@@ -138,16 +145,34 @@ class RecommendationController extends ChangeNotifier {
       final value = await _api.getRecommendationSettings(token, userId);
       if (_account == account && account.settingsReadVersion == version) {
         _setPreferences(account, value);
+        _verifyRevocation(account, value);
       }
     } on AccountApiException catch (error) {
       if (_account != account || account.settingsReadVersion != version) return;
       _handleIdentityError(account, error);
-      account.settingsError = '暂时无法加载个性化推荐设置，请重试。';
+      account.settingsError = account.revoking
+          ? '无法确认推荐是否已关闭。已隐藏推荐和反馈，请重试核实。'
+          : '暂时无法加载个性化推荐设置，请重试。';
     } finally {
       if (_account == account && account.settingsReadVersion == version) {
         account.settingsLoad = null;
         notifyListeners();
       }
+    }
+  }
+
+  /// A pending opt-out is only settled by the server: a lost response or a
+  /// re-read that still reports "enabled" keeps recommendations paused.
+  void _verifyRevocation(
+    _AccountScope account,
+    RecommendationPreferences value,
+  ) {
+    if (!account.revoking) return;
+    if (value.enabled) {
+      account.settingsError = '推荐仍处于开启状态，请重试关闭。推荐和反馈已暂停。';
+    } else {
+      account.revoking = false;
+      account.settingsError = null;
     }
   }
 
@@ -159,10 +184,13 @@ class RecommendationController extends ChangeNotifier {
     final preferences = account.preferences;
     if (preferences == null) return loadSettings();
     if (preferences.enabled == enabled) return;
+    // Cloud preferences may be unavailable; withdrawing consent still works.
+    if (enabled && !preferences.available) return;
     account.invalidateSettingsRead();
     account.settingsError = null;
     // Retire the scope itself: even a failed opt-out cannot bring data back.
     account.consent = _ConsentScope();
+    account.revoking = !enabled;
     final change = account.settingsChange = _writeSettings(
       account,
       enabled,
@@ -185,7 +213,10 @@ class RecommendationController extends ChangeNotifier {
         enabled,
         generation: generation,
       );
-      if (_account == account) _setPreferences(account, value);
+      if (_account == account) {
+        account.revoking = false;
+        _setPreferences(account, value);
+      }
     } on AccountApiException catch (error) {
       _handleIdentityError(account, error);
       if (_account != account) return;
@@ -196,11 +227,11 @@ class RecommendationController extends ChangeNotifier {
       await _readSettings(account);
       if (_account != account) return;
       if (account.preferences == null) {
-        account.settingsError = '无法确认推荐开关状态，已暂停显示推荐和反馈。请重试读取设置。';
-      } else if (account.preferences!.enabled != enabled) {
-        account.settingsError = enabled
-            ? '推荐仍未开启。已读取最新设置，请重新选择。'
-            : '推荐仍处于开启状态。已读取最新设置，请重新确认关闭。';
+        account.settingsError = account.revoking
+            ? '无法确认推荐是否已关闭。已隐藏推荐和反馈，请重试核实。'
+            : '无法确认推荐设置，推荐和反馈已暂停。请重试。';
+      } else if (!account.revoking && account.preferences!.enabled != enabled) {
+        account.settingsError = enabled ? '推荐尚未开启，请重新选择。' : '推荐仍已开启，请再次确认关闭。';
       }
     } finally {
       if (_account == account) {
@@ -302,7 +333,7 @@ class RecommendationController extends ChangeNotifier {
       if (_stale(error)) {
         await _recheck(account);
       } else {
-        consent.listError = '暂时无法加载推荐公告，请重试。';
+        consent.listError = '推荐通知加载失败，请重试。';
       }
     } finally {
       if (current()) {

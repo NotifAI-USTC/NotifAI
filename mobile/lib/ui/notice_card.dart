@@ -1,32 +1,178 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../app.dart';
 import '../data/models.dart';
 import '../data/notice_analysis.dart';
+import '../data/personal_workspace.dart';
+import '../data/schedule_api.dart';
+import '../features/personal_tasks.dart';
 import 'common.dart';
+import 'share_sheet.dart';
 
-class NoticeCard extends StatelessWidget {
+class NoticeCard extends StatefulWidget {
   const NoticeCard({
     super.key,
     required this.notice,
     required this.services,
     this.onOpen,
+    this.onSourceStar,
     this.showActions = true,
     this.recommended = false,
     this.footer,
+    this.showTasks = false,
+    this.onOpenTask,
   });
   final Notice notice;
   final AppServices services;
   final VoidCallback? onOpen;
+  final ValueChanged<String>? onSourceStar;
   final bool showActions;
   final bool recommended;
   final Widget? footer;
 
+  /// Personal task buttons belong to the home feed, not to plain lists.
+  final bool showTasks;
+  final ValueChanged<PersonalTask>? onOpenTask;
+
+  @override
+  State<NoticeCard> createState() => _NoticeCardState();
+}
+
+class _NoticeCardState extends State<NoticeCard> {
+  bool _allDates = false;
+
+  static bool _passed(DeadlineOccurrence point, String day, String minute) =>
+      point.date.compareTo(day) < 0 ||
+      (point.date == day &&
+          (point.time == null
+              ? point.before
+              : point.time!.compareTo(minute) <= 0));
+
+  String _dueText(DeadlineOccurrence point, String day, String minute) {
+    final time = point.time == null ? '' : ' ${point.time}';
+    final date = point.date == day ? '今天' : point.date;
+    final passed = _passed(point, day, minute);
+    return '$date$time${point.before ? '前' : '截止'}'
+        '${passed
+            ? ' · 已截止'
+            : point.time != null
+            ? '（北京时间）'
+            : '，具体时刻未注明'}';
+  }
+
+  Widget _taskRow(
+    BuildContext context,
+    Notice notice,
+    DeadlineOccurrence point,
+    String day,
+    String minute,
+  ) {
+    final colors = Theme.of(context).colorScheme;
+    final audience = point.audience ?? '';
+    return Row(
+      children: [
+        Expanded(
+          child: InkWell(
+            onTap: () => openNoticeDetail(
+              context,
+              widget.services,
+              notice.id,
+              preview: notice,
+              sessionId: point.sessionId,
+              actionId: point.occurrenceId,
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    [
+                      point.label,
+                      if (audience.isNotEmpty) audience,
+                    ].join(' · '),
+                    style: Theme.of(context).textTheme.bodySmall
+                        ?.copyWith(fontWeight: FontWeight.w700),
+                  ),
+                  Text(
+                    _dueText(point, day, minute),
+                    style: Theme.of(context).textTheme.bodySmall
+                        ?.copyWith(color: colors.primary),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        NoticeTaskButton(
+          services: widget.services,
+          noticeId: notice.id,
+          actionId: point.occurrenceId,
+          date: point.date,
+          time: point.time,
+          notice: notice,
+          onOpenTask: widget.onOpenTask,
+        ),
+      ],
+    );
+  }
+
+  /// Without a confirmed date the manual button shares the action row, exactly
+  /// like the web card, so a plain notice keeps its height.
+  Widget _manualTask() => NoticeTaskButton(
+    services: widget.services,
+    noticeId: widget.notice.id,
+    notice: widget.notice,
+    onOpenTask: widget.onOpenTask,
+    compact: true,
+  );
+
+  Widget _tasks(BuildContext context, Notice notice) {
+    final points = notice.deadlineOccurrences;
+    final now = CampusDue.beijing(DateTime.now());
+    final day = dateOnly(now);
+    final minute = now.toIso8601String().substring(11, 16);
+    // Show the next arrangement that is still ahead, not every stage at once.
+    final visible = _allDates || points.length < 2
+        ? points
+        : [
+            points.where((point) => !_passed(point, day, minute)).firstOrNull ??
+                points.last,
+          ];
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 8, 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          for (final point in visible)
+            _taskRow(context, notice, point, day, minute),
+          if (points.length > 1)
+            Semantics(
+              expanded: _allDates,
+              child: TextButton(
+                onPressed: () => setState(() => _allDates = !_allDates),
+                child: Text(_allDates ? '收起截止项' : '查看全部 ${points.length} 个截止项'),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: services.settings,
+    listenable: widget.services.settings,
     builder: (context, _) {
+      final services = widget.services;
+      final notice = widget.notice;
+      final onOpen = widget.onOpen;
+      final onSourceStar = widget.onSourceStar;
+      final showActions = widget.showActions;
+      final recommended = widget.recommended;
+      final footer = widget.footer;
       final preferences = services.settings.value;
       final analysis = NoticeAnalysis(notice);
       final stages = notice.deadlineOccurrences;
@@ -38,6 +184,8 @@ class NoticeCard extends StatelessWidget {
       final days = deadline == null
           ? null
           : remainingDays(deadline, beijing: stage != null);
+      final sourceId = notice.sourceId;
+      final sourceStarred = services.settings.starredSources.contains(sourceId);
       final important = preferences.importantIds.contains(notice.id);
       final starred = preferences.starredIds.contains(notice.id);
       final read = preferences.readIds.contains(notice.id);
@@ -86,6 +234,24 @@ class NoticeCard extends StatelessWidget {
                             overflow: TextOverflow.ellipsis,
                           ),
                         ),
+                        if (sourceId != null && onSourceStar != null)
+                          IconButton(
+                            constraints: const BoxConstraints(
+                              minWidth: 48,
+                              minHeight: 48,
+                            ),
+                            tooltip: sourceStarred ? '取消星标来源' : '星标来源',
+                            isSelected: sourceStarred,
+                            icon: const Icon(Icons.star_border, size: 20),
+                            selectedIcon: Icon(
+                              Icons.star,
+                              size: 20,
+                              color: colors.primary,
+                            ),
+                            onPressed: services.settings.readOnly
+                                ? null
+                                : () => onSourceStar(sourceId),
+                          ),
                         if (read)
                           const Padding(
                             padding: EdgeInsets.only(left: 8),
@@ -103,9 +269,7 @@ class NoticeCard extends StatelessWidget {
                     ),
                     const SizedBox(height: 8),
                     Text(
-                      analysis.summary.isEmpty
-                          ? '暂无 AI 摘要，点击阅读原文'
-                          : analysis.summary,
+                      analysis.summary.isEmpty ? '暂无 AI 摘要' : analysis.summary,
                       maxLines: 3,
                       overflow: TextOverflow.ellipsis,
                       style: Theme.of(context).textTheme.bodyMedium?.copyWith(
@@ -125,6 +289,8 @@ class NoticeCard extends StatelessWidget {
                             _Badge(text: reason.label),
                         ],
                         _Badge(text: analysis.status),
+                        if ((notice.revision ?? 0) >= 2)
+                          const _Badge(text: '已更新'),
                         if (analysis.deadlines.length > 1)
                           _Badge(text: '${analysis.deadlines.length} 项截止事项'),
                         if (notice.contentType != null)
@@ -152,10 +318,28 @@ class NoticeCard extends StatelessWidget {
                 ),
               ),
             ),
+            if (widget.showTasks && notice.deadlineOccurrences.isNotEmpty)
+              _tasks(context, notice),
             if (footer != null)
               Padding(
                 padding: const EdgeInsets.fromLTRB(8, 0, 8, 4),
-                child: footer,
+                child: widget.showTasks && notice.deadlineOccurrences.isEmpty
+                    ? Row(
+                        children: [
+                          Expanded(child: footer),
+                          const SizedBox(width: 8),
+                          _manualTask(),
+                        ],
+                      )
+                    : footer,
+              )
+            else if (widget.showTasks && notice.deadlineOccurrences.isEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(8, 0, 8, 4),
+                child: Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: _manualTask(),
+                ),
               ),
             if (showActions)
               Padding(
@@ -195,9 +379,10 @@ class NoticeCard extends StatelessWidget {
                             }
                           case 'share':
                             if (context.mounted) {
-                              await services.actions.showShareOptions(
+                              await ShareSheet.show(
                                 context,
-                                notice,
+                                notice: notice,
+                                actions: services.actions,
                               );
                             }
                         }
@@ -252,6 +437,228 @@ class _Badge extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+String _manualTaskType(Notice notice, NoticeAnalysis analysis) {
+  const academic = {
+    'course_selection',
+    'exam',
+    'course_info',
+    'graduation',
+    'research',
+  };
+  final text = [notice.title, ...analysis.actions, notice.coreAction].join(' ');
+  if (RegExp('报名|申请|申报').hasMatch(text)) return '报名与申请';
+  if (notice.categories.any(academic.contains)) return '学业';
+  return notice.categories.contains('campus_event') ? '活动' : '其他';
+}
+
+/// Adds or locates the personal task of one confirmed deadline occurrence.
+/// A new task is only saved after the latest arrangement has been verified.
+class NoticeTaskButton extends StatefulWidget {
+  const NoticeTaskButton({
+    super.key,
+    required this.services,
+    required this.noticeId,
+    this.actionId,
+    this.date,
+    this.time,
+    this.notice,
+    this.onOpenTask,
+    this.compact = false,
+  });
+  final AppServices services;
+  final String noticeId;
+  final String? actionId, date, time;
+
+  /// Required for the manual mode used when no confirmed date exists.
+  final Notice? notice;
+  final ValueChanged<PersonalTask>? onOpenTask;
+  final bool compact;
+
+  @override
+  State<NoticeTaskButton> createState() => _NoticeTaskButtonState();
+}
+
+class _NoticeTaskButtonState extends State<NoticeTaskButton> {
+  PersonalWorkspace? _workspace;
+  PersonalTask? _existing;
+  bool _busy = false;
+
+  PersonalWorkspace get _space => _workspace ??= PersonalWorkspace(
+    widget.services.store,
+    widget.services.settings,
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    final workspace = _space;
+    if (!workspace.active) return;
+    workspace.taskChanges.addListener(_reload);
+    unawaited(_reload());
+  }
+
+  @override
+  void dispose() {
+    _workspace?.taskChanges.removeListener(_reload);
+    super.dispose();
+  }
+
+  PersonalTask? _find(List<PersonalTask> tasks) {
+    final actionId = widget.actionId;
+    for (final task in tasks) {
+      if (actionId != null
+          ? task.actionId == actionId
+          : task.actionId == null && task.noticeId == widget.noticeId) {
+        return task;
+      }
+    }
+    return null;
+  }
+
+  Future<void> _reload() async {
+    final workspace = _workspace;
+    if (workspace == null || !workspace.active) return;
+    try {
+      final tasks = await workspace.tasks();
+      if (!mounted || !workspace.active) return;
+      final found = _find(tasks);
+      if (found?.id != _existing?.id) setState(() => _existing = found);
+    } on Exception {
+      // A failed read never hides the add path; saving re-checks the tasks.
+    } on StateError {
+      // The account switched while reading local tasks.
+    }
+  }
+
+  void _open(PersonalTask task) {
+    final open = widget.onOpenTask;
+    if (open != null) return open(task);
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => PersonalTasksScreen(services: widget.services),
+      ),
+    );
+  }
+
+  Future<void> _addAction(PersonalWorkspace workspace, String actionId) async {
+    final api = ScheduleApi(widget.services.repository);
+    List<ScheduleSession> sessions;
+    try {
+      sessions = await api.forNotice(widget.noticeId);
+    } on Exception {
+      if (mounted) {
+        showMessage(context, '无法核对最新安排，请检查网络后重试。', error: true);
+      }
+      return;
+    }
+    if (!mounted) return;
+    final session = sessions
+        .where(
+          (item) =>
+              item.noticeId == widget.noticeId &&
+              item.status == 'active' &&
+              item.action(actionId) != null,
+        )
+        .firstOrNull;
+    final action = session?.action(actionId);
+    if (session == null ||
+        action == null ||
+        !scheduleActionable(action) ||
+        action.date != widget.date ||
+        action.time != (widget.time ?? '')) {
+      showMessage(context, '安排已变更或待核对，请查看通知原文后再加入。');
+      return;
+    }
+    await createActionTask(
+      context,
+      widget.services,
+      session,
+      action,
+      notice: widget.notice,
+    );
+    await _reload();
+  }
+
+  Future<void> _addManual(PersonalWorkspace workspace) async {
+    final notice = widget.notice;
+    if (notice == null) return;
+    final analysis = NoticeAnalysis(notice);
+    final task = PersonalTask(
+      noticeId: notice.id,
+      source: notice.source,
+      title: notice.title,
+      type: _manualTaskType(notice, analysis),
+      materials: [
+        for (final text in analysis.materials) (text: text, checked: false),
+      ],
+    );
+    await workspace.changeTask(task, create: true);
+    if (!mounted) return;
+    setState(() => _existing = task);
+    _open(task);
+  }
+
+  Future<void> _pressed() async {
+    if (_busy) return;
+    final workspace = _space;
+    if (!workspace.active) {
+      showMessage(context, '账号状态未确认，暂不能保存本机事项。', error: true);
+      return;
+    }
+    setState(() => _busy = true);
+    try {
+      final existing = _find(await workspace.tasks());
+      if (!mounted) return;
+      if (existing != null) {
+        setState(() => _existing = existing);
+        _open(existing);
+        return;
+      }
+      final actionId = widget.actionId;
+      if (actionId != null) {
+        await _addAction(workspace, actionId);
+      } else {
+        await _addManual(workspace);
+      }
+    } on StateError catch (error) {
+      if (mounted) showMessage(context, error.message, error: true);
+    } on Exception {
+      if (mounted) {
+        showMessage(context, '无法保存待办，请稍后重试。', error: true);
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final label = _existing != null
+        ? '查看已有待办'
+        : widget.actionId != null
+        ? '加入待办'
+        : '手动加入待办';
+    if (widget.compact) {
+      // The action row of a home card has no room for a label next to the
+      // quick actions, so the state moves into the icon and its tooltip.
+      return IconButton(
+        constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+        tooltip: label,
+        isSelected: _existing != null,
+        icon: const Icon(Icons.playlist_add),
+        selectedIcon: const Icon(Icons.playlist_add_check),
+        onPressed: _busy ? null : _pressed,
+      );
+    }
+    return TextButton.icon(
+      style: TextButton.styleFrom(minimumSize: const Size(88, 44)),
+      onPressed: _busy ? null : _pressed,
+      icon: const Icon(Icons.playlist_add, size: 18),
+      label: Text(label),
     );
   }
 }

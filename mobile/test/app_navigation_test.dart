@@ -43,7 +43,7 @@ const _linkMethods = MethodChannel('com.llfbandit.app_links/messages');
 const _linkEvents = MethodChannel('com.llfbandit.app_links/events');
 const _launchLink = '$defaultWebBase/#/detail/launch-notice';
 const _detailTitle = '直达的校园通知';
-final _welcome = find.text('欢迎使用 NotifAI', skipOffstage: false);
+final _welcome = find.text('设置订阅', skipOffstage: false);
 
 void main() {
   late AppServices services;
@@ -75,6 +75,15 @@ void main() {
     );
     final client = MockClient((request) async {
       if (respond?.call(request) case final response?) return response;
+      // The detail page looks for related notices in the background; a notice
+      // without related records answers 404 and the section stays hidden.
+      if (request.url.path.startsWith('/api/discovery/related/')) {
+        return http.Response(
+          '{}',
+          404,
+          headers: {'content-type': 'application/json'},
+        );
+      }
       final Object body = switch (request.url.path) {
         '/api/notices/launch-notice' => notice.toJson(),
         '/api/sources' => sources,
@@ -503,7 +512,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('高级搜索'));
     await tester.pumpAndSettle();
-    expect(find.text('分类目录暂未更新，仍可按来源筛选。'), findsOneWidget);
+    expect(find.text('分类更新失败，仍可按来源筛选。'), findsOneWidget);
     final source = find.widgetWithText(DropdownButtonFormField<String>, '来源');
     await tester.tap(source);
     await tester.pumpAndSettle();
@@ -513,7 +522,7 @@ void main() {
     failedPath = '/api/sources';
     await tester.tap(find.text('重试'));
     await tester.pumpAndSettle();
-    expect(find.text('来源目录暂未更新，仍可按分类筛选。'), findsOneWidget);
+    expect(find.text('来源更新失败，仍可按分类筛选。'), findsOneWidget);
     expect(find.text('本科招生网'), findsOneWidget);
     expect(
       find.widgetWithText(FilterChip, categoryNames['research']!),
@@ -531,6 +540,7 @@ void main() {
       source: '教务处',
       publishDate: null,
       deadline: date,
+      occurrenceId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
     );
     final item = Notice(
       id: 'public',
@@ -752,12 +762,12 @@ void main() {
     for (final (tab, content) in [
       ('日历', '月视图'),
       ('收藏', '还没有收藏'),
-      ('我的', '你的校园信息工作台'),
+      ('我的', '通知概览'),
     ]) {
       await tester.tap(find.text(tab));
       await tester.pumpAndSettle();
       expect(find.text(content), findsOneWidget);
-      expect(find.text('欢迎使用 NotifAI'), findsNothing);
+      expect(find.text('设置订阅'), findsNothing);
     }
 
     await tester.tap(find.text('首页'));
@@ -786,7 +796,7 @@ void main() {
     expect(find.text('搜索通知'), findsOneWidget);
     await tester.tap(find.text('我的'));
     await tester.pumpAndSettle();
-    final restart = find.text('重新进行身份引导');
+    final restart = find.text('重新设置身份与订阅');
     await tester.ensureVisible(restart);
     await tester.tap(restart);
     await tester.pumpAndSettle();
@@ -866,7 +876,7 @@ void main() {
       await desktopInbox(tester, ['share:$_launchLink']);
       expect(find.text(_detailTitle), findsOneWidget);
       expect(find.textContaining('本地详情缓存'), findsOneWidget);
-      expect(find.textContaining('加载通知详情失败'), findsOneWidget);
+      expect(find.textContaining('详情更新失败，仍显示上次内容。'), findsOneWidget);
       expect(_welcome, findsNothing);
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
@@ -879,7 +889,7 @@ void main() {
       services.reminders.openedNotice.value = 'launch-notice';
       await tester.pumpAndSettle();
       expect(find.text(_detailTitle), findsOneWidget);
-      expect(find.textContaining('加载通知详情失败'), findsNothing);
+      expect(find.textContaining('详情更新失败，仍显示上次内容。'), findsNothing);
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
       expect(find.byTooltip('下一周'), findsOneWidget);
@@ -1017,7 +1027,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(_welcome, findsOneWidget);
-    expect(find.text('无法识别或不可信的通知链接'), findsNothing);
+    expect(find.text('无法打开此通知链接。'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -1034,7 +1044,7 @@ void main() {
     });
     await start(tester, handleAppLinks: true);
     expect(_welcome, findsOneWidget);
-    expect(find.text('无法识别或不可信的通知链接'), findsNothing);
+    expect(find.text('无法打开此通知链接。'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -1063,11 +1073,11 @@ void main() {
     expect(tester.binding.hasScheduledFrame, isTrue);
     await tester.pumpAndSettle();
     expect(find.text(_detailTitle), findsOneWidget);
-    expect(find.text('欢迎使用 NotifAI'), findsNothing);
+    expect(find.text('设置订阅'), findsNothing);
 
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(find.text('月视图'), findsOneWidget);
-    expect(find.text('欢迎使用 NotifAI'), findsNothing);
+    expect(find.text('设置订阅'), findsNothing);
   });
 }

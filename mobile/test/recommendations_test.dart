@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -8,7 +9,9 @@ import 'package:notifai_mobile/data/account_api.dart';
 import 'package:notifai_mobile/data/local_store.dart';
 import 'package:notifai_mobile/data/models.dart';
 import 'package:notifai_mobile/state/account.dart';
+import 'package:notifai_mobile/state/recommendations.dart';
 import 'package:notifai_mobile/state/user_settings.dart';
+import 'package:notifai_mobile/ui/recommendations.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 const _id = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
@@ -264,6 +267,10 @@ void main() {
       (await load([stage])).items.single.deadlineOccurrences.single.label,
       '报名',
     );
+    final midnight = (await load([
+      {...stage, 'time': '24:00', 'sessionId': 'b' * 32, 'before': false},
+    ])).items.single.deadlineOccurrences.single;
+    expect(midnight.instant, DateTime.utc(2028, 2, 29, 16));
     for (final bad in [
       null,
       [stage, stage],
@@ -271,7 +278,7 @@ void main() {
         {...stage, 'private': true},
       ],
       [
-        {...stage, 'time': '24:00'},
+        {...stage, 'time': '24:01'},
       ],
       [
         {...stage, 'date': '2028-02-30'},
@@ -576,6 +583,7 @@ void main() {
       expect(rec.isDismissedForFeed('a'), isTrue);
       await rec.setEnabled(false);
       expect(rec.settingsError, isNotNull);
+      expect(rec.revokePending, isTrue);
       expect(rec.items, isEmpty);
       expect(rec.interest('a'), isNull);
       available = false;
@@ -585,12 +593,97 @@ void main() {
         enabled: true,
         generation: _generation,
       ));
-      expect(rec.settingsError, isNull);
+      // A pending opt-out stays pending while the server still says enabled.
+      expect(rec.revokePending, isTrue);
+      expect(rec.settingsError, contains('仍处于开启状态'));
       expect(rec.enabled, isFalse);
       expect(rec.items, isEmpty);
       expect(rec.interest('a'), isNull);
     },
   );
+
+  test('云端偏好不可用时仍可撤回授权，且不提供开启', () async {
+    var changes = 0;
+    handle = (request) => switch (request.url.path) {
+      _settings when request.method == 'PUT' => () {
+        changes++;
+        return _preferences(false, available: false);
+      }(),
+      _settings => _preferences(true, available: false),
+      _ => throw StateError('Unexpected request: ${request.url.path}'),
+    };
+    await account.signIn('tester', 'password');
+    final rec = account.recommendations;
+    await rec.loadSettings();
+    expect(rec.preferences, (
+      available: false,
+      enabled: true,
+      generation: _generation,
+    ));
+    expect(rec.enabled, isFalse);
+
+    await rec.setEnabled(true);
+    expect(changes, 0);
+    expect(rec.preferences!.enabled, isTrue);
+
+    await rec.setEnabled(false);
+    expect(changes, 1);
+    expect(rec.preferences, (
+      available: false,
+      enabled: false,
+      generation: _generation,
+    ));
+    expect(rec.settingsError, isNull);
+    expect(rec.revokePending, isFalse);
+    expect(rec.enabled, isFalse);
+  });
+
+  test('关闭失败后重新核实仍为开启时继续暂停，并可重试关闭', () async {
+    var failing = true;
+    var writes = 0;
+    handle = (request) => switch (request.url.path) {
+      _settings when request.method == 'PUT' => () {
+        writes++;
+        return failing
+            ? _json({'detail': 'ACCOUNT_STORAGE_UNAVAILABLE'}, status: 503)
+            : _preferences(false);
+      }(),
+      _settings => _preferences(true),
+      _items => _candidates('a'),
+      _ => throw StateError('Unexpected request: ${request.url.path}'),
+    };
+    await account.signIn('tester', 'password');
+    final rec = account.recommendations;
+    await rec.refreshRecommendations();
+    expect(rec.items.single.id, 'a');
+
+    await rec.setEnabled(false);
+    expect(writes, 1);
+    expect(rec.revokePending, isTrue);
+    expect(rec.preferences!.enabled, isTrue);
+    expect(rec.settingsError, contains('仍处于开启状态'));
+    expect(rec.enabled, isFalse);
+    expect(rec.items, isEmpty);
+
+    // Neither a re-read nor a refresh may resume recommendations.
+    await rec.loadSettings(force: true);
+    await rec.refreshRecommendations();
+    expect(rec.revokePending, isTrue);
+    expect(rec.enabled, isFalse);
+    expect(rec.items, isEmpty);
+    expect(writes, 1);
+
+    failing = false;
+    await rec.setEnabled(false);
+    expect(writes, 2);
+    expect(rec.revokePending, isFalse);
+    expect(rec.settingsError, isNull);
+    expect(rec.preferences, (
+      available: true,
+      enabled: false,
+      generation: _generation,
+    ));
+  });
 
   test(
     'late responses after logout cannot affect a subsequent account',
@@ -825,6 +918,111 @@ void main() {
     remoteEnabled = false;
     await rec.refreshRecommendations();
     expect(rec.items, isEmpty);
+  });
+
+  Future<RecommendationController> mountSettings(WidgetTester tester) async {
+    final rec = RecommendationController(
+      api,
+      settings: userSettings,
+      onIdentityFailure: (_, _) {},
+    );
+    addTearDown(rec.dispose);
+    rec.updateSession((userId: _id, token: _token));
+    // Account requests only settle in a real async zone.
+    await tester.runAsync(rec.loadSettings);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: RecommendationSettingsSection(controller: rec),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    return rec;
+  }
+
+  Future<void> settleSettings(
+    WidgetTester tester,
+    RecommendationController rec,
+  ) async {
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    await tester.runAsync(() async {
+      for (var i = 0; i < 200 && rec.settingsBusy; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+    });
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+  }
+
+  testWidgets('云端偏好不可用时仍可从开关撤回授权', (tester) async {
+    var changes = 0;
+    handle = (request) => switch (request.url.path) {
+      _settings when request.method == 'PUT' => () {
+        changes++;
+        return _preferences(false, available: false);
+      }(),
+      _settings => _preferences(true, available: false),
+      _ => throw StateError('Unexpected request: ${request.url.path}'),
+    };
+    final rec = await mountSettings(tester);
+    expect(find.text('个性化推荐暂不可用；仍可关闭并清除兴趣反馈。'), findsOneWidget);
+    expect(find.text('只推荐订阅范围内的通知'), findsNothing);
+
+    await tester.tap(find.text('个性化通知推荐'));
+    await tester.pumpAndSettle();
+    expect(find.text('关闭个性化推荐？'), findsOneWidget);
+    await tester.tap(find.text('确认关闭'));
+    await settleSettings(tester, rec);
+
+    expect(changes, 1);
+    expect(rec.preferences!.enabled, isFalse);
+    expect(find.text('重试关闭'), findsNothing);
+  });
+
+  testWidgets('关闭失败后重新核实仍为开启时暂停展示并提供重试关闭', (tester) async {
+    var failing = true;
+    var writes = 0;
+    handle = (request) => switch (request.url.path) {
+      _settings when request.method == 'PUT' => () {
+        writes++;
+        return failing
+            ? _json({'detail': 'ACCOUNT_STORAGE_UNAVAILABLE'}, status: 503)
+            : _preferences(false);
+      }(),
+      _settings => _preferences(true),
+      _items => _candidates('a'),
+      _ => throw StateError('Unexpected request: ${request.url.path}'),
+    };
+    final rec = await mountSettings(tester);
+    await tester.runAsync(rec.loadRecommendations);
+    expect(rec.items, isNotEmpty);
+
+    await tester.tap(find.text('个性化通知推荐'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('确认关闭'));
+    await settleSettings(tester, rec);
+
+    expect(writes, 1);
+    expect(rec.enabled, isFalse);
+    expect(rec.items, isEmpty);
+    expect(find.textContaining('推荐仍处于开启状态'), findsOneWidget);
+    expect(find.text('重试关闭'), findsOneWidget);
+    expect(find.text('只推荐订阅范围内的通知'), findsNothing);
+
+    failing = false;
+    await tester.tap(find.text('重试关闭'));
+    await settleSettings(tester, rec);
+
+    expect(writes, 2);
+    expect(rec.revokePending, isFalse);
+    expect(rec.settingsError, isNull);
+    expect(find.text('重试关闭'), findsNothing);
   });
 
   test('an active account mismatch retires secure storage and prevents new recommendation requests', () async {

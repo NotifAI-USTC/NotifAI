@@ -6,6 +6,8 @@ import 'package:flutter/material.dart';
 import '../app.dart';
 import '../data/models.dart';
 import '../data/notice_repository.dart';
+import '../data/personal_workspace.dart';
+import '../features/personal_tasks.dart';
 import '../state/notice_feed.dart';
 import '../ui/common.dart';
 import '../ui/deadline_notice_bar.dart';
@@ -13,22 +15,44 @@ import '../ui/harmony_design.dart';
 import '../ui/home_notice_card.dart';
 
 class FeedScreen extends StatefulWidget {
-  const FeedScreen({super.key, required this.services});
+  const FeedScreen({
+    super.key,
+    required this.services,
+    this.todayOccurrenceIds = const {},
+    this.openTask,
+  });
+  final Set<String> todayOccurrenceIds;
   final AppServices services;
+
+  /// Opens one personal item. Defaults to the personal task list.
+  final Future<void> Function(BuildContext, PersonalTask)? openTask;
   @override
   State<FeedScreen> createState() => _FeedScreenState();
 }
 
 class _FeedScreenState extends State<FeedScreen> {
   late final NoticeFeed feed;
+
+  /// One listener for every profile generation: the notifier belongs to the
+  /// store, while each read must bind to the profile that is active now.
+  late final Listenable _taskChanges = PersonalWorkspace(
+    widget.services.store,
+    widget.services.settings,
+  ).taskChanges;
   final _search = TextEditingController();
   final _scroll = ScrollController();
-  Timer? _debounce;
+  Timer? _debounce, _clockTimer;
+  static const _ddlPageSize = 10;
   List<DeadlineEntry> _deadlines = [];
-  bool _ddlFailed = false;
+  bool _ddlFailed = false, _ddlMore = false, _ddlIncomplete = false;
+  int _ddlPage = 0;
   Future<void>? _ddlRequest;
   int _ddlGeneration = 0;
   String _sourceKey = '';
+  List<PersonalTask> _tasks = const [];
+  String? _taskError;
+  int _taskGeneration = 0;
+  int? _taskProfile;
 
   @override
   void initState() {
@@ -40,9 +64,76 @@ class _FeedScreenState extends State<FeedScreen> {
     );
     _scroll.addListener(_loadNearEnd);
     widget.services.settings.addListener(_settingsChanged);
+    _taskChanges.addListener(_reloadTasks);
+    _taskProfile = widget.services.settings.profileVersion;
     unawaited(feed.refresh(useCache: true));
     unawaited(_loadOverview());
     unawaited(_loadSourceCatalog());
+    unawaited(_loadTasks());
+    _scheduleClock();
+  }
+
+  Future<void> _loadTasks() {
+    final workspace = PersonalWorkspace(
+      widget.services.store,
+      widget.services.settings,
+    );
+    if (!workspace.active) return Future<void>.value();
+    final sequence = ++_taskGeneration;
+    return workspace.tasks().then(
+      (tasks) {
+        if (!mounted || sequence != _taskGeneration || !workspace.active) {
+          return;
+        }
+        setState(() {
+          _tasks = tasks;
+          _taskError = null;
+        });
+      },
+      onError: (Object _) {
+        if (!mounted || sequence != _taskGeneration) return;
+        setState(() => _taskError = '读取个人待办失败');
+      },
+    );
+  }
+
+  void _reloadTasks() {
+    if (!mounted) return;
+    unawaited(_loadTasks());
+  }
+
+  void _openTask(PersonalTask task) {
+    final open = widget.openTask;
+    if (open != null) {
+      unawaited(open(context, task));
+      return;
+    }
+    _openTasks();
+  }
+
+  void _openTasks() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => PersonalTasksScreen(services: widget.services),
+      ),
+    );
+  }
+
+  void _scheduleClock() {
+    final now = DateTime.now();
+    final day = DeadlineWindow(now).today;
+    _clockTimer = Timer(
+      Duration(milliseconds: 60000 - now.millisecondsSinceEpoch % 60000),
+      () {
+        if (DeadlineWindow(DateTime.now()).today != day) {
+          unawaited(_loadOverview());
+        } else if (feed.isBrowsingDefault && _deadlines.isNotEmpty) {
+          setState(() {});
+        }
+        unawaited(feed.updateDeadlineClock());
+        _scheduleClock();
+      },
+    );
   }
 
   void _loadNearEnd() {
@@ -55,11 +146,15 @@ class _FeedScreenState extends State<FeedScreen> {
   }
 
   void _settingsChanged() {
-    if (jsonEncode(feed.subscribedSources) != _sourceKey) {
+    if (_overviewKey(feed.subscribedSources) != _sourceKey) {
       unawaited(_loadOverview());
       if (widget.services.repository.liveSourceNames == null) {
         unawaited(_loadSourceCatalog());
       }
+    }
+    if (_taskProfile != widget.services.settings.profileVersion) {
+      _taskProfile = widget.services.settings.profileVersion;
+      unawaited(_loadTasks());
     }
   }
 
@@ -75,48 +170,65 @@ class _FeedScreenState extends State<FeedScreen> {
     await Future.wait([feed.refresh(useCache: true), _loadOverview()]);
   }
 
-  Future<void> _loadOverview() {
+  String _overviewKey(List<String>? sources) => jsonEncode([
+    sources,
+    if (sources != null)
+      for (final name in sources)
+        widget.services.repository.liveSourceIds[name],
+  ]);
+
+  Future<void> _loadOverview({bool more = false}) {
     final sources = feed.subscribedSources;
-    final key = jsonEncode(sources);
+    final key = _overviewKey(sources);
     final pending = _ddlRequest;
     if (key == _sourceKey && pending != null) return pending;
-    _sourceKey = key;
+    if (key != _sourceKey) {
+      _sourceKey = key;
+      _deadlines = [];
+      _ddlPage = 0;
+      _ddlMore = _ddlIncomplete = false;
+    }
     final sequence = ++_ddlGeneration;
-    final request = _fetchOverview(sources, sequence).whenComplete(() {
-      if (sequence == _ddlGeneration) _ddlRequest = null;
+    final page = more ? _ddlPage + 1 : 1;
+    final request = _fetchOverview(sources, sequence, page).whenComplete(() {
+      if (mounted && sequence == _ddlGeneration) {
+        setState(() => _ddlRequest = null);
+      }
     });
-    _ddlRequest = request;
+    setState(() {
+      _ddlFailed = false;
+      _ddlRequest = request;
+    });
     return request;
   }
 
-  Future<void> _fetchOverview(List<String>? sources, int sequence) async {
-    if (_ddlFailed) setState(() => _ddlFailed = false);
-    if (sources?.isEmpty == true) {
-      setState(() {
-        _deadlines = [];
-      });
-      return;
-    }
+  Future<void> _fetchOverview(
+    List<String>? sources,
+    int sequence,
+    int page,
+  ) async {
+    if (sources?.isEmpty == true) return;
     final repository = widget.services.repository;
+    final ids = [
+      if (sources != null)
+        for (final name in sources) ?repository.liveSourceIds[name],
+    ];
+    final useIds = ids.isNotEmpty && ids.length == sources?.length;
     try {
-      final entries = await repository.deadlines(
-        days: 3,
-        sources: sources ?? const [],
-        sourceIds: [
-          if (sources != null)
-            for (final name in sources) ?repository.liveSourceIds[name],
-        ],
-        pageSize: 10,
+      final result = await repository.deadlines(
+        days: 7,
+        sources: useIds ? const [] : sources ?? const [],
+        sourceIds: useIds ? ids : const [],
+        page: page,
+        pageSize: _ddlPageSize,
       );
-      if (mounted && sequence == _ddlGeneration) {
-        setState(() {
-          _deadlines = entries;
-        });
-      }
+      if (!mounted || sequence != _ddlGeneration) return;
+      _deadlines = page == 1 ? result.items : [..._deadlines, ...result.items];
+      _ddlPage = page;
+      _ddlMore = page * _ddlPageSize < result.total;
+      _ddlIncomplete = result.incomplete || (page > 1 && _ddlIncomplete);
     } on Exception {
-      if (mounted && sequence == _ddlGeneration) {
-        setState(() => _ddlFailed = true);
-      }
+      if (mounted && sequence == _ddlGeneration) _ddlFailed = true;
     }
   }
 
@@ -128,8 +240,11 @@ class _FeedScreenState extends State<FeedScreen> {
   @override
   void dispose() {
     _ddlGeneration++;
+    _taskGeneration++;
     _debounce?.cancel();
+    _clockTimer?.cancel();
     widget.services.settings.removeListener(_settingsChanged);
+    _taskChanges.removeListener(_reloadTasks);
     feed.dispose();
     _search.dispose();
     _scroll.dispose();
@@ -149,9 +264,10 @@ class _FeedScreenState extends State<FeedScreen> {
                 allSources:
                     feed.scope != FeedScope.following ||
                     feed.subscribedSources != null ||
-                    widget.services.settings.value.categoryMode == 'custom',
+                    widget.services.settings.visibleCategoryMode == 'custom',
               ),
           keyword: _search.text,
+          readFilter: feed.readFilter,
         ),
       ),
     );
@@ -186,6 +302,44 @@ class _FeedScreenState extends State<FeedScreen> {
     ),
   );
 
+  Widget _quickFilters() => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+    child: Wrap(
+      spacing: 8,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        for (final filter in FeedQuickFilter.values)
+          FilterChip(
+            label: Text(switch (filter) {
+              FeedQuickFilter.unread => '未读',
+              FeedQuickFilter.sourceStars => '星标来源',
+              FeedQuickFilter.updated => '已更新',
+              FeedQuickFilter.upcoming => '7 天内截止',
+            }),
+            selected: feed.selected(filter),
+            materialTapTargetSize: MaterialTapTargetSize.padded,
+            visualDensity: VisualDensity.standard,
+            onSelected:
+                filter == FeedQuickFilter.upcoming &&
+                    feed.filters?.hasDeadline == false
+                ? null
+                : (_) {
+                    unawaited(feed.toggleQuickFilter(filter));
+                    _scrollToTop();
+                  },
+          ),
+        if (feed.hasQuickFilters ||
+            feed.filters != null ||
+            feed.keyword.isNotEmpty)
+          TextButton.icon(
+            onPressed: () => _switch(feed.scope),
+            icon: const Icon(Icons.close),
+            label: const Text('清除筛选'),
+          ),
+      ],
+    ),
+  );
+
   Widget _filterSummary() {
     final p = widget.services.settings.value;
     final f = feed.filters;
@@ -196,20 +350,20 @@ class _FeedScreenState extends State<FeedScreen> {
             ? widget.services.recommendations!.strict
                   ? '仅推荐订阅范围内的通知'
                   : '根据兴趣推荐，可包含未关注的来源'
-            : '发现仅在登录并开启个性化通知推荐后可用。',
-      if (feed.ignoringHidden) '已临时清除筛选和关键词屏蔽，切换栏目即可恢复',
+            : '登录后，在“我的”开启个性化通知推荐。',
+      if (feed.ignoringHidden) '已暂停筛选和关键词屏蔽，切换栏目后恢复',
       if (query.source != null)
         query.source!
       else if (query.sources.isNotEmpty)
         '关注 ${query.sources.length} 个来源'
       else if (f?.allSources == true || feed.scope == FeedScope.all)
-        '跨订阅搜索全部通知',
+        '全部来源',
       if (query.categories.isNotEmpty)
         '${query.categories.map((key) => categoryNames[key]).join('、')}${query.includeUnanalyzed ? '（含未分类）' : ''}',
       if (query.contentType != null) contentTypeNames[query.contentType]!,
       if (query.dateFrom != null) '${query.dateFrom} 至 ${query.dateTo}',
-      if (query.hasDeadline != null) query.hasDeadline! ? '有截止日期' : '无截止日期',
-      if (f?.isRead != null) f!.isRead! ? '已读' : '未读',
+      if (f?.hasDeadline != null) f!.hasDeadline! ? '有截止日期' : '无截止日期',
+      if (feed.readFilter == true) '已读',
       if (f?.isStarred != null) f!.isStarred! ? '已收藏' : '未收藏',
       if (f != null && f.tags.isNotEmpty) '任一标签：${f.tags.join('、')}',
       if (query.synonyms) '含同义词',
@@ -229,12 +383,13 @@ class _FeedScreenState extends State<FeedScreen> {
               style: Theme.of(context).textTheme.bodyMedium,
             ),
           ),
-          if (!feed.discovering)
+          if (!feed.discovering &&
+              (feed.ignoringHidden || p.blacklistKeywords.isNotEmpty))
             TextButton(
               onPressed: () => feed.ignoringHidden
                   ? _switch(FeedScope.following)
                   : _switch(FeedScope.all, clear: true),
-              child: Text(feed.ignoringHidden ? '恢复关注' : '临时清除'),
+              child: Text(feed.ignoringHidden ? '恢复关注' : '暂停屏蔽'),
             ),
         ],
       ),
@@ -259,7 +414,9 @@ class _FeedScreenState extends State<FeedScreen> {
                 Padding(
                   padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
                   child: Text(
-                    '${field ?? '关键词'}命中${snippet == null ? '' : '：$snippet'}',
+                    snippet == null
+                        ? '匹配${field ?? '关键词'}'
+                        : '${field ?? '匹配内容'}：$snippet',
                     style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                       color: Theme.of(context).colorScheme.primary,
                     ),
@@ -413,11 +570,40 @@ class _FeedScreenState extends State<FeedScreen> {
                         physics: const AlwaysScrollableScrollPhysics(),
                         slivers: [
                           SliverToBoxAdapter(child: _scopes()),
+                          SliverToBoxAdapter(child: _quickFilters()),
                           SliverToBoxAdapter(child: _filterSummary()),
+                          if (feed.isBrowsingDefault)
+                            SliverToBoxAdapter(
+                              child: HomeTodayCard(
+                                services: widget.services,
+                                tasks: _tasks,
+                                error: _taskError,
+                                onRetry: _loadTasks,
+                                onOpenTask: _openTask,
+                                onOpenTasks: _openTasks,
+                              ),
+                            ),
                           if (feed.isBrowsingDefault)
                             SliverToBoxAdapter(
                               child: DeadlineNoticeBar(
                                 notices: deadlines,
+                                todayOccurrenceIds: {
+                                  ...widget.todayOccurrenceIds,
+                                  ...todayTaskOccurrenceIds(
+                                    _tasks,
+                                    DateTime.now(),
+                                  ),
+                                },
+                                starredSources:
+                                    widget.services.settings.starredSources,
+                                services: widget.services,
+                                onOpenTask: _openTask,
+                                incomplete: _ddlIncomplete,
+                                loading: _ddlRequest != null,
+                                onLoadMore: _ddlMore
+                                    ? () => _loadOverview(more: true)
+                                    : null,
+                                onRefresh: _loadOverview,
                                 onOpen: (id) => openNoticeDetail(
                                   context,
                                   widget.services,
@@ -479,7 +665,7 @@ class _FeedScreenState extends State<FeedScreen> {
                               child: Padding(
                                 padding: const EdgeInsets.all(16),
                                 child: Text(
-                                  '已安全跳过 ${feed.invalidItemCount} 条格式异常通知。',
+                                  '有 ${feed.invalidItemCount} 条通知无法显示。',
                                 ),
                               ),
                             ),
@@ -531,17 +717,17 @@ class _FeedScreenState extends State<FeedScreen> {
                             SliverToBoxAdapter(
                               child: EmptyNotice(
                                 icon: Icons.inbox_outlined,
-                                title: feed.finished
-                                    ? '没有匹配的通知'
-                                    : '已扫描的数据暂无匹配项',
-                                message: feed.discovering
+                                title: feed.finished ? '没有匹配的通知' : '暂未找到匹配的通知',
+                                message: feed.emptySourceStars
+                                    ? '还没有星标来源，点击通知来源旁的星标即可添加。'
+                                    : feed.discovering
                                     ? '可切换到全部，按时间浏览公开通知。'
                                     : feed.emptySubscription
-                                    ? '已订阅的来源当前均不可用，可在订阅管理中调整。'
+                                    ? '订阅的来源暂不可用，请到“订阅管理”调整。'
                                     : !feed.finished
-                                    ? '本地筛选可能需要继续读取后续页面。'
+                                    ? '可以继续查找。'
                                     : feed.isBrowsingDefault
-                                    ? '首页刷新时隐藏已读通知，你仍可以搜索或在已读历史中查看。'
+                                    ? '已读通知可通过搜索或“我的 → 已读通知”查看。'
                                     : '试试调整来源、分类或关键词。',
                               ),
                             ),
@@ -556,7 +742,7 @@ class _FeedScreenState extends State<FeedScreen> {
                                     onPressed: feed.loadMore,
                                     icon: const Icon(Icons.expand_more),
                                     label: Text(
-                                      feed.scanPaused ? '继续查找匹配通知' : '加载更多',
+                                      feed.scanPaused ? '继续查找' : '加载更多',
                                     ),
                                   ),
                                 ),
@@ -591,9 +777,11 @@ class _FilterScreen extends StatefulWidget {
     required this.services,
     required this.filters,
     required this.keyword,
+    required this.readFilter,
   });
   final AppServices services;
   final FeedFilters filters;
+  final bool? readFilter;
   final String keyword;
   @override
   State<_FilterScreen> createState() => _FilterScreenState();
@@ -616,7 +804,7 @@ class _FilterScreenState extends State<_FilterScreen> {
       _type = widget.filters.contentType;
   late final Set<String> _categories = widget.filters.categories.toSet();
   late bool? _deadline = widget.filters.hasDeadline,
-      _read = widget.filters.isRead,
+      _read = widget.readFilter,
       _starred = widget.filters.isStarred;
   late String? _from = widget.filters.dateFrom, _to = widget.filters.dateTo;
   List<SourceItem> _sources = [];
@@ -838,9 +1026,9 @@ class _FilterScreenState extends State<_FilterScreen> {
     setState(() {
       _loading = false;
       _error = switch ((sourcesFailed, categoriesFailed)) {
-        (true, true) => '来源和分类目录暂未更新，仍可使用已加载的筛选项。',
-        (true, false) => '来源目录暂未更新，仍可按分类筛选。',
-        (false, true) => '分类目录暂未更新，仍可按来源筛选。',
+        (true, true) => '来源和分类更新失败，可继续使用已有选项。',
+        (true, false) => '来源更新失败，仍可按分类筛选。',
+        (false, true) => '分类更新失败，仍可按来源筛选。',
         (false, false) => null,
       };
     });
@@ -942,7 +1130,7 @@ class _FilterScreenState extends State<_FilterScreen> {
                     _keywordField(),
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
-                      title: const Text('搜索全部通知（跨订阅）'),
+                      title: const Text('搜索全部来源'),
                       value: _allSources,
                       onChanged: (value) => setState(() {
                         _allSources = value;
@@ -1002,7 +1190,7 @@ class _FilterScreenState extends State<_FilterScreen> {
                       '通知分类',
                       style: Theme.of(context).textTheme.titleMedium,
                     ),
-                    const Text('多选为“或”；不选表示全部，临时覆盖长期分类偏好。'),
+                    const Text('匹配任一所选分类。不选时沿用当前范围的分类设置。'),
                     const SizedBox(height: 8),
                     Wrap(
                       spacing: 8,
@@ -1061,11 +1249,7 @@ class _FilterScreenState extends State<_FilterScreen> {
                             ),
                     ),
                     const SizedBox(height: 16),
-                    _triState(
-                      '具有截止日期',
-                      _deadline,
-                      (value) => _deadline = value,
-                    ),
+                    _triState('有截止日期', _deadline, (value) => _deadline = value),
                     const SizedBox(height: 16),
                     _triState('已读', _read, (value) => _read = value),
                     const SizedBox(height: 16),

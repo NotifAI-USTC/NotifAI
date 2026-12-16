@@ -34,6 +34,64 @@ void main() {
     BEGIN SELECT RAISE(ABORT, 'durable write denied'); END
   ''');
 
+  test('来源星标按稳定 ID 独立保存，切换游客和不同账号不会互串或同步', () async {
+    const guest = 'partner:official:campus:bulletin';
+    await settings.toggleSourceStar(guest);
+    await settings.favorite('one', 'default');
+    final restored = UserSettings(store);
+    addTearDown(restored.dispose);
+    await restored.initialize();
+    expect(restored.starredSources, {guest});
+    expect(restored.exportBackup(), isNot(contains(guest)));
+    await restored.switchProfile(account: true, accountId: 'a');
+    expect(restored.starredSources, isEmpty);
+    final before = restored.value.toJson();
+    await Future.wait([
+      restored.toggleSourceStar('source.a'),
+      restored.toggleSourceStar('source.b'),
+    ]);
+    expect(restored.value.toJson(), before);
+    await restored.replaceCloud(UserPreferences.defaults());
+    expect(restored.starredSources, {'source.a', 'source.b'});
+    await restored.switchProfile(account: true, accountId: 'b');
+    expect(restored.starredSources, isEmpty);
+    await restored.toggleSourceStar('other');
+    await restored.switchProfile(account: true, accountId: 'a');
+    expect(restored.starredSources, {'source.a', 'source.b'});
+    await restored.toggleSourceStar('source.b');
+    await restored.switchProfile(account: false);
+    expect(restored.starredSources, {guest});
+    expect(restored.value.starredIds, ['one']);
+    await restored.switchProfile(account: true, accountId: 'a');
+    expect(restored.starredSources, {'source.a'});
+  });
+
+  test('来源星标上限 500，满额可取消，拒绝非法 ID，保存失败不改状态', () async {
+    await store.write(
+      'source-stars.v1:guest',
+      List.generate(499, (i) => 's-$i'),
+    );
+    await settings.switchProfile(account: false);
+    await settings.toggleSourceStar('last');
+    await expectLater(
+      settings.toggleSourceStar('overflow'),
+      throwsFormatException,
+    );
+    expect(settings.error, contains('500'));
+    expect(settings.starredSources, hasLength(500));
+    await settings.toggleSourceStar('last');
+    await expectLater(
+      settings.toggleSourceStar('bad/id'),
+      throwsFormatException,
+    );
+    await settings.toggleSourceStar('new');
+    expect(settings.starredSources, contains('new'));
+    await rejectWritesFor('source-stars.v1:guest');
+    await expectLater(settings.toggleSourceStar('new'), throwsA(anything));
+    expect(settings.starredSources, contains('new'));
+    expect(settings.error, '设置保存失败，请重试。');
+  });
+
   UserPreferences preferencesAtBackupBytes(int byteCount) {
     final map = UserPreferences.defaults().toJson();
     map['exportedAt'] = '2026-10-30T00:00:00.000Z';
@@ -141,7 +199,10 @@ void main() {
       expect(migrated['subscribedDepts'], sources);
       expect(migrated['schemaVersion'], 3);
       await loaded.setTheme('dark');
-      expect((await store.read(settingsStorageKey) as Map)['subscribedDepts'], sources);
+      expect(
+        (await store.read(settingsStorageKey) as Map)['subscribedDepts'],
+        sources,
+      );
       await loaded.update(
         loaded.value.copyWith(subscribedDepts: sources.take(100).toList()),
       );
@@ -626,7 +687,7 @@ void main() {
       final loaded = UserSettings(store);
       await loaded.initialize();
       expect(loaded.value.toJson(), UserPreferences.defaults().toJson());
-      expect(loaded.error, contains('安全默认值'));
+      expect(loaded.error, contains('已使用默认设置'));
       expect(loaded.readOnly, isFalse);
       expect(await store.read(settingsStorageKey), corrupt);
       loaded.dispose();
@@ -800,16 +861,28 @@ void main() {
       'version': 1,
       'plans': [
         {
-          'id': 'scheduled', 'title': '截止提醒', 'when': '2030-04-01T00:00:00.000Z',
-          'deadline': '2030-04-02', 'notificationId': 100,
+          'id': 'scheduled',
+          'title': '截止提醒',
+          'when': '2030-04-01T00:00:00.000Z',
+          'deadline': '2030-04-02',
+          'notificationId': 100,
         },
       ],
     };
     await store.write('reminders.v1:account:student', reminders);
-    await store.write('account-device.v1:student', {'notificationEnabled': true});
-    final cloud = UserPreferences.defaults().copyWith(importantIds: ['foreign'], pinnedIds: ['cloud']);
+    await store.write('account-device.v1:student', {
+      'notificationEnabled': true,
+    });
+    final cloud = UserPreferences.defaults().copyWith(
+      importantIds: ['foreign'],
+      pinnedIds: ['cloud'],
+    );
     await settings.toggleImportant('guest');
-    await settings.switchProfile(account: true, accountId: 'student', cloud: cloud);
+    await settings.switchProfile(
+      account: true,
+      accountId: 'student',
+      cloud: cloud,
+    );
     expect(settings.value.importantIds, ['scheduled']);
     expect(settings.value.notificationEnabled, isTrue);
     await settings.setStrictRecommendations(true);
@@ -817,14 +890,22 @@ void main() {
     await settings.replaceCloud(cloud);
     expect(settings.value.importantIds, isEmpty);
     expect(settings.value.notificationEnabled, isTrue);
-    await settings.switchProfile(account: true, accountId: 'other', cloud: cloud);
+    await settings.switchProfile(
+      account: true,
+      accountId: 'other',
+      cloud: cloud,
+    );
     expect(settings.value.importantIds, isEmpty);
     expect(settings.strictRecommendations, isFalse);
     expect(settings.value.notificationEnabled, isFalse);
     await settings.toggleImportant('other');
     await settings.switchProfile(account: false);
     expect(settings.value.importantIds, ['guest']);
-    await settings.switchProfile(account: true, accountId: 'student', cloud: cloud);
+    await settings.switchProfile(
+      account: true,
+      accountId: 'student',
+      cloud: cloud,
+    );
     expect(settings.value.importantIds, isEmpty);
     expect(settings.strictRecommendations, isTrue);
     expect(settings.value.notificationEnabled, isTrue);
@@ -834,8 +915,11 @@ void main() {
   test('迁移未写入时禁止发布空白账号偏好，重试后恢复', () async {
     const key = 'account-device.v1:student';
     await rejectWritesFor(key);
-    Future<void> load() => settings.switchProfile(account: true,
-        accountId: 'student', legacyImportantIds: ['device']);
+    Future<void> load() => settings.switchProfile(
+      account: true,
+      accountId: 'student',
+      legacyImportantIds: ['device'],
+    );
     await expectLater(load(), throwsA(isA<DatabaseException>()));
     expect(settings.profileReady, isFalse);
     expect(settings.exportBackup, throwsStateError);
@@ -963,5 +1047,81 @@ void main() {
       await disk?.close();
       await directory.delete(recursive: true);
     }
+  });
+
+  test('阶段主题临时覆盖分类，不写入设置、备份、导入结果或切换后的账号', () async {
+    await settings.update(
+      settings.value.copyWith(
+        categoryMode: 'custom',
+        subscribedCategories: ['exam'],
+      ),
+    );
+    settings.setStageTheme('graduation');
+    expect(settings.stageTheme?.name, '毕业季');
+    expect(settings.visibleCategoryMode, 'custom');
+    expect(settings.visibleCategories, [
+      'graduation',
+      'internship_job',
+      'admin',
+      'logistics',
+    ]);
+    // The saved subscription is untouched, so the overlay can be removed.
+    expect(settings.value.categoryMode, 'custom');
+    expect(settings.value.subscribedCategories, ['exam']);
+    expect(settings.exportBackup(), isNot(contains('graduation')));
+    expect(
+      jsonEncode(await store.read(settingsStorageKey)),
+      isNot(contains('graduation')),
+    );
+
+    settings.setStageTheme('unknown');
+    expect(settings.stageTheme, isNull);
+    expect(settings.visibleCategories, ['exam']);
+    expect(settings.visibleCategoryMode, 'custom');
+
+    settings.setStageTheme('research');
+    expect(settings.visibleCategories, [
+      'research',
+      'academic_lecture',
+      'competition',
+      'abroad',
+    ]);
+    settings.setStageTheme(null);
+    expect(settings.visibleCategories, ['exam']);
+
+    settings.setStageTheme('freshman');
+    final restarted = UserSettings(store);
+    addTearDown(restarted.dispose);
+    await restarted.initialize();
+    expect(restarted.stageTheme, isNull);
+
+    await settings.importBackup(
+      jsonEncode(
+        settings.value.copyWith(subscribedCategories: ['library']).toJson(),
+      ),
+    );
+    expect(settings.stageTheme, isNull);
+
+    settings.setStageTheme('graduation');
+    await settings.switchProfile(account: true, accountId: 'a');
+    expect(settings.stageTheme, isNull);
+  });
+
+  test('采用云端星标整份替换本机星标，并拒绝非法或超限来源', () async {
+    await settings.toggleSourceStar('old');
+    await settings.replaceSourceStars(['source.a', 'source.b', 'source.a']);
+    expect(settings.starredSources, {'source.a', 'source.b'});
+    expect(await store.read('source-stars.v1:guest'), ['source.a', 'source.b']);
+
+    await expectLater(
+      settings.replaceSourceStars(['bad/id']),
+      throwsFormatException,
+    );
+    expect(settings.starredSources, {'source.a', 'source.b'});
+    await expectLater(
+      settings.replaceSourceStars(List.generate(501, (index) => 's-$index')),
+      throwsFormatException,
+    );
+    expect(settings.starredSources, {'source.a', 'source.b'});
   });
 }

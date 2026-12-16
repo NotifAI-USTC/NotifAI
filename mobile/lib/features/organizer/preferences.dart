@@ -26,6 +26,7 @@ class _IdentityPreset {
     this.icon,
     this.sources,
     this.categories,
+    this.role,
   );
   final String id;
   final String title;
@@ -33,6 +34,9 @@ class _IdentityPreset {
   final IconData icon;
   final List<String> sources;
   final List<String> categories;
+
+  /// The campus role the wizard's choice stands for.
+  final String role;
 }
 
 const _identities = [
@@ -50,6 +54,7 @@ const _identities = [
       'campus_event',
       'logistics',
     ],
+    '新生',
   ),
   _IdentityPreset(
     'undergraduate',
@@ -65,6 +70,7 @@ const _identities = [
       'abroad',
       'internship_job',
     ],
+    '本科生',
   ),
   _IdentityPreset(
     'postgraduate',
@@ -73,6 +79,7 @@ const _identities = [
     Icons.science_outlined,
     ['研究生院'],
     ['academic_lecture', 'research', 'graduation', 'internship_job', 'abroad'],
+    '研究生',
   ),
   _IdentityPreset(
     'custom',
@@ -81,6 +88,7 @@ const _identities = [
     Icons.public_outlined,
     [],
     [],
+    '暂不设置',
   ),
 ];
 
@@ -97,6 +105,15 @@ class _PreferenceEditorState extends State<_PreferenceEditor> {
   final _scroll = ScrollController();
   final _sourceSearch = TextEditingController();
   final _keyword = TextEditingController();
+  late final CampusPreferencesController _campus =
+      widget.services.campusPreferences ??
+      CampusPreferencesController(
+        store: widget.services.store,
+        settings: widget.services.settings,
+        account: widget.services.account,
+      );
+  bool get _ownsCampus => widget.services.campusPreferences == null;
+  String? _confirmVersion;
   List<SourceItem> _sources = [];
   List<CategoryItem> _categories = [];
   List<String> _selectedSources = [];
@@ -117,6 +134,7 @@ class _PreferenceEditorState extends State<_PreferenceEditor> {
   @override
   void initState() {
     super.initState();
+    _campus.addListener(_resetConfirmation);
     final preferences = widget.services.settings.value;
     _identity = widget.services.settings.identity;
     if (!_identities.any((preset) => preset.id == _identity)) {
@@ -140,10 +158,18 @@ class _PreferenceEditorState extends State<_PreferenceEditor> {
   @override
   void dispose() {
     _sequence++;
+    _campus.removeListener(_resetConfirmation);
+    if (_ownsCampus) _campus.dispose();
     _scroll.dispose();
     _sourceSearch.dispose();
     _keyword.dispose();
     super.dispose();
+  }
+
+  /// A pending replacement is only valid for the versions the reader compared.
+  void _resetConfirmation() {
+    if (_confirmVersion == null || !mounted) return;
+    setState(() => _confirmVersion = null);
   }
 
   Future<void> _loadCatalogs() async {
@@ -161,21 +187,21 @@ class _PreferenceEditorState extends State<_PreferenceEditor> {
         try {
           sources = await widget.services.repository.sources();
         } catch (error) {
-          errors.add('来源目录：$error');
+          errors.add('来源更新失败。');
           if (sources.isEmpty) {
             try {
               final cached = await widget.services.repository.cachedSources();
               if (cached != null) {
                 sources = cached.value;
                 caches.add(
-                  '来源目录缓存于 ${_localTimestamp(cached.savedAt)}${cached.stale ? '（已超过30天）' : ''}',
+                  '来源上次更新：${_localTimestamp(cached.savedAt)}${cached.stale ? '（已超过 30 天）' : ''}',
                 );
               }
             } catch (cacheError) {
-              errors.add('读取来源缓存：$cacheError');
+              errors.add('无法读取本机保存的来源。');
             }
           } else {
-            caches.add('保留上次成功加载的来源目录');
+            caches.add('仍显示上次的来源列表。');
           }
         }
       }(),
@@ -183,7 +209,7 @@ class _PreferenceEditorState extends State<_PreferenceEditor> {
         try {
           categories = await widget.services.repository.categories();
         } catch (error) {
-          errors.add('分类目录：$error');
+          errors.add('分类更新失败。');
           if (categories.isEmpty) {
             try {
               final cached = await widget.services.repository
@@ -191,14 +217,14 @@ class _PreferenceEditorState extends State<_PreferenceEditor> {
               if (cached != null) {
                 categories = cached.value;
                 caches.add(
-                  '分类目录缓存于 ${_localTimestamp(cached.savedAt)}${cached.stale ? '（已超过30天）' : ''}',
+                  '分类上次更新：${_localTimestamp(cached.savedAt)}${cached.stale ? '（已超过 30 天）' : ''}',
                 );
               }
             } catch (cacheError) {
-              errors.add('读取分类缓存：$cacheError');
+              errors.add('无法读取本机保存的分类。');
             }
           } else {
-            caches.add('保留上次成功加载的分类目录');
+            caches.add('仍显示上次的分类列表。');
           }
         }
       }(),
@@ -264,6 +290,9 @@ class _PreferenceEditorState extends State<_PreferenceEditor> {
           categories: _allCategories ? [] : _selectedCategories,
           keywords: _keywords,
         );
+        await _campus.setRole(
+          _identities.firstWhere((preset) => preset.id == _identity).role,
+        );
       } else {
         await settings.update(
           settings.value.copyWith(
@@ -286,15 +315,15 @@ class _PreferenceEditorState extends State<_PreferenceEditor> {
         }
       }
     } catch (error) {
-      if (mounted) setState(() => _saveError = '$error');
+      if (mounted) setState(() => _saveError = '无法保存订阅，请重试。');
     } finally {
       if (mounted) setState(() => _saving = false);
     }
   }
 
   Widget _identityChoices() => _Section(
-    '让重要通知更靠近你',
-    description: '选择身份可应用推荐订阅。收藏、已读和已有个人数据不会被清除。',
+    '推荐订阅',
+    description: '按身份选择来源和分类，之后可以调整。',
     child: RadioGroup<String>(
       groupValue: _identity,
       onChanged: (value) {
@@ -322,7 +351,7 @@ class _PreferenceEditorState extends State<_PreferenceEditor> {
                 onPressed: () => _selectPreset(
                   _identities.firstWhere((preset) => preset.id == _identity),
                 ),
-                child: const Text('应用所选身份的推荐订阅'),
+                child: const Text('使用推荐订阅'),
               ),
             ),
         ],
@@ -426,8 +455,7 @@ class _PreferenceEditorState extends State<_PreferenceEditor> {
         .toList();
     return _Section(
       collegeOnly ? '选择你的学院' : '选择关注来源',
-      description:
-          '已选来源会保留。只有实时目录成功刷新并确认缺少的来源才不参与筛选；离线或仅有缓存时不会据此排除。空选择按全部来源处理。',
+      description: '不选则关注全部来源。已选来源会保留；联网更新后，列表中缺少的来源暂不参与筛选。',
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -460,7 +488,7 @@ class _PreferenceEditorState extends State<_PreferenceEditor> {
             ),
           if (!_allSources && unknown.isNotEmpty) ...[
             const SizedBox(height: 12),
-            const Text('当前目录未列出的已选来源（仍保留在订阅中）'),
+            const Text('已订阅但未列出的来源'),
             Wrap(
               spacing: 8,
               runSpacing: 4,
@@ -489,8 +517,8 @@ class _PreferenceEditorState extends State<_PreferenceEditor> {
       '科研交流': ['research', 'academic_lecture', 'abroad'],
     };
     return _Section(
-      '阶段性主题预设',
-      description: '点选后替换本次草稿的关注分类，不改变来源和屏蔽词。保存后生效，阶段结束可切回全部分类。',
+      '按主题选分类',
+      description: '选择主题会替换已选分类，保存后生效。来源和屏蔽词不变。',
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -526,24 +554,228 @@ class _PreferenceEditorState extends State<_PreferenceEditor> {
     );
   }
 
+  /// A temporary overlay: it never replaces the saved categories.
+  Widget _stageThemes() {
+    final settings = widget.services.settings;
+    final active = settings.stageTheme;
+    return _Section(
+      '阶段主题',
+      description: '临时切换分类，来源和屏蔽词不变；重启应用后恢复原订阅。',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              for (final theme in stageThemes)
+                ChoiceChip(
+                  label: Text(theme.name),
+                  selected: active?.id == theme.id,
+                  onSelected: _saving
+                      ? null
+                      : (_) => settings.setStageTheme(theme.id),
+                ),
+              if (active != null)
+                TextButton(
+                  onPressed: _saving
+                      ? null
+                      : () => settings.setStageTheme(null),
+                  child: const Text('恢复先前订阅'),
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Semantics(
+            liveRegion: true,
+            child: Text(
+              active == null
+                  ? '正在使用原订阅'
+                  : '${active.name}：'
+                        '${settings.visibleCategories.map((key) => categoryNames[key] ?? key).join('、')}',
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _campusVersion(String name, CampusPreferences version) {
+    final names = {for (final item in _sources) ?item.id: item.name};
+    return ExpansionTile(
+      title: Text(
+        '$name：${version.role.isEmpty ? '未选身份' : version.role}，'
+        '${version.starredSources.length} 个星标，'
+        '${version.searches.length} 个搜索',
+      ),
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '星标：'
+                '${version.starredSources.isEmpty ? '无' : version.starredSources.map((id) => names[id] ?? id).join('、')}',
+              ),
+              for (final rule in version.searches)
+                Text('${rule.label} · ${rule.query.values.join(' · ')}'),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _campusConflict(CampusSnapshot remote) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      const Text('其他设备的校园偏好不同，请核对后选择保留哪一版。'),
+      _campusVersion('本机', _campus.preferences),
+      _campusVersion(
+        '云端',
+        remote.preferences ??
+            const CampusPreferences(role: '', starredSources: [], searches: []),
+      ),
+      if (_confirmVersion case final choice?) ...[
+        Text('将替换${choice == 'local' ? '云端' : '本机'}的校园偏好，确定继续？'),
+        Wrap(
+          spacing: 8,
+          children: [
+            FilledButton(
+              onPressed: _campus.syncing
+                  ? null
+                  : () => _campus.resolveConflict(choice),
+              child: const Text('确定替换'),
+            ),
+            TextButton(
+              onPressed: () => setState(() => _confirmVersion = null),
+              child: const Text('取消'),
+            ),
+          ],
+        ),
+      ] else
+        Wrap(
+          spacing: 8,
+          children: [
+            FilledButton.tonal(
+              onPressed: () => setState(() => _confirmVersion = 'remote'),
+              child: const Text('采用云端版本'),
+            ),
+            OutlinedButton(
+              onPressed: () => setState(() => _confirmVersion = 'local'),
+              child: const Text('采用本机版本'),
+            ),
+          ],
+        ),
+    ],
+  );
+
+  Widget _campusSection() => ListenableBuilder(
+    listenable: _campus,
+    builder: (context, _) {
+      final signedIn = widget.services.account?.user != null;
+      final theme = Theme.of(context);
+      return _Section(
+        '校园偏好',
+        description: '优先显示与你身份相关的通知。',
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              children: [
+                for (final role in campusRoleChoices)
+                  ChoiceChip(
+                    label: Text(role),
+                    selected: _campus.role == role,
+                    onSelected: _saving ? null : (_) => _campus.setRole(role),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(
+              '已星标 ${_campus.starredSources.length} 个来源，'
+              '已保存 ${_campus.searches.length} 个搜索。',
+            ),
+            if (_campus.error case final message?)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(
+                  message,
+                  style: TextStyle(color: theme.colorScheme.error),
+                ),
+              ),
+            if (!signedIn)
+              const Padding(
+                padding: EdgeInsets.only(top: 8),
+                child: Text('游客设置只存在本设备，登录后不会自动导入。'),
+              )
+            else ...[
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('在本设备同步校园偏好'),
+                value: _campus.syncEnabled,
+                onChanged: _campus.syncEnabled || _campus.syncAvailable
+                    ? _campus.setSyncEnabled
+                    : null,
+              ),
+              const Text('开启后，身份、来源星标和保存的搜索会同步到账号；浏览记录和待办不同步。'),
+              if (!_campus.syncAvailable)
+                const Text('账号暂不可用，校园偏好仅保存在本机。')
+              else if (_campus.syncEnabled) ...[
+                if (_campus.syncError case final message?)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Text(
+                      message,
+                      style: TextStyle(color: theme.colorScheme.error),
+                    ),
+                  ),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    onPressed: _campus.syncing ? null : _campus.refresh,
+                    icon: const Icon(Icons.refresh),
+                    label: Text(
+                      _campus.syncError != null ? '重试同步' : '检查其他设备的更新',
+                    ),
+                  ),
+                ),
+                if (_campus.conflict case final remote?)
+                  _campusConflict(remote),
+              ],
+            ],
+          ],
+        ),
+      );
+    },
+  );
+
   Widget _categoriesSection() {
     final known = _categories.map((item) => item.key).toSet();
+    final settings = widget.services.settings;
+    final overlay = settings.stageTheme;
     return _Section(
       '关注的通知分类',
-      description: '分类与来源同时生效；不选择具体分类时关注全部。',
+      description: overlay != null
+          ? '当前使用阶段主题。请在上方恢复先前订阅后再编辑分类。'
+          : '分类与来源同时生效；不选择具体分类时关注全部。',
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             title: const Text('关注全部分类'),
-            value: _allCategories,
-            onChanged: _saving
+            value: overlay != null
+                ? settings.visibleCategoryMode == 'all'
+                : _allCategories,
+            onChanged: _saving || overlay != null
                 ? null
                 : (value) => setState(() => _allCategories = value),
           ),
-          if (_categories.isEmpty && !_loading)
-            const Text('分类目录暂不可用；已有选择会保留，请重试加载目录。'),
+          if (_categories.isEmpty && !_loading) const Text('分类加载失败，已保留原来的选择。'),
           Wrap(
             spacing: 8,
             runSpacing: 8,
@@ -555,9 +787,12 @@ class _PreferenceEditorState extends State<_PreferenceEditor> {
                     child: Text(item.name),
                   ),
                   tooltip: '${item.description} · ${item.noticeCount} 条通知',
-                  selected:
-                      _allCategories || _selectedCategories.contains(item.key),
-                  onSelected: _saving
+                  selected: overlay != null
+                      ? settings.visibleCategoryMode == 'all' ||
+                            settings.visibleCategories.contains(item.key)
+                      : _allCategories ||
+                            _selectedCategories.contains(item.key),
+                  onSelected: _saving || overlay != null
                       ? null
                       : (selected) => setState(() {
                           if (_allCategories) {
@@ -575,7 +810,7 @@ class _PreferenceEditorState extends State<_PreferenceEditor> {
                           }
                         }),
                 ),
-              if (!_allCategories)
+              if (overlay == null && !_allCategories)
                 for (final key in _selectedCategories.where(
                   (key) => !known.contains(key),
                 ))
@@ -593,8 +828,8 @@ class _PreferenceEditorState extends State<_PreferenceEditor> {
   }
 
   Widget _keywordsSection() => _Section(
-    '屏蔽不感兴趣的内容',
-    description: '匹配关键词的通知将在信息流中隐藏。最多50个，每个最多200字。',
+    '关键词屏蔽',
+    description: '隐藏包含这些关键词的通知。最多 50 个，每个不超过 200 字。',
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -643,7 +878,7 @@ class _PreferenceEditorState extends State<_PreferenceEditor> {
     return Scaffold(
       appBar: adaptivePageBar(
         context,
-        title: Text(widget.onboarding ? '欢迎使用 NotifAI' : '订阅管理'),
+        title: Text(widget.onboarding ? '设置订阅' : '订阅管理'),
       ),
       body: _PageBody(
         child: ListView(
@@ -654,7 +889,7 @@ class _PreferenceEditorState extends State<_PreferenceEditor> {
               if (_step == 0 && widget.services.account != null)
                 _Section(
                   '已有 NotifAI 账号？',
-                  description: '可直接登录并读取云端偏好，无需先完成游客引导。',
+                  description: '登录后使用已保存的订阅设置。',
                   child: AccountPanel(
                     account: widget.services.account!,
                     disabled: _saving,
@@ -683,11 +918,11 @@ class _PreferenceEditorState extends State<_PreferenceEditor> {
               if (_step == 3) ...[
                 _keywordsSection(),
                 _Section(
-                  '准备就绪',
+                  '订阅概览',
                   child: Text(
                     '${_allSources || _selectedSources.isEmpty ? '全部来源' : '已选 ${_selectedSources.length} 个来源'} · '
                     '${_allCategories || _selectedCategories.isEmpty ? '全部分类' : '已选 ${_selectedCategories.length} 个分类'}\n'
-                    '游客偏好保存在本机，筛选条件可能随查询发送。可随时在“我的”中调整。',
+                    '游客设置保存在本机。搜索时可能会发送筛选条件。可在“我的”中修改。',
                   ),
                 ),
               ],
@@ -705,7 +940,8 @@ class _PreferenceEditorState extends State<_PreferenceEditor> {
                 ),
               ),
               _sourcesSection(),
-              _stagePresets(),
+              _campusSection(),
+              _stageThemes(),
               _categoriesSection(),
               _keywordsSection(),
             ],
@@ -716,7 +952,7 @@ class _PreferenceEditorState extends State<_PreferenceEditor> {
               ),
             if (widget.services.settings.profileReady &&
                 widget.services.settings.readOnly)
-              const ErrorNotice(message: '当前设置来自更新版本，处于只读状态，无法保存。请先升级应用。'),
+              const ErrorNotice(message: '设置由新版应用创建，目前只读。请升级应用后再修改。'),
             Wrap(
               alignment: WrapAlignment.spaceBetween,
               spacing: 12,

@@ -47,98 +47,107 @@ void main() {
     expect(opened, ['https://www.ustc.edu.cn/original']);
   });
 
-  test('failed SSO launch does not expose the URL or fall back in-app', () async {
-    messenger.setMockMethodCallHandler(channel, (call) async {
-      throw PlatformException(
-        code: 'unavailable',
-        message: call.arguments as String,
+  test(
+    'failed SSO launch does not expose the URL or fall back in-app',
+    () async {
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        throw PlatformException(
+          code: 'unavailable',
+          message: call.arguments as String,
+        );
+      });
+      await expectLater(
+        actions.openAccountAuthentication(
+          'https://auth.example.test/start?state=private',
+        ),
+        throwsA(actionError('无法打开统一身份认证页面')),
       );
-    });
-    await expectLater(
-      actions.openAccountAuthentication(
-        'https://auth.example.test/start?state=private',
-      ),
-      throwsA(actionError('无法打开统一身份认证页面')),
-    );
-  });
+    },
+  );
 
-  test('feedback prefills the recipient and a percent-encoded subject', () async {
-    late Uri opened;
-    messenger.setMockMethodCallHandler(channel, (call) async {
-      opened = Uri.parse(call.arguments as String);
-      return null;
-    });
-    await actions.feedback();
-    expect(opened.scheme, 'mailto');
-    expect(opened.path, PlatformActions.feedbackEmail);
-    expect(opened.query, 'subject=${Uri.encodeComponent('NotifAI 意见反馈')}');
-  });
+  test(
+    'feedback prefills the recipient and a percent-encoded subject',
+    () async {
+      late Uri opened;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        opened = Uri.parse(call.arguments as String);
+        return null;
+      });
+      await actions.feedback();
+      expect(opened.scheme, 'mailto');
+      expect(opened.path, PlatformActions.feedbackEmail);
+      expect(opened.query, 'subject=${Uri.encodeComponent('NotifAI 意见反馈')}');
+    },
+  );
 
-  test('picker cancellation and invalid files do not overwrite preferences', () async {
-    final store = await LocalStore.open(
-      path: inMemoryDatabasePath,
-      factory: databaseFactoryFfi,
-    );
-    addTearDown(store.close);
-    final settings = UserSettings(store);
-    addTearDown(settings.dispose);
-    await settings.initialize();
-    await settings.setTheme('light');
+  test(
+    'picker cancellation and invalid files do not overwrite preferences',
+    () async {
+      final store = await LocalStore.open(
+        path: inMemoryDatabasePath,
+        factory: databaseFactoryFfi,
+      );
+      addTearDown(store.close);
+      final settings = UserSettings(store);
+      addTearDown(settings.dispose);
+      await settings.initialize();
+      await settings.setTheme('light');
 
-    Object? selected;
-    messenger.setMockMethodCallHandler(channel, (call) async {
-      expect(call.arguments, maxPreferenceBytes);
-      final response = selected;
-      if (response is PlatformException) throw response;
-      return response;
-    });
-    await actions.importPreferences(settings);
-    expect(settings.value.darkMode, 'light');
+      Object? selected;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        expect(call.arguments, maxPreferenceBytes);
+        final response = selected;
+        if (response is PlatformException) throw response;
+        return response;
+      });
+      await actions.importPreferences(settings);
+      expect(settings.value.darkMode, 'light');
 
-    selected = PlatformException(code: 'file_too_large');
-    await expectLater(
-      actions.importPreferences(settings),
-      throwsA(actionError('偏好文件不能超过 5 MiB')),
-    );
-    expect(settings.value.darkMode, 'light');
+      selected = PlatformException(code: 'file_too_large');
+      await expectLater(
+        actions.importPreferences(settings),
+        throwsA(actionError('偏好文件不能超过 5 MiB')),
+      );
+      expect(settings.value.darkMode, 'light');
 
-    selected = Uint8List(0);
-    await expectLater(
-      actions.importPreferences(settings),
-      throwsA(actionError('偏好文件为空')),
-    );
-    expect(settings.value.darkMode, 'light');
+      selected = Uint8List(0);
+      await expectLater(
+        actions.importPreferences(settings),
+        throwsA(actionError('偏好文件为空')),
+      );
+      expect(settings.value.darkMode, 'light');
 
-    selected = Uint8List.fromList([0xf0, 0x9f]);
-    await expectLater(
-      actions.importPreferences(settings),
-      throwsA(actionError('偏好文件必须为有效的 UTF-8 编码')),
-    );
-    expect(settings.value.darkMode, 'light');
+      selected = Uint8List.fromList([0xf0, 0x9f]);
+      await expectLater(
+        actions.importPreferences(settings),
+        throwsA(actionError('偏好文件必须为有效的 UTF-8 编码')),
+      );
+      expect(settings.value.darkMode, 'light');
 
-    selected = utf8.encoder.convert(
-      '\uFEFF{"darkMode":"dark","blacklistKeywords":["讲座"]}',
-    );
-    await actions.importPreferences(settings);
-    expect(settings.value.darkMode, 'dark');
-    expect(settings.value.blacklistKeywords, ['讲座']);
+      selected = utf8.encoder.convert(
+        '\uFEFF{"darkMode":"dark","blacklistKeywords":["讲座"]}',
+      );
+      await actions.importPreferences(settings);
+      expect(settings.value.darkMode, 'dark');
+      expect(settings.value.blacklistKeywords, ['讲座']);
 
-    late Map<Object?, Object?> document;
-    messenger.setMockMethodCallHandler(channel, (call) async {
-      document = call.arguments as Map<Object?, Object?>;
-      return null;
-    });
-    await actions.exportPreferences(settings);
-    expect(
-      document['name'],
-      matches(r'^notifai-settings-\d{4}-\d{2}-\d{2}\.json$'),
-    );
-    final backup =
-        jsonDecode(utf8.decode(document['bytes'] as Uint8List))
-            as Map<String, Object?>;
-    expect(backup['darkMode'], 'dark');
-    expect(backup['blacklistKeywords'], ['讲座']);
-  });
+      late Map<Object?, Object?> document;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        document = call.arguments as Map<Object?, Object?>;
+        return null;
+      });
+      await actions.exportPreferences(settings);
+      expect(
+        document['name'],
+        matches(r'^notifai-settings-\d{4}-\d{2}-\d{2}\.json$'),
+      );
+      final backup = jsonDecode(
+        utf8.decode(document['bytes'] as Uint8List),
+      ) as Map<String, Object?>;
+      expect(backup['darkMode'], 'dark');
+      expect(backup['blacklistKeywords'], ['讲座']);
+    },
+  );
 
   test('calendar picker receives a named UTF-8 ICS file', () async {
     late Map<Object?, Object?> document;

@@ -44,7 +44,7 @@ class EvidenceLink extends StatelessWidget {
   @override
   Widget build(BuildContext context) => TextButton.icon(
     icon: const Icon(Icons.format_quote),
-    label: Text('定位原文：$quote'),
+    label: Text('查看原文：$quote'),
     onPressed: () {
       final hit = content == null ? null : locateEvidence(content!, quote);
       final colors = Theme.of(context).colorScheme;
@@ -52,9 +52,9 @@ class EvidenceLink extends StatelessWidget {
         context: context,
         builder: (context) => AlertDialog(
           scrollable: true,
-          title: const Text('原文证据'),
+          title: const Text('原文摘录'),
           content: hit == null
-              ? const Text('当前正文中未能定位此摘录，请刷新详情或查看官网核对。')
+              ? const Text('未找到这段文字，请刷新详情或查看官网。')
               : SelectableText.rich(
                   TextSpan(
                     children: [

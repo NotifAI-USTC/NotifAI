@@ -54,7 +54,9 @@ class ErrorNotice extends StatelessWidget {
             if (onRetry != null)
               TextButton.icon(
                 style: TextButton.styleFrom(
-                  foregroundColor: Theme.of(context).colorScheme.onErrorContainer,
+                  foregroundColor: Theme.of(context)
+                      .colorScheme
+                      .onErrorContainer,
                 ),
                 onPressed: onRetry,
                 icon: const Icon(Icons.refresh),

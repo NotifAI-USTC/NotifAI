@@ -1,7 +1,124 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:notifai_mobile/data/notice_analysis.dart';
+import 'package:notifai_mobile/data/personal_workspace.dart';
+import 'package:notifai_mobile/data/schedule_api.dart';
 import 'package:notifai_mobile/services/reminder_rules.dart';
 
+import 'personal_workspace_test.dart' show taskSessionJson;
+
 void main() {
+  PersonalTask linked({
+    String kind = 'event',
+    String time = '13:15',
+    String verification = 'verified',
+    bool before = false,
+  }) {
+    final session = ScheduleSession.fromJson(
+      taskSessionJson(
+        kind: kind,
+        time: time,
+        verification: verification,
+        before: before,
+      ),
+    );
+    final action = session.actions.single;
+    return PersonalTask(
+      title: session.title,
+      noticeId: session.noticeId,
+      sessionId: session.id,
+      actionId: action.id,
+      actionKind: kind,
+      deadlines: [action],
+      version: action.version,
+      autoRemind: true,
+    );
+  }
+
+  test('北京时间开场前一小时、精确提前一天、无时刻前一天九点', () {
+    expect(automaticReminder(linked()), DateTime.utc(2026, 3, 1, 4, 15));
+    expect(
+      automaticReminder(linked(kind: 'submission')),
+      DateTime.utc(2026, 2, 28, 5, 15),
+    );
+    expect(automaticReminder(linked(time: '')), DateTime.utc(2026, 2, 28, 1));
+    expect(
+      automaticReminder(linked(kind: 'registration', time: '')),
+      DateTime.utc(2026, 2, 28, 1),
+    );
+    expect(
+      automaticReminder(linked(kind: 'registration', time: '24:00')),
+      DateTime.utc(2026, 2, 28, 16),
+    );
+    for (final verification in ['inferred', 'conflict', 'unknown', 'legacy']) {
+      final task = linked(verification: verification)
+          .copyWith(personalConfirm: true);
+      expect(automaticReminder(task), isNull);
+      expect(
+        task.copyWith(remindAt: () => DateTime.utc(2026, 2, 28)).confirmed,
+        verification == 'inferred',
+      );
+    }
+  });
+
+  test('自定义覆盖自动，边界时刻、日前和个人截止触发警告，不阻止自定义提醒', () {
+    final at = DateTime.utc(2026, 3, 1, 5, 15);
+    final custom = linked().copyWith(remindAt: () => at);
+    expect(taskReminderTime(custom), at);
+    expect(lateReminder(custom), isTrue);
+    expect(taskReminderDue(custom, at), isTrue);
+    expect(taskReminderDue(linked(), at), isFalse);
+    expect(
+      lateReminder(
+        custom.copyWith(
+          remindAt: () => at.subtract(const Duration(minutes: 1)),
+        ),
+      ),
+      isFalse,
+    );
+    expect(
+      lateReminder(
+        linked(
+          time: '',
+          before: true,
+        ).copyWith(remindAt: () => DateTime.utc(2026, 2, 28, 16)),
+      ),
+      isTrue,
+    );
+    expect(
+      lateReminder(linked(time: '').copyWith(remindAt: () => at)),
+      isFalse,
+    );
+    expect(
+      lateReminder(
+        PersonalTask(
+          title: '提交',
+          personalDate: CampusDue('2026-02-28'),
+          remindAt: at,
+        ),
+      ),
+      isTrue,
+    );
+  });
+
+  test('稍后优先，提前唤醒不会丢失较晚提醒，推迟不会导致连续两次提醒', () {
+    final early = DateTime.utc(2026, 2, 28);
+    final task = linked().copyWith(snoozedUntil: () => early);
+    expect(taskReminderTime(task), early);
+    final delivered = markTaskNotified(task, early);
+    expect(taskReminderTime(delivered), automaticReminder(task));
+    expect(taskReminderDue(delivered, early), isFalse);
+    final later = DateTime.utc(2026, 3, 1, 5);
+    final postponed = task.copyWith(snoozedUntil: () => later);
+    expect(taskReminderDue(postponed, automaticReminder(task)!), isFalse);
+    expect(
+      taskReminderDue(
+        markTaskNotified(postponed, later),
+        later.add(const Duration(minutes: 5)),
+      ),
+      isFalse,
+    );
+  });
+
   final now = DateTime(2026, 10, 30, 9);
   ReminderPlan plan({String deadline = '2026-10-31', DateTime? when}) =>
       ReminderPlan(

@@ -13,7 +13,7 @@ class _PublicDeadlines implements NoticeRepository {
   bool empty = false;
   int requests = 0;
   @override
-  Future<List<DeadlineEntry>> deadlines({
+  Future<({List<DeadlineEntry> items, int total, bool incomplete})> deadlines({
     int days = 3,
     List<String> sources = const [],
     List<String> sourceIds = const [],
@@ -24,16 +24,22 @@ class _PublicDeadlines implements NoticeRepository {
     expect(sources, isEmpty);
     expect(sourceIds, isEmpty);
     if (offline) throw const ApiException('offline');
-    if (empty) return [];
-    return [
-      DeadlineEntry(
-        id: 'personal',
-        title: '不要展示标题',
-        source: '院系',
-        publishDate: null,
-        deadline: '2028-02-29',
-      ),
-    ];
+    if (empty) {
+      return (items: const <DeadlineEntry>[], total: 0, incomplete: false);
+    }
+    return (
+      items: [
+        DeadlineEntry(
+          id: 'personal',
+          title: '不要展示标题',
+          source: '院系',
+          publishDate: null,
+          deadline: '2028-02-29',
+        ),
+      ],
+      total: 1,
+      incomplete: false,
+    );
   }
 
   @override

@@ -6,6 +6,7 @@ import 'package:notifai_mobile/app.dart';
 import 'package:notifai_mobile/data/local_store.dart';
 import 'package:notifai_mobile/data/models.dart';
 import 'package:notifai_mobile/data/notice_repository.dart';
+import 'package:notifai_mobile/data/schedule_api.dart';
 import 'package:notifai_mobile/features/organizer.dart';
 import 'package:notifai_mobile/services/platform_actions.dart';
 import 'package:notifai_mobile/services/reminder_service.dart';
@@ -33,6 +34,24 @@ class FakeCalendarRepository extends NoticeRepository {
   }
 }
 
+typedef CalendarQuery = ({String? from, String? to, int limit, int offset});
+
+class FakeScheduleApi extends ScheduleApi {
+  FakeScheduleApi(super.repository, this.respond);
+  final FutureOr<ScheduleResult> Function(CalendarQuery) respond;
+
+  @override
+  Future<ScheduleResult> sessions({
+    String? from,
+    String? to,
+    String? campus,
+    String? category,
+    String? id,
+    int limit = 100,
+    int offset = 0,
+  }) async => respond((from: from, to: to, limit: limit, offset: offset));
+}
+
 class _CalendarActions extends PlatformActions {
   _CalendarActions() : super(webBaseUrl: defaultWebBase);
 
@@ -44,6 +63,8 @@ class _CalendarActions extends PlatformActions {
     List<CalendarEntry> entries, {
     required String rangeStart,
     required String rangeEnd,
+    List<ScheduleOpening> sessions = const [],
+    String Function(ScheduleSession session)? sessionLink,
   }) async {
     exportedEntries = entries;
     exported = (start: rangeStart, end: rangeEnd, entryId: entries.first.id);
@@ -55,6 +76,7 @@ void main() {
   late UserSettings settings;
   late FakeCalendarRepository repository;
   late AppServices services;
+  late ScheduleApi schedule;
 
   setUp(() async {
     sqfliteFfiInit();
@@ -65,6 +87,8 @@ void main() {
     settings = UserSettings(store);
     await settings.initialize();
     repository = FakeCalendarRepository(store: store);
+    schedule = FakeScheduleApi(repository, (_) => const ScheduleResult([], 0));
+    addTearDown(schedule.close);
     services = AppServices(
       store: store,
       repository: repository,
@@ -87,17 +111,19 @@ void main() {
     );
     repository.results.add(const ApiException('离线'));
     await tester.pumpWidget(
-      MaterialApp(home: CalendarScreen(services: services)),
+      MaterialApp(
+        home: CalendarScreen(services: services, scheduleApi: schedule),
+      ),
     );
     await tester.pumpAndSettle();
-    expect(find.textContaining('日历数据已截断'), findsOneWidget);
+    expect(find.textContaining('日程不完整'), findsOneWidget);
     expect(find.textContaining('暂不能导出'), findsOneWidget);
     expect(find.textContaining('共 501 条'), findsOneWidget);
 
     await tester.tap(find.byTooltip('下一月'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('无法加载当前范围通知：离线'), findsOneWidget);
-    expect(find.textContaining('以下仍显示上次成功内容'), findsOneWidget);
+    expect(find.textContaining('这段时间的日程加载失败'), findsOneWidget);
+    expect(find.textContaining('显示上次加载的日程'), findsOneWidget);
     expect(find.textContaining('共 501 条'), findsOneWidget);
   });
 
@@ -139,6 +165,7 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         home: CalendarScreen(
+          scheduleApi: schedule,
           clock: () => DateTime(2026, 10, 2),
           services: AppServices(
             store: store,
@@ -152,7 +179,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.textContaining('发布 2 · 截止 1'), findsOneWidget);
-    await tester.tap(find.text('导出可见范围 ICS'));
+    await tester.tap(find.text('导出日历（ICS）'));
     await tester.pumpAndSettle();
     expect(
       actions.exportedEntries.map((entry) => entry.id),
@@ -163,7 +190,7 @@ void main() {
     await tester.tap(find.text('仅订阅来源'));
     await tester.pumpAndSettle();
     expect(find.text('当天截止'), findsNothing);
-    await tester.tap(find.text('导出可见范围 ICS'));
+    await tester.tap(find.text('导出日历（ICS）'));
     await tester.pumpAndSettle();
     final only = actions.exportedEntries.single;
     expect(only.publishDate, isNull);
@@ -212,6 +239,7 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         home: CalendarScreen(
+          scheduleApi: schedule,
           clock: () => DateTime(2026, 10, 2),
           services: AppServices(
             store: store,
@@ -230,7 +258,7 @@ void main() {
     expect(find.textContaining('补交'), findsNothing);
     await tester.tap(find.text('仅截止'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('导出可见范围 ICS'));
+    await tester.tap(find.text('导出日历（ICS）'));
     await tester.pumpAndSettle();
     final exported = actions.exportedEntries.single;
     expect(exported.publishDate, isNull);
@@ -252,7 +280,11 @@ void main() {
     );
     await tester.pumpWidget(
       MaterialApp(
-        home: CalendarScreen(services: services, clock: () => now),
+        home: CalendarScreen(
+          scheduleApi: schedule,
+          services: services,
+          clock: () => now,
+        ),
       ),
     );
     await tester.pumpAndSettle();
@@ -302,6 +334,7 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         home: CalendarScreen(
+          scheduleApi: schedule,
           services: AppServices(
             store: store,
             repository: repository,
@@ -329,7 +362,7 @@ void main() {
     weekResponse.completeError(const ApiException('离线'));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('导出可见范围 ICS'));
+    await tester.tap(find.text('导出日历（ICS）'));
     await tester.pumpAndSettle();
     expect(actions.exported, (
       start: dateOnly(monday),

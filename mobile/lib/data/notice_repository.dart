@@ -271,9 +271,7 @@ class NoticeRepository {
       final text = utf8.decode(bytes.takeBytes(), allowMalformed: failed);
       if (failed) {
         throw ApiException(
-          response.statusCode == 404
-              ? '通知不存在或已移除（404）'
-              : '通知服务请求失败（${response.statusCode}）',
+          response.statusCode == 404 ? '通知不存在或已移除。' : '通知加载失败，请稍后重试。',
           statusCode: response.statusCode,
           responseBody: text,
         );
@@ -292,7 +290,7 @@ class NoticeRepository {
     } on ApiException {
       rethrow;
     } on FormatException catch (error) {
-      throw ApiException('通知服务返回了无效的 JSON 数据', cause: error);
+      throw ApiException('无法读取通知，请稍后重试。', cause: error);
     } catch (error) {
       throw ApiException('无法连接通知服务，请检查网络', cause: error);
     } finally {
@@ -304,7 +302,7 @@ class NoticeRepository {
     try {
       return action();
     } on DataValidationException catch (error) {
-      throw ApiException('通知服务返回数据无效：${error.message}', cause: error);
+      throw ApiException('无法读取通知，请稍后重试。', cause: error);
     }
   }
 
@@ -348,7 +346,7 @@ class NoticeRepository {
       return _parse(() {
         final notice = Notice.fromJson(json);
         if (notice.id != id) {
-          throw const DataValidationException('详情 ID 与请求不一致');
+          throw const DataValidationException('返回的详情与所选通知不符。');
         }
         return notice;
       });
@@ -421,6 +419,10 @@ class NoticeRepository {
   Uri atomFeedUrl({String? sourceId}) => _base
       .resolve('atom.xml')
       .replace(queryParameters: sourceId == null ? null : {'source': sourceId});
+
+  /// The repository owns this client; other public API clients borrow it so
+  /// that one place decides timeouts, proxies and test doubles.
+  http.Client get httpClient => _client;
 
   Future<List<SourceItem>> sources() => _sourceRequest ??= _fetchSources()
       .whenComplete(() => _sourceRequest = null);
@@ -561,7 +563,7 @@ class NoticeRepository {
         total ??= page.total;
         if (total != page.total ||
             page.entries.any((entry) => !ids.add(entry.id))) {
-          throw const ApiException('日历内容在翻页时发生变化，请刷新');
+          throw const ApiException('日历有更新，请刷新。');
         }
         entries.addAll(page.entries);
         cursor = page.nextCursor;
@@ -576,7 +578,7 @@ class NoticeRepository {
         if (!cursors.add(cursor) ||
             page.entries.isEmpty ||
             entries.length >= total) {
-          throw const ApiException('日历分页异常，请重试');
+          throw const ApiException('无法继续加载日历，请重试。');
         }
       }
     }, (result) => _saveCalendar(key, result));
@@ -622,8 +624,8 @@ class NoticeRepository {
     await store.writeAll(changes);
   }
 
-  Future<List<DeadlineEntry>> deadlines({
-    int days = 3,
+  Future<({List<DeadlineEntry> items, int total, bool incomplete})> deadlines({
+    int days = 7,
     List<String> sources = const [],
     List<String> sourceIds = const [],
     int page = 1,
@@ -646,52 +648,92 @@ class NoticeRepository {
           ).toParameters()
           ..remove('light')
           ..['days'] = '$days';
-    // This route is GET-only. The home strip needs just the earliest page:
-    // Merge each partition by stage, not just by notice.
-    final names = query['sources[]'] as List<String>? ?? const <String>[];
-    final ids = query['sourceIds[]'] as List<String>? ?? const <String>[];
-    if (page == 1 &&
-        names.length + ids.length > 1 &&
-        _base
-                .resolve('notices/deadlines')
-                .replace(queryParameters: query)
-                .toString()
-                .length >
-            6000) {
-      final split = (names.length + ids.length) ~/ 2;
-      final nameSplit = split.clamp(0, names.length);
-      final idSplit = split - nameSplit;
-      final left = await deadlines(
-        days: days,
-        pageSize: pageSize,
-        sources: names.take(nameSplit).toList(),
-        sourceIds: ids.take(idSplit).toList(),
+    Future<({List<DeadlineEntry> items, int total, bool incomplete})> fetch(
+      Map<String, dynamic> params,
+      int number,
+      int size,
+    ) async {
+      final json = await _request(
+        'notices/deadlines',
+        query: {...params, 'page': '$number', 'pageSize': '$size'},
       );
-      final right = await deadlines(
-        days: days,
-        pageSize: pageSize,
-        sources: names.skip(nameSplit).toList(),
-        sourceIds: ids.skip(idSplit).toList(),
-      );
-      final unique = {
-        for (final item in left.followedBy(right)) item.key: item,
-      }.values.toList()..sort(DeadlineEntry.compare);
-      return unique.take(pageSize).toList();
+      return _parse(() {
+        final r = validatedRecord(json);
+        final rows = validatedRows(
+          r['items'],
+          DeadlineEntry.fromJson,
+          (n) => n.key,
+          max: size,
+        );
+        final total = validatedCount(r['total'], max: 10000000);
+        if (total < rows.rawItemCount) {
+          throw const DataValidationException('总数小于实际通知数量');
+        }
+        final expected = (total - (number - 1) * size).clamp(0, size);
+        return (
+          items: rows.items,
+          total: total,
+          incomplete: rows.items.length != expected,
+        );
+      });
     }
-    final json = await _request('notices/deadlines', query: query);
-    return _parse(() {
-      final r = validatedRecord(json);
-      final rows = validatedRows(
-        r['items'],
-        DeadlineEntry.fromJson,
-        (n) => n.key,
-        max: 500,
-      );
-      if (validatedCount(r['total'], max: 10000000) < rows.items.length) {
-        throw const DataValidationException('总数小于实际通知数量');
+
+    // GET only. For a split request the global nth page can contain entries
+    // from any earlier page of a partition. Merge prefixes before slicing.
+    bool needsSplit(Map<String, dynamic> params) =>
+        _base
+            .resolve('notices/deadlines')
+            .replace(queryParameters: params)
+            .toString()
+            .length >
+        6000;
+    if (!needsSplit(query)) return fetch(query, page, pageSize);
+    final names =
+        query.remove('sources[]') as List<String>? ?? const <String>[];
+    final ids =
+        query.remove('sourceIds[]') as List<String>? ?? const <String>[];
+    final end = page * pageSize;
+    final size = end.clamp(1, 500);
+    final unique = <String, DeadlineEntry>{};
+    var total = 0;
+    var incomplete = false;
+    Future<void> collect(List<String> names, List<String> ids) async {
+      final params = {
+        ...query,
+        if (names.isNotEmpty) 'sources[]': names,
+        if (ids.isNotEmpty) 'sourceIds[]': ids,
+      };
+      if (names.length + ids.length > 1 && needsSplit(params)) {
+        final split = (names.length + ids.length) ~/ 2;
+        final nameSplit = split.clamp(0, names.length);
+        final idSplit = split - nameSplit;
+        await collect(names.sublist(0, nameSplit), ids.sublist(0, idSplit));
+        await collect(names.sublist(nameSplit), ids.sublist(idSplit));
+        return;
       }
-      return rows.items;
-    });
+      for (var number = 1; ; number++) {
+        final result = await fetch(params, number, size);
+        if (number == 1) total += result.total;
+        incomplete |= result.incomplete;
+        for (final item in result.items) {
+          if (unique.containsKey(item.key)) total--;
+          unique[item.key] = item;
+        }
+        if (number * size >= result.total ||
+            number * size >= end ||
+            result.items.isEmpty) {
+          break;
+        }
+      }
+    }
+
+    await collect(names, ids);
+    final sorted = unique.values.toList()..sort(DeadlineEntry.compare);
+    return (
+      items: sorted.skip(end - pageSize).take(pageSize).toList(growable: false),
+      total: total,
+      incomplete: incomplete,
+    );
   }
 
   List<SourceItem> _sourceItems(Object? json) {
@@ -750,7 +792,7 @@ class NoticeRepository {
     try {
       await action();
     } catch (error) {
-      _cacheWarning = '离线缓存写入失败，在线数据仍可用：$error';
+      _cacheWarning = '无法保存离线内容，仍可在线查看。';
     }
   }
 
@@ -809,7 +851,7 @@ class NoticeRepository {
       'calendar' => '日历',
       _ => '列表',
     };
-    _cacheWarning = '离线$label缓存索引损坏，已清理并重置；旧离线内容需重新下载。';
+    _cacheWarning = '本机保存的$label无法读取，请重新下载。';
     return [];
   }
 

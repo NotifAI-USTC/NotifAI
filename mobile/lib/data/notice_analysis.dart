@@ -6,7 +6,7 @@ List<String> _items(Object? value) => value is List
     ? value.take(20).map(_text).where((v) => v.isNotEmpty).toSet().toList()
     : const [];
 
-final _clock = RegExp(r'^(?:[01]\d|2[0-3]):[0-5]\d$');
+final _clock = RegExp(r'^(?:(?:[01]\d|2[0-3]):[0-5]\d|24:00)$');
 
 /// The structured API uses Beijing civil dates and optional minute precision.
 /// A calendar day isn't an instant (not even at the last minute of that day).
@@ -96,8 +96,8 @@ class NoticeAnalysis {
     'unavailable' => '分析暂不可用',
     'needs_review' => '分析结果待核实',
     _ when _data?['needsReview'] == true => '分析结果待核实',
-    'completed' => '分析已完成',
-    _ => '分析状态未知',
+    'completed' => '已分析',
+    _ => '分析状态不明',
   };
   String get summary => available ? notice.aiSummary.trim() : '';
   late final actions = _items(_data?['actions']);

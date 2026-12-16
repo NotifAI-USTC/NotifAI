@@ -7,9 +7,13 @@ import 'package:http/testing.dart';
 import 'package:notifai_mobile/data/local_store.dart';
 import 'package:notifai_mobile/data/models.dart';
 import 'package:notifai_mobile/data/notice_repository.dart';
+import 'package:notifai_mobile/data/personal_workspace.dart';
+import 'package:notifai_mobile/data/schedule_api.dart';
 import 'package:notifai_mobile/services/reminder_service.dart';
 import 'package:notifai_mobile/state/user_settings.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+import 'personal_workspace_test.dart' show taskSessionJson;
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -27,6 +31,7 @@ void main() {
   late Map<int, String> payloads;
   late Map<String, Object> response;
   late bool offline, permissionError;
+  late List<String> previews;
 
   Notice notice(String id) => Notice(
     id: id,
@@ -70,6 +75,7 @@ void main() {
     settings = UserSettings(store);
     await settings.initialize();
     pending = {};
+    previews = [];
     refused = {};
     ignored = {};
     cancellations = [];
@@ -95,6 +101,9 @@ void main() {
             throw PlatformException(code: 'permission query failed');
           }
           return true;
+        case 'sendTest':
+          previews.add((call.arguments as List).join());
+          return null;
         case 'pending':
           return pending.toList();
         case 'schedule':
@@ -125,6 +134,98 @@ void main() {
     repository.dispose();
     settings.dispose();
     await store.close();
+  });
+
+  test('前台并发检查只领取一次提醒，完成、隐藏、取消、稍后不显示，通知预览不泄露标题', () async {
+    await seed([]);
+    await service.initialize();
+    final workspace = PersonalWorkspace(store, settings);
+    final now = DateTime.utc(2026, 3, 1, 4, 15);
+    final messages = <String>[];
+    for (final task in [
+      PersonalTask(title: '个人隐私', remindAt: now),
+      PersonalTask(title: '隐藏', remindAt: now, hidden: true),
+      PersonalTask(title: '已完成', remindAt: now, completedAt: now),
+      PersonalTask(title: '已取消', remindAt: now, cancelled: true),
+      PersonalTask(
+        title: '稍后',
+        remindAt: now,
+        snoozedUntil: now.add(const Duration(hours: 1)),
+      ),
+    ]) {
+      await workspace.changeTask(task, create: true);
+    }
+    Future<void> check() =>
+        service.checkTaskReminders(now: now, onMessage: messages.add);
+    await Future.wait([check(), check()]);
+    await check();
+    expect(messages, ['待办提醒：个人隐私']);
+    expect(previews.single, isNot(contains('个人隐私')));
+    final tasks = await workspace.tasks();
+    expect(tasks.first.notifiedAt, now);
+    expect(tasks.skip(1).every((t) => t.notifiedAt == null), isTrue);
+    permissionError = true;
+    await service.checkTaskReminders(
+      now: now.add(const Duration(hours: 1)),
+      onMessage: messages.add,
+    );
+    expect(messages.last, contains('稍后'));
+    expect(previews, hasLength(1));
+  });
+
+  test('关联动作必须在线核对，改期不触发旧提醒，取消后停止，过旧版本不授权', () async {
+    final workspace = PersonalWorkspace(store, settings);
+    final session = ScheduleSession.fromJson(taskSessionJson());
+    await workspace.addAction(session, session.actions.single);
+    final now = DateTime.utc(2026, 3, 1, 4, 15);
+    final messages = <String>[];
+    var status = 503;
+    var latest = taskSessionJson();
+    final client = MockClient((request) async {
+      expect(request.url.path, '/api/schedule/notice/n');
+      return http.Response.bytes(
+        utf8.encode(
+          jsonEncode({
+            'items': [latest],
+          }),
+        ),
+        status,
+      );
+    });
+    addTearDown(client.close);
+    final api = ScheduleApi(repository, client: client);
+    Future<void> check(DateTime clock) => service.checkTaskReminders(
+      now: clock,
+      api: api,
+      onMessage: messages.add,
+    );
+    await check(now);
+    expect(service.uncheckedTaskNotices, {'n'});
+    expect((await workspace.tasks()).single.notifiedAt, isNull);
+    status = 200;
+    latest = taskSessionJson(date: '2026-03-02', version: 2);
+    await check(now);
+    final pending = (await workspace.tasks()).single;
+    expect(pending.deadlines.single.date, '2026-03-01');
+    expect(pending.proposed!.single.date, '2026-03-02');
+    expect(service.uncheckedTaskNotices, isEmpty);
+    final next = now.add(const Duration(days: 1));
+    latest = taskSessionJson();
+    await check(next);
+    expect(messages, isEmpty);
+    expect(service.uncheckedTaskNotices, {'n'});
+    latest = taskSessionJson(date: '2026-03-02', version: 2);
+    await check(next);
+    await check(next);
+    expect(messages, ['待办提醒：讲座']);
+    latest = taskSessionJson(
+      date: '2026-03-03',
+      status: 'cancelled',
+      version: 3,
+    );
+    await check(next.add(const Duration(days: 1)));
+    expect((await workspace.tasks()).single.cancelled, isTrue);
+    expect(messages, hasLength(1));
   });
 
   const first = '0123456789abcdef0123456789abcdef';
@@ -204,7 +305,7 @@ void main() {
     await schedulePair();
     for (final item in [
       {...article([]), 'deadline': null}..remove('deadlineOccurrences'),
-      article([stage(first, time: '24:00')]),
+      article([stage(first, time: '24:01')]),
       article([stage(second), stage(second)]),
       article([], revision: 6),
     ]) {
@@ -404,9 +505,11 @@ void main() {
         service.plans.singleWhere((plan) => plan.id == id);
     expect(plan('ok').registration, ReminderRegistration.registered);
     expect(plan('refused').registration, ReminderRegistration.failed);
-    expect(plan('refused').statusLabel, contains('agent limit'));
+    expect(plan('refused').statusLabel, contains('提醒设置失败，请重试'));
+    expect(plan('refused').failure, contains('agent limit'));
     expect(plan('ignored').registration, ReminderRegistration.failed);
-    expect(plan('ignored').statusLabel, contains('HarmonyOS'));
+    expect(plan('ignored').statusLabel, contains('提醒设置失败，请重试'));
+    expect(plan('ignored').failure, contains('HarmonyOS'));
     permissionError = true;
     await service.initialize();
     expect(plan('ok').registration, ReminderRegistration.pending);
@@ -418,5 +521,128 @@ void main() {
     expect(service.plans.every((plan) => !plan.needsRetry), isTrue);
     expect(pending, {100, 101, 102});
     expect(service.error, isNull);
+  });
+  // 2026-03-01 12:15 in Beijing.
+  final scanNow = DateTime.utc(2026, 3, 1, 4, 15);
+  const linkedAction = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+
+  Map<String, dynamic> deadlineRow({
+    String id = 'n',
+    String? occurrenceId = first,
+    String date = '2026-03-01',
+    String? time = '14:00',
+    String source = '教务处',
+    String title = '选课',
+    String summary = '',
+    bool before = false,
+  }) => {
+    'id': id,
+    'title': title,
+    'source': source,
+    'publishDate': '2026-02-20',
+    'deadline': date,
+    if (occurrenceId != null) ...{
+      'occurrenceId': occurrenceId,
+      'deadlineLabel': '报名',
+      'deadlineTime': time,
+      'before': before,
+    },
+    'aiSummary': summary,
+    'targetAudience': '研究生',
+  };
+
+  Future<void> enableScan(List<Map<String, dynamic>> items) async {
+    await settings.update(settings.value.copyWith(notificationEnabled: true));
+    await service.initialize();
+    response = {'items': items, 'total': items.length};
+  }
+
+  test('订阅范围内今明确认截止只提醒一次，排除个人事项、过期、屏蔽词和范围外来源', () async {
+    final workspace = PersonalWorkspace(store, settings);
+    final session = ScheduleSession.fromJson(taskSessionJson());
+    await workspace.addAction(session, session.actions.single);
+    await enableScan([
+      deadlineRow(),
+      deadlineRow(occurrenceId: second, date: '2026-03-02', time: null),
+      deadlineRow(id: 'past', occurrenceId: linkedAction, time: '10:00'),
+      deadlineRow(
+        id: 'later',
+        occurrenceId: 'dddddddddddddddddddddddddddddddd',
+        date: '2026-03-03',
+      ),
+      deadlineRow(id: 'legacy', occurrenceId: null, time: null),
+      deadlineRow(
+        id: 'blocked',
+        occurrenceId: 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee',
+        title: '征兵',
+      ),
+      deadlineRow(
+        id: 'other',
+        occurrenceId: 'ffffffffffffffffffffffffffffffff',
+        source: '图书馆',
+      ),
+    ]);
+    await settings.update(
+      settings.value.copyWith(
+        subscriptionMode: 'custom',
+        subscribedDepts: ['教务处'],
+        blacklistKeywords: ['征兵'],
+      ),
+    );
+    final messages = <String>[];
+    await service.checkDdlReminders(now: scanNow, onMessage: messages.add);
+    expect(messages, ['有 2 项订阅通知今明截止，请查看近期截止']);
+    expect(previews, hasLength(2));
+    expect(previews.first, contains('选课'));
+    expect(previews.first, contains('2026-03-01（北京时间）'));
+    final stored = await store.read('ddl-reminders.v1') as List;
+    expect(stored, hasLength(2));
+    expect(
+      stored.every(
+        (key) =>
+            (key as String).endsWith('2026-03-01') ||
+            key.endsWith('2026-03-02'),
+      ),
+      isTrue,
+    );
+
+    await service.checkDdlReminders(now: scanNow, onMessage: messages.add);
+    expect(messages, hasLength(1));
+    expect(previews, hasLength(2));
+  });
+
+  test('按账号隔离已发送记录，扫描失败保留上次结果', () async {
+    await settings.switchProfile(account: true, accountId: 'alice');
+    await enableScan([deadlineRow()]);
+    final messages = <String>[];
+    await service.checkDdlReminders(now: scanNow, onMessage: messages.add);
+    expect(messages, ['订阅截止提醒：选课']);
+    final key = 'ddl-reminders.v1:account:alice';
+    expect(await store.read(key), hasLength(1));
+
+    offline = true;
+    await service.checkDdlReminders(now: scanNow, onMessage: messages.add);
+    expect(messages, hasLength(1));
+    expect(await store.read(key), hasLength(1));
+
+    offline = false;
+    await settings.switchProfile(account: false);
+    await enableScan([deadlineRow()]);
+    await service.checkDdlReminders(now: scanNow, onMessage: messages.add);
+    expect(messages, hasLength(2));
+    expect(await store.read('ddl-reminders.v1'), hasLength(1));
+  });
+
+  test('未开启本地通知时不扫描', () async {
+    await service.initialize();
+    response = {
+      'items': [deadlineRow()],
+      'total': 1,
+    };
+    final messages = <String>[];
+    await service.checkDdlReminders(now: scanNow, onMessage: messages.add);
+    expect(messages, isEmpty);
+    expect(previews, isEmpty);
+    expect(await store.read('ddl-reminders.v1'), isNull);
   });
 }

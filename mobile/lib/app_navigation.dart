@@ -9,12 +9,18 @@ class _TopRouteObserver extends NavigatorObserver {
   }
 }
 
+/// Ignores a deep-link identifier that is not a schedule occurrence ID.
+String? _occurrenceId(String? value) =>
+    value != null && RegExp(r'^[0-9a-f]{32}$').hasMatch(value) ? value : null;
+
 /// One navigator owns back gestures and overlays, including after folding.
 Future<void> openNoticeDetail(
   BuildContext context,
   AppServices services,
   String id, {
   Notice? preview,
+  String? sessionId,
+  String? actionId,
 }) async {
   final navigator = Navigator.of(context);
   await navigator.push(
@@ -22,6 +28,8 @@ Future<void> openNoticeDetail(
       services,
       id,
       preview: preview,
+      sessionId: _occurrenceId(sessionId),
+      actionId: _occurrenceId(actionId),
       split:
           context.findAncestorWidgetOfExactType<_MainShell>() != null &&
           _panes(context) != null,
@@ -77,6 +85,8 @@ class _NoticeRoute extends PageRouteBuilder<void> {
     AppServices services,
     this.id, {
     Notice? preview,
+    String? sessionId,
+    String? actionId,
     required bool split,
   }) : super(
          opaque: !split,
@@ -84,10 +94,19 @@ class _NoticeRoute extends PageRouteBuilder<void> {
            builder: (context) {
              final media = MediaQuery.of(context);
              final panes = split ? _panes(context) : null;
+             final account = services.account;
              final detail = DetailScreen(
                services: services,
                id: id,
                preview: preview,
+               sessionId: sessionId,
+               actionId: actionId,
+               corrections: account == null
+                   ? null
+                   : AccountCorrectionApi(
+                       account: account,
+                       client: services.repository.httpClient,
+                     ),
              );
              return Align(
                alignment: Alignment.centerRight,

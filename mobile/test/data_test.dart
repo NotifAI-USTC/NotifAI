@@ -706,7 +706,7 @@ void main() {
         repository.stats(),
         throwsA(
           isA<ApiException>()
-              .having((e) => e.message, 'message', contains('JSON'))
+              .having((e) => e.message, 'message', contains('无法读取通知，请稍后重试。'))
               .having((e) => e.cause, 'cause', isA<FormatException>()),
         ),
       );
@@ -935,7 +935,10 @@ void main() {
         (await repository.calendar(month: '2026-10')).entries.single.id,
         'n1',
       );
-      expect((await repository.deadlines()).single.deadline, '2026-11-02');
+      expect(
+        (await repository.deadlines()).items.single.deadline,
+        '2026-11-02',
+      );
       response = pageJson([noticeJson(), noticeJson()]);
       await expectLater(
         repository.calendar(week: '2026-W44'),
@@ -968,8 +971,8 @@ void main() {
       addTearDown(repository.dispose);
       addTearDown(client.close);
       final result = await repository.deadlines();
-      expect(result.map((item) => item.id), ['n1', 'n1']);
-      expect(result.map((item) => item.deadlineLabel), ['申请', '复核']);
+      expect(result.items.map((item) => item.id), ['n1', 'n1']);
+      expect(result.items.map((item) => item.deadlineLabel), ['申请', '复核']);
       data = pageJson([a, a]);
       await expectLater(repository.deadlines(), throwsA(isA<ApiException>()));
     });
@@ -994,7 +997,7 @@ void main() {
         page: 2,
         pageSize: 1,
       );
-      expect(items.single.id, 'short-page');
+      expect(items.items.single.id, 'short-page');
       expect(requests, hasLength(1));
       expect(requests.single.queryParameters['page'], '2');
       expect(requests.single.queryParameters['pageSize'], '1');
@@ -1324,7 +1327,7 @@ void main() {
       );
       final stillReturned = await repository.batch(['n3'], light: true);
       expect(stillReturned.single.id, 'n3');
-      expect(repository.cacheWarning, contains('离线缓存写入失败'));
+      expect(repository.cacheWarning, contains('无法保存离线内容'));
       expect(await repository.cachedSummary('n3'), isNull);
       repository.dispose();
       client.close();
@@ -1471,8 +1474,8 @@ void main() {
         expect(repository.cacheWarning, isNull);
         final detail = await repository.detail('n1');
         expect(detail.cleanContent, contains('完整正文'));
-        expect(repository.cacheWarning, contains('索引损坏'));
-        expect(repository.cacheWarning, contains('已清理并重置'));
+        expect(repository.cacheWarning, contains('无法读取'));
+        expect(repository.cacheWarning, contains('请重新下载'));
         expect(await repository.cachedDetail('old'), isNull);
         expect(
           (await repository.cachedDetail('n1'))!.value.cleanContent,
@@ -1528,7 +1531,7 @@ void main() {
         );
         final detail = await repository.detail('n1');
         expect(detail.id, 'n1');
-        expect(repository.cacheWarning, contains('离线缓存写入失败'));
+        expect(repository.cacheWarning, contains('无法保存离线内容'));
         expect(await repository.cachedDetail('n1'), isNull);
         expect((await repository.cachedDetail('old'))!.value.id, 'old');
       } finally {

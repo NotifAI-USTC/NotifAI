@@ -8,14 +8,20 @@ import '../data/models.dart';
 import '../data/notice_repository.dart';
 import '../data/notice_analysis.dart';
 import '../data/personal_workspace.dart';
-import '../services/reminder_rules.dart';
-import 'personal_tasks.dart';
-import 'notice_evidence.dart';
+import '../data/schedule_api.dart';
 import '../services/notice_content.dart';
+import '../services/reminder_rules.dart';
 import '../ui/common.dart';
 import '../ui/deadline_picker.dart';
 import '../ui/harmony_design.dart';
+import '../ui/image_preview.dart';
 import '../ui/notice_quick_actions.dart';
+import 'notice_correction.dart';
+import 'notice_evidence.dart';
+import 'personal_tasks.dart';
+import 'related_notices.dart';
+import 'report_issue.dart';
+import 'session_section.dart';
 
 class DetailScreen extends StatefulWidget {
   const DetailScreen({
@@ -23,10 +29,19 @@ class DetailScreen extends StatefulWidget {
     required this.services,
     required this.id,
     this.preview,
+    this.sessionId,
+    this.actionId,
+    this.corrections,
   });
   final AppServices services;
   final String id;
   final Notice? preview;
+
+  /// Session-bound corrections client; guests and unconfigured apps hide it.
+  final NoticeCorrectionApi? corrections;
+
+  /// The session or action a link points at, highlighted once sessions load.
+  final String? sessionId, actionId;
   @override
   State<DetailScreen> createState() => _DetailScreenState();
 }
@@ -38,13 +53,74 @@ class _DetailScreenState extends State<DetailScreen> {
   bool _loading = true;
   bool _retrying = false;
   Notice? _bodySource;
+  List<ScheduleSession> _sessions = const [];
+  Set<String> _taskActionIds = const {};
   int _generation = 0;
+
+  /// The campus role decides which audience group opens first; '' is unset.
+  String get _role => widget.services.campusPreferences?.role ?? '';
+
+  /// Actions that already have an open personal task, for the session cards.
+  Future<void> _loadTaskActions() async {
+    if (!widget.services.settings.profileReady) return;
+    try {
+      final tasks = await PersonalWorkspace(
+        widget.services.store,
+        widget.services.settings,
+      ).tasks();
+      if (!mounted) return;
+      setState(() {
+        _taskActionIds = {
+          for (final task in tasks)
+            if (task.actionId != null &&
+                task.completedAt == null &&
+                !task.hidden &&
+                !task.cancelled)
+              task.actionId!,
+        };
+      });
+    } catch (_) {
+      // A missing task list only hides the shortcut to an existing task.
+    }
+  }
+
+  Future<void> _addActionTask(
+    Notice notice,
+    ScheduleAction action,
+    bool personalConfirm,
+  ) async {
+    final session = _sessions
+        .where((item) => item.id == action.sessionId)
+        .firstOrNull;
+    if (session == null) {
+      showMessage(context, '场次信息已更新，请刷新后重试。', error: true);
+      return;
+    }
+    await createActionTask(
+      context,
+      widget.services,
+      session,
+      action,
+      personalConfirm: personalConfirm,
+      notice: notice,
+    );
+    await _loadTaskActions();
+  }
+
+  void _openTask(String actionId) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => PersonalTasksScreen(services: widget.services),
+      ),
+    );
+  }
 
   @override
   void initState() {
     super.initState();
     widget.services.reminders.addListener(_remindersChanged);
     unawaited(_load());
+    unawaited(_loadTaskActions());
   }
 
   @override
@@ -59,7 +135,10 @@ class _DetailScreenState extends State<DetailScreen> {
       _content = null;
       _bodySource = null;
       _cacheMessage = null;
+      _sessions = const [];
+      _taskActionIds = const {};
       unawaited(_load());
+      unawaited(_loadTaskActions());
     } else if (widget.preview != oldWidget.preview) {
       _showPreview();
     }
@@ -147,12 +226,12 @@ class _DetailScreenState extends State<DetailScreen> {
           }
         } catch (error) {
           if (!current()) return;
-          setState(() => _cacheMessage = '本地缓存不可用：$error');
+          setState(() => _cacheMessage = '无法读取本机通知。');
         }
       }
       final notice = await repository.detail(id);
       if (!current()) return;
-      if (notice.id != id) throw const ApiException('详情 ID 与请求不一致');
+      if (notice.id != id) throw const ApiException('返回的详情与所选通知不符。');
       setState(() {
         final shown = _notice;
         final body = _bodySource;
@@ -164,14 +243,14 @@ class _DetailScreenState extends State<DetailScreen> {
               ? body
               : notice,
         );
-        _cacheMessage = older ? '在线详情版本较旧，保留较新的通知信息。' : repository.cacheWarning;
+        _cacheMessage = older ? '已显示较新的通知内容。' : repository.cacheWarning;
       });
       unawaited(widget.services.reminders.reconcile());
     } catch (e) {
       if (current()) {
         setState(() {
-          final fallback = _content == null ? '' : '；当前保留已加载的详情。';
-          _error = '加载通知详情失败：$e$fallback';
+          final fallback = _content == null ? '加载失败，请重试。' : '更新失败，仍显示上次内容。';
+          _error = '详情$fallback';
         });
       }
     } finally {
@@ -252,10 +331,10 @@ class _DetailScreenState extends State<DetailScreen> {
       context: context,
       builder: (context) => AlertDialog(
         scrollable: true,
-        title: const Text('安排本地提醒'),
+        title: const Text('设置提醒'),
         content: Text(
-          '截止事项：${stage?.description ?? day}${stage?.time == null ? '（未注明时刻）' : ''}\n\n'
-          '将在 ${dateOnly(when)} ${time.format(context)}（设备当前时区）提醒，并将此通知标为重要。再次设置只会替换此项提醒。系统省电和通知权限可能影响提醒；这不是新通知后台推送。',
+          '截止事项：${stage?.description ?? day}${stage?.time == null ? '（未注明时刻）' : ''}\n'
+          '提醒时间：${dateOnly(when)} ${time.format(context)}（设备时区）\n\n通知将标为重要。重新设置会替换这项提醒。系统权限和省电设置可能影响送达。',
         ),
         actions: [
           TextButton(
@@ -309,40 +388,19 @@ class _DetailScreenState extends State<DetailScreen> {
       );
       if (mounted) {
         setState(() {});
-        showMessage(context, '系统提醒已注册');
+        showMessage(context, '已设置提醒');
       }
     });
   }
 
-  Future<void> _preview(String url, String? alt) async {
+  Future<void> _preview(String url) async {
     if (safeHttpUri(url, trusted: true) == null) return;
-    await Navigator.push<void>(
+    final images = _content?.images ?? const <String>[];
+    final index = images.indexOf(url);
+    await showImagePreview(
       context,
-      MaterialPageRoute(
-        builder: (context) => Scaffold(
-          appBar: adaptivePageBar(
-            context,
-            title: Text(alt?.isNotEmpty == true ? alt! : '通知图片'),
-          ),
-          body: SafeArea(
-            child: InteractiveViewer(
-              minScale: .5,
-              maxScale: 5,
-              child: Center(
-                child: Image.network(
-                  url,
-                  semanticLabel: alt ?? '通知图片',
-                  errorBuilder: (_, error, stackTrace) => const EmptyNotice(
-                    icon: Icons.broken_image_outlined,
-                    title: '图片加载失败',
-                    message: '请检查网络，或前往来源页面查看。',
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
+      images: index < 0 ? [url] : images,
+      initialIndex: index < 0 ? 0 : index,
     );
   }
 
@@ -411,6 +469,7 @@ class _DetailScreenState extends State<DetailScreen> {
                   child: NoticeQuickActions(
                     services: widget.services,
                     notice: notice,
+                    sessions: _sessions,
                   ),
                 ),
               ),
@@ -442,12 +501,12 @@ class _DetailScreenState extends State<DetailScreen> {
       ),
       if (_content == null)
         if (_error != null)
-          ErrorNotice(message: '正文尚未缓存。$_error', onRetry: _load)
+          ErrorNotice(message: '正文尚未缓存，加载失败。', onRetry: _load)
         else
-          const Text('正文尚未缓存，正在尝试获取完整详情。'),
+          const Text('正在加载正文…'),
       if (notice.lastCrawl != null)
         Text(
-          '最近抓取：${DateTime.parse(notice.lastCrawl!).toLocal().toString().substring(0, 16)}',
+          '最近获取：${DateTime.parse(notice.lastCrawl!).toLocal().toString().substring(0, 16)}',
           style: theme.textTheme.bodySmall,
         ),
       const SizedBox(height: 12),
@@ -576,7 +635,7 @@ class _DetailScreenState extends State<DetailScreen> {
                   Icon(Icons.auto_awesome, color: theme.colorScheme.primary),
                   const SizedBox(width: 8),
                   Expanded(
-                    child: Text('AI 信息提炼', style: theme.textTheme.titleMedium),
+                    child: Text('AI 摘要', style: theme.textTheme.titleMedium),
                   ),
                 ],
               ),
@@ -597,7 +656,7 @@ class _DetailScreenState extends State<DetailScreen> {
                   style: theme.textTheme.bodyLarge?.copyWith(height: 1.7),
                 ),
               ] else
-                const Text('暂无 AI 摘要，请以通知原文为准。'),
+                const Text('暂无 AI 摘要'),
               if (notice.deadline case final day?
                   when notice.deadlineOccurrences.isEmpty &&
                       analysis.deadlines.every((item) => item.due.date != day))
@@ -624,7 +683,7 @@ class _DetailScreenState extends State<DetailScreen> {
                     icon: Icons.checklist,
                   )
                 else if (notice.coreAction.isNotEmpty)
-                  _Fact('核心行动 / 地点', notice.coreAction, icon: Icons.task_alt),
+                  _Fact('事项与地点', notice.coreAction, icon: Icons.task_alt),
                 if (analysis.location.isNotEmpty)
                   _Fact('地点', analysis.location, icon: Icons.place_outlined),
                 if (analysis.materials.isNotEmpty)
@@ -649,10 +708,26 @@ class _DetailScreenState extends State<DetailScreen> {
                   EvidenceLink(quote: quote, content: _content),
               ],
               const SizedBox(height: 12),
-              Text('AI 提炼仅供参考，请以官网原文为准。', style: theme.textTheme.bodySmall),
+              Text('重要信息请以原文为准。', style: theme.textTheme.bodySmall),
             ],
           ),
         ),
+      ),
+      SessionSection(
+        services: widget.services,
+        noticeId: notice.id,
+        notice: notice,
+        role: _role,
+        selectedSessionId: widget.sessionId,
+        selectedActionId: widget.actionId,
+        taskActionIds: _taskActionIds,
+        onAddTask: (action, {personalConfirm = false}) =>
+            _addActionTask(notice, action, personalConfirm),
+        onOpenTask: _openTask,
+        onOpenNotice: (id) => openNoticeDetail(context, widget.services, id),
+        onSessions: (sessions) {
+          if (mounted) setState(() => _sessions = sessions);
+        },
       ),
       const SizedBox(height: 16),
       Row(
@@ -673,6 +748,18 @@ class _DetailScreenState extends State<DetailScreen> {
       ),
       const SizedBox(height: 12),
       if (_content != null) ..._fullBody(context, notice, _content!),
+      RelatedNoticesSection(services: widget.services, noticeId: notice.id),
+      ReportIssueForm(
+        services: widget.services,
+        noticeId: notice.id,
+        revision: notice.revision,
+      ),
+      NoticeCorrectionSection(
+        account: widget.services.account,
+        noticeId: notice.canonicalId ?? notice.id,
+        revision: notice.revision,
+        api: widget.corrections,
+      ),
     ];
   }
 
@@ -720,7 +807,7 @@ class _DetailScreenState extends State<DetailScreen> {
       if (content.limited)
         const Padding(
           padding: EdgeInsets.only(bottom: 12),
-          child: Text('部分过深或过于复杂的正文结构已安全忽略，可前往官网查看完整内容。'),
+          child: Text('部分正文无法显示，请到官网查看。'),
         ),
       if (content.html.trim().isNotEmpty)
         SelectionArea(
@@ -736,7 +823,7 @@ class _DetailScreenState extends State<DetailScreen> {
             },
             onTapImage: (image) {
               if (image.sources.isNotEmpty) {
-                unawaited(_preview(image.sources.first.url, image.alt));
+                unawaited(_preview(image.sources.first.url));
               }
             },
             onErrorBuilder: (_, element, error) =>
@@ -746,8 +833,8 @@ class _DetailScreenState extends State<DetailScreen> {
       else
         const EmptyNotice(
           icon: Icons.article_outlined,
-          title: '暂无原文内容',
-          message: '可通过“查看官网”阅读来源页面。',
+          title: '暂无原文',
+          message: '如有官网链接，可到官网查看。',
         ),
       const Divider(height: 40),
       Text('附件', style: theme.textTheme.titleLarge),

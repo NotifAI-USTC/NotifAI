@@ -273,13 +273,22 @@ class NoticeAttachment {
   Map<String, dynamic> toJson() => {'name': name, 'url': url};
 }
 
-String? _sourceId(Object? value) {
+final _sourceIdPattern = RegExp(
+  r'^(?:[A-Za-z0-9_.-]{1,200}|partner:(?:official|api):[a-z][a-z0-9_-]{0,47}:[a-z][a-z0-9_-]{0,47})$',
+);
+
+bool isValidSourceId(Object? value) =>
+    value is String && _sourceIdPattern.hasMatch(value);
+
+String? validatedSourceId(Object? value) {
   if (value == null) return null;
-  if (value is! String || !RegExp(r'^[A-Za-z0-9_-]{1,200}$').hasMatch(value)) {
+  if (!isValidSourceId(value)) {
     throw const DataValidationException('来源 ID 格式无效');
   }
-  return value;
+  return value as String;
 }
+
+String? _sourceId(Object? value) => validatedSourceId(value);
 
 String? _choice(Object? value, Set<String> choices) {
   if (value == null) return null;
@@ -311,7 +320,7 @@ String validatedOccurrenceId(Object? value) {
 String? validatedDeadlineTime(Object? value) {
   if (value == null) return null;
   if (value is! String ||
-      !RegExp(r'^(?:[01]\d|2[0-3]):[0-5]\d$').hasMatch(value)) {
+      !RegExp(r'^(?:(?:[01]\d|2[0-3]):[0-5]\d|24:00)$').hasMatch(value)) {
     throw const DataValidationException('截止时刻必须是 HH:mm');
   }
   return value;
@@ -332,24 +341,40 @@ class DeadlineOccurrence {
     required this.date,
     this.time,
     this.audience,
+    this.before = false,
+    this.sessionId,
   });
+  final bool before;
+  final String? sessionId;
   final String occurrenceId, label, date;
   final String? time, audience;
-  String get description =>
-      [label, ?audience, date, if (time != null) '$time 北京时间'].join(' · ');
+  String get description => [
+    label,
+    ?audience,
+    before && time == null ? '$date前' : date,
+    if (time != null) '$time 北京时间',
+  ].join(' · ');
   DateTime? get instant =>
       time == null ? null : DateTime.parse('${date}T$time:00+08:00');
 
   factory DeadlineOccurrence.fromJson(Object? value) {
     final r = validatedRecord(value);
     const keys = {'occurrenceId', 'label', 'date', 'time', 'audience'};
-    if (r.length != keys.length || !keys.every(r.containsKey)) {
+    if (!keys.every(r.containsKey) ||
+        r.keys.any(
+          (key) => !keys.contains(key) && key != 'before' && key != 'sessionId',
+        ) ||
+        (r.containsKey('before') && r['before'] is! bool)) {
       throw const DataValidationException('截止事项字段无效');
     }
     final date = _text(r['date'], '截止日期', 10);
     parseDateOnly(date);
     return DeadlineOccurrence(
       occurrenceId: validatedOccurrenceId(r['occurrenceId']),
+      before: r['before'] == true,
+      sessionId: r['sessionId'] == null
+          ? null
+          : validatedOccurrenceId(r['sessionId']),
       label: validatedDeadlineText(r['label']),
       date: date,
       time: validatedDeadlineTime(r['time']),
@@ -362,6 +387,8 @@ class DeadlineOccurrence {
   Map<String, dynamic> toJson() => {
     'occurrenceId': occurrenceId,
     'label': label,
+    if (before) 'before': true,
+    'sessionId': ?sessionId,
     'date': date,
     'time': time,
     'audience': audience,
@@ -787,7 +814,11 @@ class DeadlineEntry extends CalendarEntry {
     this.occurrenceId,
     this.deadlineLabel,
     this.deadlineTime,
+    this.before = false,
+    this.sessionId,
   }) : super(deadline: deadline);
+  final bool before;
+  final String? sessionId;
   final String aiSummary, targetAudience;
   final String? occurrenceId, deadlineLabel, deadlineTime;
   String get key => occurrenceId == null ? id : '$id:$occurrenceId';
@@ -798,6 +829,8 @@ class DeadlineEntry extends CalendarEntry {
       DeadlineOccurrence(
         occurrenceId: stageId,
         label: deadlineLabel ?? '截止事项',
+        before: before,
+        sessionId: sessionId,
         date: deadline,
         time: deadlineTime,
         audience: targetAudience.isEmpty ? null : targetAudience,
@@ -834,6 +867,10 @@ class DeadlineEntry extends CalendarEntry {
     if (id != null) parseDateOnly(_text(r['deadline'], '截止日期', 10));
     return DeadlineEntry(
       occurrenceId: id,
+      before: r['before'] == true,
+      sessionId: r['sessionId'] == null
+          ? null
+          : validatedOccurrenceId(r['sessionId']),
       deadlineLabel: label,
       deadlineTime: time,
       id: entry.id,
@@ -855,6 +892,8 @@ class DeadlineEntry extends CalendarEntry {
     if (occurrenceId != null) ...{
       'occurrenceId': occurrenceId,
       'deadlineLabel': deadlineLabel,
+      if (before) 'before': true,
+      'sessionId': ?sessionId,
       'deadlineTime': deadlineTime,
     },
     'aiSummary': aiSummary,
@@ -955,6 +994,8 @@ class NoticeQuery {
     this.contentType,
     this.dateFrom,
     this.dateTo,
+    this.rangeFrom,
+    this.rangeTo,
     List<String> sources = const [],
     List<String> sourceIds = const [],
     this.sort = 'latest',
@@ -976,6 +1017,7 @@ class NoticeQuery {
        categories = List.unmodifiable(categories),
        excludeIds = List.unmodifiable(excludeIds);
   final String? keyword, source, contentType, dateFrom, dateTo, cursor;
+  final String? rangeFrom, rangeTo;
   final List<String> sources, sourceIds, categories, excludeIds;
   final String? snapshot;
   final String sort;
@@ -1026,6 +1068,18 @@ class NoticeQuery {
             0) {
       throw const DataValidationException('起始日期不能晚于结束日期');
     }
+    if (rangeFrom != null || rangeTo != null) {
+      if (pageSize > 500) {
+        throw const DataValidationException('日历范围查询每页最多 500 条');
+      }
+      if (rangeFrom != null) params['rangeFrom'] = _date(rangeFrom);
+      if (rangeTo != null) params['rangeTo'] = _date(rangeTo);
+      if (rangeFrom != null &&
+          rangeTo != null &&
+          rangeFrom!.compareTo(rangeTo!) > 0) {
+        throw const DataValidationException('起始日期不能晚于结束日期');
+      }
+    }
     if (cursor != null) params['cursor'] = _text(cursor, '光标', 4096);
     if (hasDeadline != null) params['hasDeadline'] = '$hasDeadline';
     if (sources.isNotEmpty) {
@@ -1070,6 +1124,8 @@ class NoticeQuery {
     Object? contentType = _unchanged,
     Object? dateFrom = _unchanged,
     Object? dateTo = _unchanged,
+    Object? rangeFrom = _unchanged,
+    Object? rangeTo = _unchanged,
     List<String>? sources,
     List<String>? sourceIds,
     String? sort,
@@ -1095,6 +1151,10 @@ class NoticeQuery {
         ? this.dateFrom
         : dateFrom as String?,
     dateTo: identical(dateTo, _unchanged) ? this.dateTo : dateTo as String?,
+    rangeFrom: identical(rangeFrom, _unchanged)
+        ? this.rangeFrom
+        : rangeFrom as String?,
+    rangeTo: identical(rangeTo, _unchanged) ? this.rangeTo : rangeTo as String?,
     sources: sources ?? this.sources,
     sourceIds: sourceIds ?? this.sourceIds,
     sort: sort ?? this.sort,

@@ -47,9 +47,12 @@ Uint8List collectionBytes(Iterable<Notice> notices) {
   return bytes.takeBytes();
 }
 
-Future<void> exportCollection(Iterable<Notice> notices) async {
-  final bytes = collectionBytes(notices);
-  final name = 'notifai-collection-${dateOnly(DateTime.now())}.json';
+Future<void> _saveDocument({
+  required String name,
+  required Uint8List bytes,
+  required String mimeType,
+  required String title,
+}) async {
   if (isHarmonyOS) {
     await const MethodChannel('notifai/platform_actions')
         .invokeMethod<void>('saveDocument', {'name': name, 'bytes': bytes});
@@ -57,8 +60,23 @@ Future<void> exportCollection(Iterable<Notice> notices) async {
     await FilePicker.saveFile(
       fileName: name,
       bytes: bytes,
-      mimeType: 'application/json',
-      dialogTitle: '导出通知',
+      mimeType: mimeType,
+      dialogTitle: title,
     );
   }
 }
+
+Future<void> exportCollection(Iterable<Notice> notices) => _saveDocument(
+  name: 'notifai-collection-${dateOnly(DateTime.now())}.json',
+  bytes: collectionBytes(notices),
+  mimeType: 'application/json',
+  title: '导出通知',
+);
+
+/// Saves the Markdown export of a favorites folder as a file.
+Future<void> exportFavoritesMarkdown(String text) => _saveDocument(
+  name: 'notifai-favorites.md',
+  bytes: Uint8List.fromList(utf8.encode(text)),
+  mimeType: 'text/markdown',
+  title: '导出收藏夹',
+);

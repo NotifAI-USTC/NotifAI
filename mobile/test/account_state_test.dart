@@ -8,6 +8,7 @@ import 'package:http/testing.dart';
 import 'package:notifai_mobile/data/account_api.dart';
 import 'package:notifai_mobile/data/local_store.dart';
 import 'package:notifai_mobile/state/account.dart';
+import 'package:notifai_mobile/state/cloud_merge.dart';
 import 'package:notifai_mobile/state/user_settings.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -153,6 +154,110 @@ void main() {
     },
   );
 
+  Future<void> restorePrivacyAccount() async {
+    session = (userId: id, token: token);
+    handle = (request) => request.url.path.endsWith('/session')
+        ? http.Response(jsonEncode(accountJson), 200)
+        : snapshot(0, null);
+    await account.restore();
+  }
+
+  Matcher failure(String code) => throwsA(
+    isA<AccountApiException>().having((error) => error.code, 'code', code),
+  );
+
+  http.Response challenge({bool expired = false}) => http.Response(
+    jsonEncode({
+      'challenge': 'c' * 43,
+      'expiresAt': DateTime.now()
+          .toUtc()
+          .add(Duration(minutes: expired ? -1 : 2))
+          .toIso8601String(),
+    }),
+    200,
+  );
+
+  test('删除成功清理当前账号和已落盘草稿，保留游客与其他账号', () async {
+    await settings.togglePin('guest-pin');
+    await settings.markRead('guest-read');
+    await restorePrivacyAccount();
+    final prefix = 'account-cloud-draft.v1:${Uri.encodeComponent(endpoint)}:';
+    await store.write('${prefix}other', {'revision': 2});
+    await store.write('$prefix$id', {'obsolete': true});
+    final calls = <String>[];
+    handle = (request) {
+      calls.add(request.url.path);
+      if (request.url.path.endsWith('/delete-challenge')) return challenge();
+      expect(jsonDecode(request.body), {
+        'challenge': 'c' * 43,
+        'confirmation': 'DELETE',
+      });
+      return http.Response('', 204);
+    };
+    await account.beginDelete();
+    await account.deleteSelf('DELETE');
+    expect(calls, ['/api/me/delete-challenge', '/api/me/delete']);
+    expect(account.user, isNull);
+    expect(session, isNull);
+    expect(account.hasUnsynced, isFalse);
+    expect(account.status, AccountStatus.guest);
+    expect(account.notice, contains('账号已删除'));
+    expect(settings.accountMode, isFalse);
+    expect(settings.value.pinnedIds, ['guest-pin']);
+    expect(settings.value.readIds, ['guest-read']);
+    expect(await store.read('$prefix$id'), isNull);
+    expect(await store.read('${prefix}other'), {'revision': 2});
+  });
+
+  test('过期、取消、确认词不匹配、出现未同步修改时均不提交删除', () async {
+    await restorePrivacyAccount();
+    var expired = true;
+    final calls = <String>[];
+    handle = (request) {
+      calls.add(request.url.path);
+      return challenge(expired: expired);
+    };
+    final invalid = failure('DELETE_CONFIRMATION_REQUIRED');
+    await expectLater(account.beginDelete(), invalid);
+    expired = false;
+    await account.beginDelete();
+    account.cancelDelete();
+    await expectLater(account.deleteSelf('DELETE'), invalid);
+    await account.beginDelete();
+    await expectLater(account.deleteSelf('DELETE '), invalid);
+    await account.beginDelete();
+    await settings.togglePin('pending');
+    expect(account.hasUnsynced, isTrue);
+    await expectLater(
+      account.deleteSelf('DELETE'),
+      failure('ACCOUNT_UNSYNCED'),
+    );
+    await expectLater(account.beginDelete(), failure('ACCOUNT_UNSYNCED'));
+    expect(calls, List.filled(4, '/api/me/delete-challenge'));
+    expect(session?.userId, id);
+    expect(settings.value.pinnedIds, ['pending']);
+  });
+
+  test('私密日历拒绝过期页面的账号，服务器身份失效时退回游客', () async {
+    await restorePrivacyAccount();
+    var calls = 0;
+    handle = (request) {
+      calls++;
+      return http.Response('{"detail":"AUTH_REQUIRED"}', 401);
+    };
+    await expectLater(
+      account.calendarFeeds('other'),
+      failure('ACCOUNT_CHANGED'),
+    );
+    expect(calls, 0);
+    expect(session?.userId, id);
+    await expectLater(account.calendarFeeds(id), failure('AUTH_REQUIRED'));
+    expect(calls, 1);
+    expect(session, isNull);
+    expect(account.status, AccountStatus.guest);
+    expect(settings.accountMode, isFalse);
+  });
+
   test('离线未验证会话可以仅退出本机并恢复游客，保留账号草稿', () async {
     await settings.toggleImportant('guest');
     await settings.update(settings.value.copyWith(notificationEnabled: true));
@@ -160,7 +265,11 @@ void main() {
     final key = 'account-cloud-draft.v1:${Uri.encodeComponent(endpoint)}:$id';
     final draft = {
       'revision': 1,
-      'settings': jsonEncode(projectCloudSettings(UserPreferences.defaults().copyWith(pinnedIds: ['pending']))),
+      'settings': jsonEncode(
+        projectCloudSettings(
+          UserPreferences.defaults().copyWith(pinnedIds: ['pending']),
+        ),
+      ),
     };
     await store.write(key, draft);
     final requests = <String>[];
@@ -175,7 +284,7 @@ void main() {
     await account.signOutLocally();
     expect(requests, ['/api/auth/session']);
     expect(session, isNull);
-    expect(account.notice, contains('未注销服务器'));
+    expect(account.notice, contains('服务器上的登录仍有效'));
     expect(settings.accountMode, isFalse);
     expect(settings.value.importantIds, ['guest']);
     expect(settings.value.notificationEnabled, isTrue);
@@ -238,7 +347,9 @@ void main() {
     final draft = jsonDecode(record['settings'] as String) as Map;
     expect(draft['pinnedIds'], ['pending']);
     expect(draft, isNot(contains('importantIds')));
-    expect((await store.read('account-device.v1:$id') as Map)['importantIds'], ['local']);
+    expect((await store.read('account-device.v1:$id') as Map)['importantIds'], [
+      'local',
+    ]);
   });
 
   test('saved login hides guest preferences before verification and through cloud failure', () async {
@@ -392,189 +503,443 @@ void main() {
     expect(account.status, AccountStatus.conflict);
   });
 
-  test('latest draft survives reopening storage and an unavailable cloud load', () async {
-    await settings.toggleImportant('guest');
+  test(
+    'latest draft survives reopening storage and an unavailable cloud load',
+    () async {
+      await settings.toggleImportant('guest');
+      final initial = UserPreferences.defaults();
+      final firstPut = Completer<void>();
+      final firstReply = Completer<http.Response>();
+      final revisions = <String?>[];
+      var cloudRevision = 1;
+      var cloudPreferences = initial;
+      var canRead = true;
+      handle = (request) {
+        if (request.url.path.endsWith('/session')) {
+          return http.Response(jsonEncode(accountJson), 200);
+        }
+        if (request.method != 'PUT') {
+          return canRead
+              ? snapshot(cloudRevision, cloudPreferences)
+              : http.Response('{"detail":"ACCOUNT_STORAGE_UNAVAILABLE"}', 503);
+        }
+        revisions.add(request.headers['If-Match']);
+        if (revisions.length == 1) {
+          firstPut.complete();
+          return firstReply.future;
+        }
+        if (revisions.length == 2) throw http.ClientException('Offline');
+        cloudRevision++;
+        cloudPreferences = parseCloudSettings(
+          (jsonDecode(request.body) as Map)['settings'],
+        );
+        return snapshot(cloudRevision, cloudPreferences);
+      };
+      session = (userId: id, token: token);
+      await account.restore();
+      await settings.togglePin('older');
+      await firstPut.future.timeout(const Duration(seconds: 3));
+      await settings.togglePin('latest');
+      await settings.togglePin('older');
+      cloudRevision = 2;
+      cloudPreferences = initial.copyWith(pinnedIds: ['older']);
+      firstReply.complete(snapshot(cloudRevision, cloudPreferences));
+      await waitFor(
+        account,
+        () => account.status == AccountStatus.dirty && !account.busy,
+      );
+      expect(revisions, ['"1"', '"2"']);
+
+      canRead = false;
+      await restart();
+      await account.restore();
+      expect(account.status, AccountStatus.unavailable);
+      expect(settings.accountMode, isTrue);
+      expect(settings.value.pinnedIds, isEmpty);
+
+      canRead = true;
+      await account.restore();
+      await waitFor(
+        account,
+        () => account.status == AccountStatus.synced && !account.busy,
+      );
+      expect(revisions, ['"1"', '"2"', '"2"']);
+      expect(cloudPreferences.pinnedIds, ['latest']);
+      expect(settings.value.pinnedIds, ['latest']);
+    },
+  );
+
+  test(
+    'restored draft conflicts with a newer revision until explicitly discarded',
+    () async {
+      final initial = UserPreferences.defaults();
+      var cloudRevision = 1;
+      var writes = 0;
+      handle = (request) {
+        if (request.url.path.endsWith('/session')) {
+          return http.Response(jsonEncode(accountJson), 200);
+        }
+        if (request.method == 'PUT') {
+          writes++;
+          throw http.ClientException('Offline');
+        }
+        return snapshot(
+          cloudRevision,
+          cloudRevision == 1
+              ? initial
+              : initial.copyWith(pinnedIds: ['remote']),
+        );
+      };
+      session = (userId: id, token: token);
+      await account.restore();
+      await settings.toggleImportant('device');
+      await settings.update(settings.value.copyWith(notificationEnabled: true));
+      await settings.togglePin('local');
+      await waitFor(
+        account,
+        () => account.status == AccountStatus.dirty && !account.busy,
+      );
+
+      cloudRevision = 2;
+      await restart();
+      await account.restore();
+      expect(account.status, AccountStatus.conflict);
+      expect(account.canOverwrite, isTrue);
+      expect(settings.value.pinnedIds, ['local']);
+      expect(writes, 1);
+
+      expect(settings.value.importantIds, ['device']);
+      expect(settings.value.notificationEnabled, isTrue);
+      await account.useCloudVersion();
+      expect(settings.value.importantIds, ['device']);
+      expect(settings.value.notificationEnabled, isTrue);
+      await restart();
+      await account.restore();
+      expect(account.status, AccountStatus.synced);
+      expect(settings.value.pinnedIds, ['remote']);
+      expect(writes, 1);
+    },
+  );
+
+  test(
+    'a matching cloud version confirms a draft even after a lost PUT response',
+    () async {
+      var cloudRevision = 1;
+      var cloudPreferences = UserPreferences.defaults();
+      var writes = 0;
+      handle = (request) {
+        if (request.url.path.endsWith('/session')) {
+          return http.Response(jsonEncode(accountJson), 200);
+        }
+        if (request.method == 'PUT') {
+          writes++;
+          cloudRevision++;
+          cloudPreferences = parseCloudSettings(
+            (jsonDecode(request.body) as Map)['settings'],
+          );
+          throw http.ClientException('Lost response after server commit');
+        }
+        return snapshot(cloudRevision, cloudPreferences);
+      };
+      session = (userId: id, token: token);
+      await account.restore();
+      await settings.togglePin('local');
+      await waitFor(
+        account,
+        () => account.status == AccountStatus.dirty && !account.busy,
+      );
+
+      await restart();
+      await account.restore();
+      expect(account.status, AccountStatus.synced);
+      expect(account.hasUnsynced, isFalse);
+      expect(settings.value.pinnedIds, ['local']);
+
+      cloudRevision++;
+      cloudPreferences = cloudPreferences.copyWith(pinnedIds: ['remote']);
+      await restart();
+      await account.restore();
+      expect(account.status, AccountStatus.synced);
+      expect(settings.value.pinnedIds, ['remote']);
+      expect(writes, 1);
+    },
+  );
+
+  test(
+    'draft is not restored for another identity or endpoint after sign-out',
+    () async {
+      const otherId = 'cccccccccccccccccccccccccccccccc';
+      final initial = UserPreferences.defaults();
+      var currentId = id;
+      var cloudRevision = 1;
+      var writes = 0;
+      handle = (request) {
+        if (request.url.path.endsWith('/session')) {
+          return http.Response(
+            jsonEncode({...accountJson, 'id': currentId}),
+            200,
+          );
+        }
+        if (request.url.path.endsWith('/logout')) return http.Response('', 204);
+        if (request.method == 'PUT') {
+          writes++;
+          throw http.ClientException('Offline');
+        }
+        return snapshot(cloudRevision, initial);
+      };
+      session = (userId: id, token: token);
+      await account.restore();
+      await settings.togglePin('private-draft');
+      await waitFor(
+        account,
+        () => account.status == AccountStatus.dirty && !account.busy,
+      );
+      await account.signOut();
+      expect(settings.accountMode, isFalse);
+      expect(settings.value.pinnedIds, isEmpty);
+
+      currentId = otherId;
+      session = (userId: id, token: token);
+      await restart();
+      await account.restore();
+      expect(account.status, AccountStatus.guest);
+      expect(settings.value.pinnedIds, isEmpty);
+      session = (userId: otherId, token: token);
+      await account.restore();
+      expect(account.user?.id, otherId);
+      expect(account.status, AccountStatus.synced);
+      expect(settings.value.pinnedIds, isEmpty);
+
+      currentId = id;
+      session = (userId: id, token: token);
+      await restart(
+        draftNamespace:
+            'session.v1:https://other.example/api|https://other.example',
+      );
+      await account.restore();
+      expect(account.status, AccountStatus.synced);
+      expect(settings.value.pinnedIds, isEmpty);
+
+      cloudRevision = 2;
+      await restart();
+      await account.restore();
+      expect(account.status, AccountStatus.conflict);
+      expect(settings.value.pinnedIds, ['private-draft']);
+      expect(writes, 1);
+    },
+  );
+
+  test('合并基线随草稿持久化，重启后仍能区分本机与云端的新增', () async {
     final initial = UserPreferences.defaults();
-    final firstPut = Completer<void>();
-    final firstReply = Completer<http.Response>();
+    final key = 'account-cloud-draft.v1:${Uri.encodeComponent(endpoint)}:$id';
     final revisions = <String?>[];
     var cloudRevision = 1;
     var cloudPreferences = initial;
-    var canRead = true;
-    handle = (request) {
-      if (request.url.path.endsWith('/session')) {
-        return http.Response(jsonEncode(accountJson), 200);
-      }
-      if (request.method != 'PUT') {
-        return canRead
-            ? snapshot(cloudRevision, cloudPreferences)
-            : http.Response('{"detail":"ACCOUNT_STORAGE_UNAVAILABLE"}', 503);
-      }
-      revisions.add(request.headers['If-Match']);
-      if (revisions.length == 1) {
-        firstPut.complete();
-        return firstReply.future;
-      }
-      if (revisions.length == 2) throw http.ClientException('Offline');
-      cloudRevision++;
-      cloudPreferences = parseCloudSettings((jsonDecode(request.body) as Map)['settings']);
-      return snapshot(cloudRevision, cloudPreferences);
-    };
-    session = (userId: id, token: token);
-    await account.restore();
-    await settings.togglePin('older');
-    await firstPut.future.timeout(const Duration(seconds: 3));
-    await settings.togglePin('latest');
-    await settings.togglePin('older');
-    cloudRevision = 2;
-    cloudPreferences = initial.copyWith(pinnedIds: ['older']);
-    firstReply.complete(snapshot(cloudRevision, cloudPreferences));
-    await waitFor(account, () => account.status == AccountStatus.dirty && !account.busy);
-    expect(revisions, ['"1"', '"2"']);
-
-    canRead = false;
-    await restart();
-    await account.restore();
-    expect(account.status, AccountStatus.unavailable);
-    expect(settings.accountMode, isTrue);
-    expect(settings.value.pinnedIds, isEmpty);
-
-    canRead = true;
-    await account.restore();
-    await waitFor(account, () => account.status == AccountStatus.synced && !account.busy);
-    expect(revisions, ['"1"', '"2"', '"2"']);
-    expect(cloudPreferences.pinnedIds, ['latest']);
-    expect(settings.value.pinnedIds, ['latest']);
-  });
-
-  test('restored draft conflicts with a newer revision until explicitly discarded', () async {
-    final initial = UserPreferences.defaults();
-    var cloudRevision = 1;
-    var writes = 0;
     handle = (request) {
       if (request.url.path.endsWith('/session')) {
         return http.Response(jsonEncode(accountJson), 200);
       }
       if (request.method == 'PUT') {
-        writes++;
-        throw http.ClientException('Offline');
-      }
-      return snapshot(cloudRevision, cloudRevision == 1
-          ? initial
-          : initial.copyWith(pinnedIds: ['remote']));
-    };
-    session = (userId: id, token: token);
-    await account.restore();
-    await settings.toggleImportant('device');
-    await settings.update(settings.value.copyWith(notificationEnabled: true));
-    await settings.togglePin('local');
-    await waitFor(account, () => account.status == AccountStatus.dirty && !account.busy);
-
-    cloudRevision = 2;
-    await restart();
-    await account.restore();
-    expect(account.status, AccountStatus.conflict);
-    expect(account.canOverwrite, isTrue);
-    expect(settings.value.pinnedIds, ['local']);
-    expect(writes, 1);
-
-    expect(settings.value.importantIds, ['device']);
-    expect(settings.value.notificationEnabled, isTrue);
-    await account.useCloudVersion();
-    expect(settings.value.importantIds, ['device']);
-    expect(settings.value.notificationEnabled, isTrue);
-    await restart();
-    await account.restore();
-    expect(account.status, AccountStatus.synced);
-    expect(settings.value.pinnedIds, ['remote']);
-    expect(writes, 1);
-  });
-
-  test('a matching cloud version confirms a draft even after a lost PUT response', () async {
-    var cloudRevision = 1;
-    var cloudPreferences = UserPreferences.defaults();
-    var writes = 0;
-    handle = (request) {
-      if (request.url.path.endsWith('/session')) {
-        return http.Response(jsonEncode(accountJson), 200);
-      }
-      if (request.method == 'PUT') {
-        writes++;
+        revisions.add(request.headers['If-Match']);
+        if (cloudRevision == 1) throw http.ClientException('Offline');
         cloudRevision++;
-        cloudPreferences = parseCloudSettings((jsonDecode(request.body) as Map)['settings']);
-        throw http.ClientException('Lost response after server commit');
+        cloudPreferences = parseCloudSettings(
+          (jsonDecode(request.body) as Map)['settings'],
+        );
+        return snapshot(cloudRevision, cloudPreferences);
       }
       return snapshot(cloudRevision, cloudPreferences);
     };
     session = (userId: id, token: token);
     await account.restore();
-    await settings.togglePin('local');
-    await waitFor(account, () => account.status == AccountStatus.dirty && !account.busy);
-
-    await restart();
-    await account.restore();
-    expect(account.status, AccountStatus.synced);
-    expect(account.hasUnsynced, isFalse);
-    expect(settings.value.pinnedIds, ['local']);
-
-    cloudRevision++;
-    cloudPreferences = cloudPreferences.copyWith(pinnedIds: ['remote']);
-    await restart();
-    await account.restore();
-    expect(account.status, AccountStatus.synced);
-    expect(settings.value.pinnedIds, ['remote']);
-    expect(writes, 1);
-  });
-
-  test('draft is not restored for another identity or endpoint after sign-out', () async {
-    const otherId = 'cccccccccccccccccccccccccccccccc';
-    final initial = UserPreferences.defaults();
-    var currentId = id;
-    var cloudRevision = 1;
-    var writes = 0;
-    handle = (request) {
-      if (request.url.path.endsWith('/session')) {
-        return http.Response(jsonEncode({...accountJson, 'id': currentId}), 200);
-      }
-      if (request.url.path.endsWith('/logout')) return http.Response('', 204);
-      if (request.method == 'PUT') {
-        writes++;
-        throw http.ClientException('Offline');
-      }
-      return snapshot(cloudRevision, initial);
-    };
-    session = (userId: id, token: token);
-    await account.restore();
-    await settings.togglePin('private-draft');
-    await waitFor(account, () => account.status == AccountStatus.dirty && !account.busy);
-    await account.signOut();
-    expect(settings.accountMode, isFalse);
-    expect(settings.value.pinnedIds, isEmpty);
-
-    currentId = otherId;
-    session = (userId: id, token: token);
-    await restart();
-    await account.restore();
-    expect(account.status, AccountStatus.guest);
-    expect(settings.value.pinnedIds, isEmpty);
-    session = (userId: otherId, token: token);
-    await account.restore();
-    expect(account.user?.id, otherId);
-    expect(account.status, AccountStatus.synced);
-    expect(settings.value.pinnedIds, isEmpty);
-
-    currentId = id;
-    session = (userId: id, token: token);
-    await restart(draftNamespace: 'session.v1:https://other.example/api|https://other.example');
-    await account.restore();
-    expect(account.status, AccountStatus.synced);
-    expect(settings.value.pinnedIds, isEmpty);
+    await settings.togglePin('local-pin');
+    await waitFor(
+      account,
+      () => account.status == AccountStatus.dirty && !account.busy,
+    );
+    final record = await store.read(key) as Map;
+    expect(jsonDecode(record['base'] as String), projectCloudSettings(initial));
 
     cloudRevision = 2;
+    cloudPreferences = initial.copyWith(blacklistKeywords: ['云端词']);
     await restart();
     await account.restore();
     expect(account.status, AccountStatus.conflict);
-    expect(settings.value.pinnedIds, ['private-draft']);
-    expect(writes, 1);
+    final conflict = account.conflict!;
+    expect(conflict.revision, 2);
+    final plan = planCloudMerge(
+      base: conflict.base,
+      local: conflict.local,
+      remote: conflict.remote,
+    );
+    expect(plan.conflicts, isEmpty);
+    expect(plan.settings!.pinnedIds, ['local-pin']);
+    expect(plan.settings!.blacklistKeywords, ['云端词']);
+
+    expect(await account.mergeConflict(conflict), isTrue);
+    expect(revisions, ['"1"', '"2"']);
+    expect(account.status, AccountStatus.synced);
+    expect(settings.value.pinnedIds, ['local-pin']);
+    expect(settings.value.blacklistKeywords, ['云端词']);
+    expect(await store.read(key), isNull);
+  });
+
+  test('旧草稿没有基线时不做三方合并，仍可整份选择', () async {
+    final initial = UserPreferences.defaults();
+    final key = 'account-cloud-draft.v1:${Uri.encodeComponent(endpoint)}:$id';
+    await store.write(key, {
+      'revision': 1,
+      'settings': jsonEncode(
+        projectCloudSettings(initial.copyWith(pinnedIds: ['legacy'])),
+      ),
+    });
+    session = (userId: id, token: token);
+    handle = (request) => request.url.path.endsWith('/session')
+        ? http.Response(jsonEncode(accountJson), 200)
+        : snapshot(2, initial.copyWith(pinnedIds: ['remote']));
+    await account.restore();
+    expect(account.status, AccountStatus.conflict);
+    expect(account.conflict, isNull);
+    expect(account.canOverwrite, isTrue);
+    expect(settings.value.pinnedIds, ['legacy']);
+
+    await account.useCloudVersion();
+    expect(settings.value.pinnedIds, ['remote']);
+    expect(account.status, AccountStatus.synced);
+    expect(await store.read(key), isNull);
+  });
+
+  test('核对期间云端版本再次变化时更新预览并要求重新确认', () async {
+    final initial = UserPreferences.defaults();
+    var cloudRevision = 1;
+    var cloudPreferences = initial;
+    handle = (request) {
+      if (request.url.path.endsWith('/session')) {
+        return http.Response(jsonEncode(accountJson), 200);
+      }
+      if (request.method == 'PUT') {
+        cloudRevision = 2;
+        return http.Response('{"detail":"REVISION_CONFLICT"}', 412);
+      }
+      return snapshot(cloudRevision, cloudPreferences);
+    };
+    session = (userId: id, token: token);
+    await account.restore();
+    await settings.togglePin('local-pin');
+    await waitFor(
+      account,
+      () => account.status == AccountStatus.conflict && !account.busy,
+    );
+    expect(account.conflict!.revision, 2);
+
+    cloudRevision = 3;
+    cloudPreferences = initial.copyWith(blacklistKeywords: ['云端新词']);
+    await expectLater(account.useCloudVersion(), failure('REVISION_CONFLICT'));
+    expect(account.status, AccountStatus.conflict);
+    expect(account.conflict!.revision, 3);
+    expect(account.hasUnsynced, isTrue);
+    expect(settings.value.pinnedIds, ['local-pin']);
+  });
+
+  test('合并前云端版本已变化时拒绝，并按新版本重新提交', () async {
+    final initial = UserPreferences.defaults();
+    final revisions = <String?>[];
+    var cloudRevision = 1;
+    var cloudPreferences = initial;
+    var puts = 0;
+    handle = (request) {
+      if (request.url.path.endsWith('/session')) {
+        return http.Response(jsonEncode(accountJson), 200);
+      }
+      if (request.method == 'PUT') {
+        revisions.add(request.headers['If-Match']);
+        if (++puts == 1) {
+          cloudRevision = 2;
+          return http.Response('{"detail":"REVISION_CONFLICT"}', 412);
+        }
+        cloudRevision++;
+        cloudPreferences = parseCloudSettings(
+          (jsonDecode(request.body) as Map)['settings'],
+        );
+        return snapshot(cloudRevision, cloudPreferences);
+      }
+      return snapshot(cloudRevision, cloudPreferences);
+    };
+    session = (userId: id, token: token);
+    await account.restore();
+    await settings.togglePin('local-pin');
+    await waitFor(
+      account,
+      () => account.status == AccountStatus.conflict && !account.busy,
+    );
+    final reviewed = account.conflict!;
+
+    cloudRevision = 3;
+    cloudPreferences = initial.copyWith(blacklistKeywords: ['云端新词']);
+    await account.refreshConflict();
+    expect(account.conflict!.revision, 3);
+    expect(await account.mergeConflict(reviewed), isFalse);
+    expect(revisions, ['"1"']);
+
+    final current = account.conflict!;
+    expect(await account.mergeConflict(current), isTrue);
+    expect(revisions, ['"1"', '"3"']);
+    expect(account.status, AccountStatus.synced);
+    expect(settings.value.pinnedIds, ['local-pin']);
+    expect(settings.value.blacklistKeywords, ['云端新词']);
+  });
+
+  test('冲突项未选择一侧时不合并，选择后按该侧提交', () async {
+    final initial = UserPreferences.defaults();
+    final written = <Map<String, dynamic>>[];
+    var cloudRevision = 1;
+    var cloudPreferences = initial;
+    var puts = 0;
+    handle = (request) {
+      if (request.url.path.endsWith('/session')) {
+        return http.Response(jsonEncode(accountJson), 200);
+      }
+      if (request.method == 'PUT') {
+        if (++puts == 1) {
+          // Another device saved first, so this write is rejected.
+          cloudRevision = 2;
+          cloudPreferences = initial.copyWith(
+            subscriptionMode: 'custom',
+            subscribedDepts: ['云端来源'],
+          );
+          return http.Response('{"detail":"REVISION_CONFLICT"}', 412);
+        }
+        final settings =
+            (jsonDecode(request.body) as Map)['settings']
+                as Map<String, dynamic>;
+        written.add(settings);
+        cloudRevision++;
+        cloudPreferences = parseCloudSettings(settings);
+        return snapshot(cloudRevision, cloudPreferences);
+      }
+      return snapshot(cloudRevision, cloudPreferences);
+    };
+    session = (userId: id, token: token);
+    await account.restore();
+    await settings.update(
+      settings.value.copyWith(
+        subscriptionMode: 'custom',
+        subscribedDepts: ['本机来源'],
+      ),
+    );
+    await waitFor(
+      account,
+      () => account.status == AccountStatus.conflict && !account.busy,
+    );
+    final conflict = account.conflict!;
+    expect(await account.mergeConflict(conflict), isFalse);
+    expect(written, isEmpty);
+
+    expect(
+      await account.mergeConflict(conflict, side: MergeSide.remote),
+      isTrue,
+    );
+    expect(written.single['subscribedDepts'], ['云端来源']);
+    expect(account.status, AccountStatus.synced);
   });
 }

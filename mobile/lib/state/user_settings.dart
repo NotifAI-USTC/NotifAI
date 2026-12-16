@@ -16,7 +16,7 @@ const _keywordsKey = 'notifai_black_keywords';
 const _maxItems = 10000;
 const _maxFolders = 100;
 const _maxTags = 50;
-const _futureError = '本机设置由更新版本创建，当前版本已转为只读以避免覆盖';
+const _futureError = '设置由新版应用创建，目前只读。请升级应用后再修改。';
 const _identities = {'freshman', 'undergraduate', 'postgraduate', 'custom'};
 const _icons = {
   r'$star',
@@ -26,6 +26,38 @@ const _icons = {
   r'$domain',
   r'$folder',
 };
+
+/// A temporary category overlay. It never reaches the device journal, the
+/// exported backup or the cloud draft, and disappears on the next launch.
+class StageTheme {
+  const StageTheme(this.id, this.name, this.categories);
+
+  final String id, name;
+  final List<String> categories;
+}
+
+const stageThemes = <StageTheme>[
+  StageTheme('freshman', '新生', [
+    'enrollment',
+    'logistics',
+    'course_selection',
+    'exam',
+    'scholarship',
+    'campus_event',
+  ]),
+  StageTheme('graduation', '毕业季', [
+    'graduation',
+    'internship_job',
+    'admin',
+    'logistics',
+  ]),
+  StageTheme('research', '科研', [
+    'research',
+    'academic_lecture',
+    'competition',
+    'abroad',
+  ]),
+];
 
 void _checkSourceLimit(List<String> departments) {
   if (departments.length > 2000) {
@@ -436,6 +468,93 @@ class UserSettings extends ChangeNotifier {
   bool _switching = false;
   bool _initialized = false;
   bool _strictRecommendations = false;
+  static const maxStarredSources = 500;
+  Set<String> _starredSources = const {};
+  bool _sourceStarsAvailable = false;
+  StageTheme? _stageTheme;
+
+  // Source stars are device-only, not part of UserPreferences or its backups.
+  String get _sourceStarsKey =>
+      'source-stars.v1:${_accountMode ? 'account:$_accountId' : 'guest'}';
+  Set<String> get starredSources => profileReady ? _starredSources : const {};
+
+  /// The overlay currently applied on top of the saved categories, if any.
+  StageTheme? get stageTheme => profileReady ? _stageTheme : null;
+
+  /// Categories the feed must apply: the overlay wins while it is active.
+  List<String> get visibleCategories =>
+      _stageTheme?.categories ?? _value.subscribedCategories;
+
+  String get visibleCategoryMode =>
+      _stageTheme == null ? _value.categoryMode : 'custom';
+
+  void setStageTheme(String? id) {
+    if (!profileReady) return;
+    StageTheme? next;
+    for (final theme in stageThemes) {
+      if (theme.id == id) next = theme;
+    }
+    if (identical(next, _stageTheme)) return;
+    _stageTheme = next;
+    notifyListeners();
+  }
+
+  Future<void> _loadSourceStars() async {
+    try {
+      final raw = await _store.read(_sourceStarsKey);
+      if (raw != null &&
+          (raw is! List ||
+              raw.length > maxStarredSources ||
+              !raw.every(isValidSourceId))) {
+        throw const DataValidationException('星标来源无效');
+      }
+      _starredSources = raw == null
+          ? const {}
+          : Set.unmodifiable((raw as List).cast<String>());
+      _sourceStarsAvailable = true;
+    } catch (_) {
+      _starredSources = const {};
+      _sourceStarsAvailable = false;
+      _error ??= '星标来源读取失败，原数据已保留。';
+    }
+  }
+
+  Future<void> toggleSourceStar(String sourceId) => _enqueue(() async {
+    if (!_sourceStarsAvailable) throw const FormatException('星标来源暂不可用。');
+    if (!isValidSourceId(sourceId)) throw const FormatException('来源无效，请刷新后重试。');
+    if (_starredSources.length >= maxStarredSources &&
+        !_starredSources.contains(sourceId)) {
+      throw const FormatException('最多星标 $maxStarredSources 个来源，请先取消部分星标。');
+    }
+    final next = _starredSources.toSet();
+    if (!next.remove(sourceId)) next.add(sourceId);
+    await _store.write(_sourceStarsKey, next.toList(growable: false));
+    _starredSources = Set.unmodifiable(next);
+    _error = null;
+    notifyListeners();
+  });
+
+  /// Replace the device stars wholesale, as an adopted cloud version requires.
+  Future<void> replaceSourceStars(Iterable<String> sourceIds) =>
+      _enqueue(() async {
+        if (!_sourceStarsAvailable) {
+          throw const FormatException('星标来源暂不可用。');
+        }
+        final next = <String>{};
+        for (final sourceId in sourceIds) {
+          if (!isValidSourceId(sourceId)) {
+            throw const FormatException('来源无效，请刷新后重试。');
+          }
+          next.add(sourceId);
+        }
+        if (next.length > maxStarredSources) {
+          throw const FormatException('最多星标 $maxStarredSources 个来源，请先取消部分星标。');
+        }
+        await _store.write(_sourceStarsKey, next.toList(growable: false));
+        _starredSources = Set.unmodifiable(next);
+        _error = null;
+        notifyListeners();
+      });
 
   bool get strictRecommendations => _strictRecommendations;
 
@@ -494,14 +613,14 @@ class UserSettings extends ChangeNotifier {
               _checkPreferenceBytes(_backupJson(preferences));
               await _store.writeAll({settingsStorageKey: preferences});
             } catch (exception) {
-              _error = '本机设置迁移未保存，已保留现有偏好和原始数据：$exception';
+              _error = '设置更新未保存，原设置已保留。请检查存储空间，设置大小不能超过 5 MiB。';
             }
           }
         }
       }
     } catch (exception) {
       _value = UserPreferences.defaults();
-      _error = '本机设置读取或迁移失败，已使用安全默认值；原始数据未被替换：$exception';
+      _error = '无法读取本机设置，已使用默认设置。原数据已保留。';
     }
     try {
       final flag = await _store.read(onboardingFlagStorageKey);
@@ -511,8 +630,9 @@ class UserSettings extends ChangeNotifier {
           ? identity
           : 'freshman';
     } catch (exception) {
-      _error ??= '入门设置读取失败：$exception';
+      _error ??= '无法读取首次设置。';
     }
+    await _loadSourceStars();
     _initialized = true;
     if (notify) notifyListeners();
   }
@@ -538,18 +658,22 @@ class UserSettings extends ChangeNotifier {
       _accountId = account ? accountId : null;
       _accountReady = false;
       _strictRecommendations = false;
+      _starredSources = const {};
+      _sourceStarsAvailable = false;
+      _stageTheme = null;
       try {
         if (!account) {
           await _load(notify: false);
         } else if (accountId != null) {
           final device = await _readDevice(accountId, legacyImportantIds);
+          await _loadSourceStars();
           if (version != _profileVersion) return;
           _value = _withDevice(cloud ?? UserPreferences.defaults(), device);
           _accountReady = true;
         }
       } catch (_) {
         // Never reconcile this account's reminders against a blank profile.
-        _error = '本机账号偏好读取或迁移失败，原始数据已保留。请检查设备存储后重试。';
+        _error = '无法读取账号设置，原数据已保留。请检查设备存储。';
         rethrow;
       } finally {
         if (version == _profileVersion) {
@@ -669,7 +793,7 @@ class UserSettings extends ChangeNotifier {
             ? _futureError
             : exception is FormatException
             ? exception.message
-            : '偏好保存失败：$exception';
+            : '设置保存失败，请重试。';
         rethrow;
       }
     });
@@ -983,6 +1107,8 @@ class UserSettings extends ChangeNotifier {
 
   Future<void> importBackup(String json) => _enqueue(() async {
     if (_accountMode) throw StateError('请退出账号后再导入本机 JSON 备份');
+    // An import replaces the saved categories, so the overlay no longer applies.
+    _stageTheme = null;
     _checkPreferenceBytes(json);
     final imported = UserPreferences.fromJson(
       jsonDecode(json),

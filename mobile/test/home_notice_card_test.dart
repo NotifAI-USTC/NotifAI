@@ -1,15 +1,22 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:notifai_mobile/app.dart';
 import 'package:notifai_mobile/data/local_store.dart';
 import 'package:notifai_mobile/data/models.dart';
 import 'package:notifai_mobile/data/notice_repository.dart';
+import 'package:notifai_mobile/data/personal_workspace.dart';
 import 'package:notifai_mobile/services/platform_actions.dart';
 import 'package:notifai_mobile/services/reminder_service.dart';
 import 'package:notifai_mobile/state/user_settings.dart';
 import 'package:notifai_mobile/ui/home_notice_card.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+import 'personal_workspace_test.dart' show taskSessionJson;
 
 void main() {
   late LocalStore store;
@@ -19,6 +26,7 @@ void main() {
     id: 'one',
     title: '选课安排',
     source: '教务处',
+    sourceId: 'academic',
     publishDate: '2026-10-30',
     originUrl: 'https://ustc.edu.cn/one',
   );
@@ -48,14 +56,21 @@ void main() {
     services.repository.dispose();
     await store.close();
   });
-  Future<void> render(WidgetTester tester, {VoidCallback? open}) async {
+  Future<void> render(
+    WidgetTester tester, {
+    VoidCallback? open,
+    Notice? item,
+    AppServices? withServices,
+    ValueChanged<PersonalTask>? openTask,
+  }) async {
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
           body: HomeNoticeCard(
-            notice: notice,
-            services: services,
+            notice: item ?? notice,
+            services: withServices ?? services,
             onOpen: open ?? () {},
+            onOpenTask: openTask,
           ),
         ),
       ),
@@ -63,8 +78,46 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  Future<void> swipe(WidgetTester tester, double x) async {
-    await tester.drag(find.byType(Dismissible), Offset(x, 0));
+  AppServices servicesWith(MockClient client) {
+    final repository = NoticeRepository(
+      store: store,
+      baseUrl: 'https://example.org/api',
+      client: client,
+    );
+    final reminders = ReminderService(store, repository, settings);
+    addTearDown(() {
+      reminders.dispose();
+      repository.dispose();
+    });
+    return AppServices(
+      store: store,
+      repository: repository,
+      settings: settings,
+      actions: PlatformActions(webBaseUrl: defaultWebBase),
+      reminders: reminders,
+    );
+  }
+
+  // SQLite completes on another isolate, so reads need a real async window.
+  Future<List<PersonalTask>> readTasks(WidgetTester tester) async {
+    final workspace = PersonalWorkspace(store, settings);
+    for (var attempt = 0; attempt < 10; attempt++) {
+      final tasks = await tester.runAsync(workspace.tasks);
+      if (tasks != null && tasks.isNotEmpty) return tasks;
+      await tester.pumpAndSettle();
+    }
+    return await tester.runAsync(workspace.tasks) ?? const [];
+  }
+
+  Future<void> settleUntil(WidgetTester tester, Finder finder) async {
+    for (
+      var attempt = 0;
+      attempt < 10 && finder.evaluate().isEmpty;
+      attempt++
+    ) {
+      await tester.pumpAndSettle();
+      await tester.runAsync(() => store.read(settingsStorageKey));
+    }
     await tester.pumpAndSettle();
   }
 
@@ -77,6 +130,32 @@ void main() {
       await tester.runAsync(() => store.read(settingsStorageKey));
       await tester.pumpAndSettle();
     }
+  }
+
+  testWidgets('星标来源有独立按钮，不打开详情，不改变通知收藏', (tester) async {
+    var opened = false;
+    await render(tester, open: () => opened = true);
+    final star = find.byTooltip('星标来源');
+    expect(tester.getSize(star).shortestSide, greaterThanOrEqualTo(44));
+    await tester.tap(star);
+    await tester.pumpAndSettle();
+    await settleWrite(
+      tester,
+      () => settings.starredSources.contains('academic'),
+    );
+    expect(settings.starredSources, {'academic'});
+    expect(settings.value.starredIds, isEmpty);
+    await tester.tap(find.byTooltip('取消星标来源'));
+    await tester.pumpAndSettle();
+    await settleWrite(tester, () => settings.starredSources.isEmpty);
+    expect(settings.starredSources, isEmpty);
+    expect(star, findsOneWidget);
+    expect(opened, isFalse);
+  });
+
+  Future<void> swipe(WidgetTester tester, double x) async {
+    await tester.drag(find.byType(Dismissible), Offset(x, 0));
+    await tester.pumpAndSettle();
   }
 
   testWidgets('左滑持久切换已读和未读，不改变收藏重要或移除卡片', (tester) async {
@@ -231,5 +310,118 @@ void main() {
     expect(find.text('选课安排'), findsOneWidget);
     expect(find.byType(SnackBar), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+  const actionId = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+  final dated = Notice(
+    id: 'n',
+    title: '讲座',
+    source: '教务处',
+    publishDate: '2026-01-01',
+    originUrl: 'https://ustc.edu.cn/n',
+    deadlineOccurrences: [
+      DeadlineOccurrence(
+        occurrenceId: actionId,
+        label: '参加',
+        date: '2026-03-01',
+        time: '13:15',
+        audience: '学生',
+      ),
+    ],
+  );
+
+  testWidgets('按截止事项加入待办前核对最新场次，已有待办只定位不重复请求', (tester) async {
+    final requests = <String>[];
+    final client = MockClient((request) async {
+      requests.add(request.url.path);
+      return http.Response.bytes(
+        utf8.encode(
+          jsonEncode({
+            'items': [taskSessionJson()],
+          }),
+        ),
+        200,
+      );
+    });
+    addTearDown(client.close);
+    final withApi = servicesWith(client);
+    final opened = <String>[];
+    await render(
+      tester,
+      item: dated,
+      withServices: withApi,
+      openTask: (task) => opened.add(task.id),
+    );
+    expect(find.text('加入待办'), findsOneWidget);
+    await tester.tap(find.text('加入待办'));
+    final tasks = await readTasks(tester);
+    expect(tasks.single.actionId, actionId);
+    expect(tasks.single.deadlines.single.date, '2026-03-01');
+    expect(requests, ['/api/schedule/notice/n']);
+
+    final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+    while (navigator.canPop()) {
+      navigator.pop();
+    }
+    await tester.pumpAndSettle();
+
+    await render(
+      tester,
+      item: dated,
+      withServices: withApi,
+      openTask: (task) => opened.add(task.id),
+    );
+    await settleUntil(tester, find.text('查看已有待办'));
+    expect(find.text('查看已有待办'), findsOneWidget);
+    final before = requests.length;
+    await tester.tap(find.text('查看已有待办'));
+    for (var attempt = 0; attempt < 10 && opened.isEmpty; attempt++) {
+      await tester.pumpAndSettle();
+      await tester.runAsync(() => store.read(settingsStorageKey));
+    }
+    await tester.pumpAndSettle();
+    expect(opened, [tasks.single.id]);
+    expect(requests.length, before);
+  });
+
+  testWidgets('安排已变更或待核对时不加入待办', (tester) async {
+    final client = MockClient(
+      (request) async => http.Response.bytes(
+        utf8.encode(
+          jsonEncode({
+            'items': [taskSessionJson(date: '2026-03-05')],
+          }),
+        ),
+        200,
+      ),
+    );
+    addTearDown(client.close);
+    final withApi = servicesWith(client);
+    await render(tester, item: dated, withServices: withApi);
+    await tester.tap(find.text('加入待办'));
+    await settleUntil(tester, find.text('安排已变更或待核对，请查看通知原文后再加入。'));
+    expect(find.text('安排已变更或待核对，请查看通知原文后再加入。'), findsOneWidget);
+    final workspace = PersonalWorkspace(store, settings);
+    expect(await tester.runAsync(workspace.tasks), isEmpty);
+  });
+
+  testWidgets('没有已确认日期时手动加入待办且不带日期', (tester) async {
+    final opened = <String>[];
+    await render(tester, openTask: (task) => opened.add(task.title));
+    // 手动入口与快捷操作同排，只留图标和提示，避免撑高卡片。
+    expect(find.byTooltip('手动加入待办'), findsOneWidget);
+    expect(
+      tester.getSize(find.byTooltip('手动加入待办')).shortestSide,
+      greaterThanOrEqualTo(44),
+    );
+    await tester.tap(find.byTooltip('手动加入待办'));
+    final tasks = await readTasks(tester);
+    expect(tasks.single.actionId, isNull);
+    expect(tasks.single.deadlines, isEmpty);
+    expect(tasks.single.personalDate, isNull);
+    expect(opened, ['选课安排']);
+
+    await render(tester, openTask: (task) => opened.add(task.title));
+    await settleUntil(tester, find.byTooltip('查看已有待办'));
+    expect(find.byTooltip('查看已有待办'), findsOneWidget);
   });
 }

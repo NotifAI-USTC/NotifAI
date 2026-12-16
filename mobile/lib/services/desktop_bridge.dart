@@ -47,9 +47,9 @@ class DesktopBridge {
       }
       // Always public, independent of profile. Do not pass IDs, titles, source
       // filters or counts to OS surfaces, even if the user has reminders.
-      final items = await repository.deadlines(days: 30, pageSize: 1);
+      final deadlines = await repository.deadlines(days: 30, pageSize: 1);
       if (_disposed) return;
-      final date = items.firstOrNull?.deadline;
+      final date = deadlines.items.firstOrNull?.deadline;
       await _channel.invokeMethod<void>('deadline', date ?? '');
     } on MissingPluginException {
       return;

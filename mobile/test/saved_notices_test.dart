@@ -132,11 +132,13 @@ void main() {
     final folder = settings.value.folders.firstWhere((f) => f.name == '考试');
     await tester.enterText(find.byType(TextField), '期末');
     await tester.pumpAndSettle();
+    await tester.tap(find.text('搜索'));
+    await tester.pumpAndSettle();
     expect(find.text('通知 0'), findsNothing);
     expect(find.text('通知 1'), findsOneWidget);
-    await tester.tap(find.text('批量整理'));
+    await tester.tap(find.text('批量整理与离线'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('全选结果'));
+    await tester.tap(find.text('全选本页'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('操作（1）'));
     await tester.pumpAndSettle();
@@ -156,25 +158,26 @@ void main() {
     expect(settings.value.starredIds, ['n0', 'n1', 'n2']);
   });
 
-  testWidgets('一万条收藏首屏只请求前 50 条', (tester) async {
+  testWidgets('一万条收藏首屏只请求最新的 50 条', (tester) async {
     await seed(tester, 10000);
     expect(repository.requests, hasLength(1));
     expect(repository.requests.single, hasLength(50));
-    expect(repository.requests.single.first, 'n0');
-    expect(find.text('通知 0'), findsOneWidget);
+    expect(repository.requests.single.first, 'n9999');
+    // 页内按发布日期倒序、ID 升序排列，首屏显示窗口中最小的一条。
+    expect(find.text('通知 9950'), findsOneWidget);
   });
 
   testWidgets('滚动加载下一页且不重复请求第一页', (tester) async {
     await seed(tester, 200);
-    expect(repository.requests.single.first, 'n0');
+    expect(repository.requests.single.first, 'n199');
     for (var i = 0; i < 30 && repository.requests.length == 1; i++) {
       await tester.drag(find.byType(ListView), const Offset(0, -500));
       await tester.pumpAndSettle();
     }
     expect(repository.requests.length, greaterThanOrEqualTo(2));
     expect(repository.requests[1], hasLength(50));
-    expect(repository.requests[1].first, 'n50');
-    expect(repository.requests[1], isNot(contains('n0')));
+    expect(repository.requests[1].first, 'n149');
+    expect(repository.requests[1], isNot(contains('n199')));
   });
 
   testWidgets('已读变化不重新请求，删除收藏立即移除', (tester) async {
@@ -187,7 +190,7 @@ void main() {
     expect(repository.requests.length, requests);
   });
 
-  testWidgets('切换收藏夹重置窗口并只加载该目录', (tester) async {
+  testWidgets('切换收藏夹重置窗口并只加载该收藏夹', (tester) async {
     await seed(tester, 200);
     await mutate(tester, () => settings.createFolder('重点'));
     final folder = settings.value.folders.firstWhere(
@@ -204,7 +207,7 @@ void main() {
     await tester.tap(find.text('重点'));
     await tester.pumpAndSettle();
     expect(repository.requests.last, hasLength(50));
-    expect(repository.requests.last.first, 'n0');
+    expect(repository.requests.last.first, 'n74');
     expect(
       repository.requests.last.every((id) => int.parse(id.substring(1)) < 75),
       isTrue,
@@ -228,18 +231,18 @@ void main() {
       tester,
       () => settings.update(settings.value.copyWith(starredIds: ids)),
     );
-    for (var i = 0; i < 25; i++) {
+    // 首屏窗口是最新收藏 n59…n10，其中一半只有摘要缓存。
+    for (var i = 10; i < 35; i++) {
       repository.details['n$i'] = FakeRepository.noticeFor('n$i');
     }
-    for (var i = 25; i < 50; i++) {
+    for (var i = 35; i < 60; i++) {
       repository.summaries['n$i'] = FakeRepository.noticeFor('n$i');
     }
     repository.failBatch = true;
     await pump(tester);
     expect(repository.requests, isEmpty);
-    expect(find.text('通知 0'), findsOneWidget);
-    expect(find.textContaining('未知'), findsWidgets);
-    expect(find.textContaining('保留 50 条本地内容'), findsOneWidget);
+    expect(find.text('通知 10'), findsOneWidget);
+    expect(find.textContaining('显示 50 条本地记录'), findsOneWidget);
   });
 
   for (final kind in ['收藏', '重要', '已读']) {
@@ -263,7 +266,7 @@ void main() {
       expect(find.text('旧标题'), findsOneWidget);
       repository.failBatch = true;
       if (kind == '重要') {
-        await tester.tap(find.text('刷新重要事项'));
+        await tester.tap(find.text('刷新重要通知'));
       } else {
         await tester
             .widget<RefreshIndicator>(find.byType(RefreshIndicator))
@@ -291,20 +294,33 @@ void main() {
   });
 
   testWidgets('离线连续翻页只请求新增页，重试将整个窗口拆为至多 500 项', (tester) async {
+    // 失败加载时没有卡片，足够高的视口让“继续加载”始终在树里。
+    tester.view.physicalSize = const Size(1000, 3000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
     repository.failBatch = true;
     await seed(tester, 550);
-    for (var remaining = 500; remaining > 0; remaining -= 50) {
-      final next = find.text('继续加载（还有 $remaining 条）');
-      await tester.ensureVisible(next);
+    // 失效记录逐条占一行，“继续加载”需要滚动到列表末尾才能点到。
+    for (var i = 0; i < 60 && repository.requests.length < 11; i++) {
+      final button = find.byType(OutlinedButton);
+      if (button.evaluate().isEmpty) {
+        await tester.drag(find.byType(ListView), const Offset(0, -1200));
+        await tester.pumpAndSettle();
+        continue;
+      }
+      await tester.ensureVisible(button);
       await tester.pumpAndSettle();
-      if (next.evaluate().isNotEmpty) {
-        await tester.tap(next);
+      final visible = find.byType(OutlinedButton);
+      if (visible.evaluate().isNotEmpty) {
+        await tester.tap(visible);
         await tester.pumpAndSettle();
       }
     }
+    expect(repository.requests, hasLength(11));
     expect(
       repository.requests.expand((ids) => ids),
-      List.generate(550, (i) => 'n$i'),
+      List.generate(550, (i) => 'n${549 - i}'),
     );
     repository.requests.clear();
     repository.failBatch = false;
@@ -313,7 +329,14 @@ void main() {
         .onRefresh();
     await tester.pumpAndSettle();
     expect(repository.requests.map((ids) => ids.length), [500, 50]);
-    expect(find.text('通知 0'), findsOneWidget);
+    // 页内按发布日期倒序、ID 升序，无日期的记录排在最后。
+    await tester.scrollUntilVisible(
+      find.text('通知 1'),
+      -2000,
+      scrollable: find.byType(Scrollable).first,
+      maxScrolls: 80,
+    );
+    expect(find.text('通知 1'), findsOneWidget);
   });
 
   testWidgets('新增收藏加入当前窗口而不重载首屏', (tester) async {

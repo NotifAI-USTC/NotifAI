@@ -144,7 +144,7 @@ void main() {
     feed = NoticeFeed(repository, settings);
     await feed!.search('量子芯片');
     expect(feed!.visible.map((n) => n.id), ['body-1', 'body-2']);
-    expect(feed!.error, contains('503'));
+    expect(feed!.error, contains('通知更新失败，仍显示上次内容。'));
   });
 
   test('高级搜索保留正文命中，同时继续应用本地订阅、已读、收藏、标签和屏蔽规则', () async {
@@ -232,17 +232,39 @@ void main() {
   test('默认分类保留未分析项；显式分类和文体严格，跨订阅标签取并集', () async {
     final dataset = [
       notice('pending', '尚未分析'),
-      Notice(id: 'other', title: '其他院系', source: '图书馆', publishDate: null,
-        contentType: 'notice', categories: const ['exam'], originUrl: ''),
-      Notice(id: 'exam', title: '考试', source: '教务处', publishDate: null,
-        contentType: 'notice', categories: const ['exam'], originUrl: ''),
+      Notice(
+        id: 'other',
+        title: '其他院系',
+        source: '图书馆',
+        publishDate: null,
+        contentType: 'notice',
+        categories: const ['exam'],
+        originUrl: '',
+      ),
+      Notice(
+        id: 'exam',
+        title: '考试',
+        source: '教务处',
+        publishDate: null,
+        contentType: 'notice',
+        categories: const ['exam'],
+        originUrl: '',
+      ),
       notice('hidden', '屏蔽项'),
     ];
-    await settings.update(settings.value.copyWith(
-      subscriptionMode: 'custom', subscribedDepts: ['教务处'], categoryMode: 'custom',
-      subscribedCategories: ['exam'], blacklistKeywords: ['屏蔽'],
-      customTags: {'other': ['A'], 'pending': ['B']},
-    ));
+    await settings.update(
+      settings.value.copyWith(
+        subscriptionMode: 'custom',
+        subscribedDepts: ['教务处'],
+        categoryMode: 'custom',
+        subscribedCategories: ['exam'],
+        blacklistKeywords: ['屏蔽'],
+        customTags: {
+          'other': ['A'],
+          'pending': ['B'],
+        },
+      ),
+    );
     final queries = <Uri>[];
     handle = (request) async {
       queries.add(request.uri);
@@ -281,15 +303,26 @@ void main() {
       final next = q['cursor'] != null;
       if (next) expect(q['snapshot'], snapshot);
       request.response.headers.contentType = ContentType.json;
-      request.response.write(jsonEncode({
-        'items': [{...notice(next ? 'b' : 'a', '名额').toJson(),
-          'matchField': 'cleanContent', 'matchSnippet': '推荐免试'}],
-        'nextCursor': next ? null : 'more', 'snapshot': snapshot, 'total': null,
-      }));
+      request.response.write(
+        jsonEncode({
+          'items': [
+            {
+              ...notice(next ? 'b' : 'a', '名额').toJson(),
+              'matchField': 'cleanContent',
+              'matchSnippet': '推荐免试',
+            },
+          ],
+          'nextCursor': next ? null : 'more',
+          'snapshot': snapshot,
+          'total': null,
+        }),
+      );
       await request.response.close();
     };
     feed = NoticeFeed(repository, settings);
-    await feed!.apply(const FeedFilters(keyword: '推免', sort: 'relevance', synonyms: true));
+    await feed!.apply(
+      const FeedFilters(keyword: '推免', sort: 'relevance', synonyms: true),
+    );
     expect(feed!.finished, isFalse);
     await feed!.loadMore();
     expect(feed!.finished, isTrue);
@@ -405,7 +438,7 @@ void main() {
     feed = NoticeFeed(repository, settings);
     await feed!.refresh(useCache: true);
     expect(feed!.visible.map((n) => n.id), ['unread']);
-    expect(feed!.error, contains('503'));
+    expect(feed!.error, contains('通知更新失败，仍显示上次内容。'));
   });
 
   test('较慢的旧筛选响应不能覆盖新搜索结果', () async {
@@ -447,6 +480,175 @@ void main() {
     await feed!.apply(const FeedFilters(dateFrom: '2026-10-01'));
     expect(feed!.visible, isEmpty);
   });
+  test('日历查询校验两端、保留发布日期并隔离分页缓存', () {
+    final query = NoticeQuery(
+      dateFrom: '2026-09-01',
+      rangeFrom: '2026-10-30',
+      rangeTo: '2026-11-05',
+    );
+    final next = query.copyWith(page: 2, cursor: 'next');
+    expect(next.toParameters(), containsPair('dateFrom', '2026-09-01'));
+    expect(next.toParameters(), containsPair('rangeFrom', '2026-10-30'));
+    expect(next.toParameters(), containsPair('rangeTo', '2026-11-05'));
+    expect(next.cacheKey, query.cacheKey);
+    expect(
+      query.copyWith(rangeFrom: null, rangeTo: null).cacheKey,
+      isNot(query.cacheKey),
+    );
+    for (final invalid in [
+      query.copyWith(rangeFrom: '2026-11-06'),
+      query.copyWith(rangeTo: '2026-11-31'),
+      query.copyWith(pageSize: 501),
+    ]) {
+      expect(invalid.toParameters, throwsA(isA<DataValidationException>()));
+    }
+  });
+
+  test('七天内只选北京时刻未过的确认阶段，过滤整页后续查，换日重置范围', () async {
+    var now = DateTime.utc(2026, 10, 30, 4);
+    final requests = <Uri>[];
+    Notice due(String id, String date, {String? time, bool before = false}) =>
+        Notice(
+          id: id,
+          title: id,
+          source: '教务处',
+          publishDate: '2026-10-29',
+          originUrl: '',
+          deadline: date,
+          deadlineOccurrences: id == 'legacy'
+              ? null
+              : [
+                  DeadlineOccurrence(
+                    occurrenceId: 'a' * 32,
+                    label: '报名',
+                    date: date,
+                    time: time,
+                    before: before,
+                  ),
+                ],
+        );
+    handle = (request) async {
+      requests.add(request.uri);
+      final first = request.uri.queryParameters['page'] == '1';
+      respond(
+        request,
+        first
+            ? [
+                due('legacy', '2026-10-30'),
+                due('expired', '2026-10-30', time: '12:00'),
+                due('before', '2026-10-30', before: true),
+                due('old', '2026-10-29'),
+              ]
+            : [
+                due('next', '2026-10-30', time: '12:01'),
+                due('open', '2026-10-30'),
+                due('last', '2026-11-05'),
+                due('later', '2026-11-06'),
+              ],
+        19,
+      );
+    };
+    feed = NoticeFeed(repository, settings, clock: () => now);
+    await feed!.toggleQuickFilter(FeedQuickFilter.upcoming);
+    expect(requests.map((u) => u.queryParameters['page']), ['1', '2']);
+    expect(
+      requests.last.queryParameters,
+      containsPair('rangeFrom', '2026-10-30'),
+    );
+    expect(
+      requests.last.queryParameters,
+      containsPair('rangeTo', '2026-11-05'),
+    );
+    expect(requests.last.queryParameters, containsPair('hasDeadline', 'true'));
+    expect(feed!.visible.map((n) => n.id), ['next', 'open', 'last']);
+    now = now.add(const Duration(minutes: 1));
+    await feed!.updateDeadlineClock();
+    expect(feed!.visible.map((n) => n.id), ['open', 'last']);
+    expect(requests, hasLength(2));
+    now = DateTime.utc(2026, 10, 30, 16);
+    await feed!.updateDeadlineClock();
+    expect(requests.last.queryParameters['rangeTo'], '2026-11-06');
+    expect(feed!.visible.map((n) => n.id), ['last', 'later']);
+    await feed!.apply(const FeedFilters(hasDeadline: false));
+    expect(feed!.selected(FeedQuickFilter.upcoming), isFalse);
+    expect(requests.last.queryParameters['rangeFrom'], isNull);
+    expect(requests.last.queryParameters['hasDeadline'], 'false');
+  });
+
+  test('截止分页区分还有下一页和本页缺项，总数按接口记录而非有效条目数', () async {
+    final row = DeadlineEntry(
+      id: 'one',
+      title: '报名',
+      source: '教务处',
+      publishDate: null,
+      deadline: '2026-11-01',
+      occurrenceId: 'a' * 32,
+    ).toJson();
+    handle = (request) async {
+      final first = request.uri.queryParameters['page'] == '1';
+      request.response.headers.contentType = ContentType.json;
+      request.response.write(
+        jsonEncode({
+          'items': first
+              ? [
+                  row,
+                  {...row, 'occurrenceId': 'b' * 32},
+                ]
+              : [
+                  row,
+                  {...row, 'occurrenceId': 'bad'},
+                ],
+          'total': 4,
+        }),
+      );
+      await request.response.close();
+    };
+    final first = await repository.deadlines(pageSize: 2);
+    expect(first.total, 4);
+    expect(first.incomplete, isFalse);
+    final second = await repository.deadlines(page: 2, pageSize: 2);
+    expect(second.items.single.id, 'one');
+    expect(second.total, 4);
+    expect(second.incomplete, isTrue);
+  });
+
+  test('长来源拆分后按全局顺序返回第二页和总数，不丢失前一分区的条目', () async {
+    final sources = List.generate(8, (i) => '$i${'部' * 100}');
+    handle = (request) async {
+      final q = request.uri.queryParametersAll;
+      final pageSize = int.parse(q['pageSize']!.single);
+      final names = q['sources[]']!;
+      expect(names.length, lessThan(sources.length));
+      final rows = [
+        for (final name in names)
+          DeadlineEntry(
+            id: 'id${name[0]}',
+            title: '截止',
+            source: name,
+            publishDate: null,
+            deadline: '2026-11-0${int.parse(name[0]) + 1}',
+            occurrenceId: name[0] * 32,
+          ).toJson(),
+      ];
+      request.response.headers.contentType = ContentType.json;
+      request.response.write(
+        jsonEncode({
+          'items': rows.take(pageSize).toList(),
+          'total': rows.length,
+        }),
+      );
+      await request.response.close();
+    };
+    final result = await repository.deadlines(
+      sources: sources,
+      page: 2,
+      pageSize: 3,
+    );
+    expect(result.items.map((n) => n.id), ['id3', 'id4', 'id5']);
+    expect(result.total, 8);
+    expect(result.incomplete, isFalse);
+  });
+
   test('本地屏蔽仅扫描有限页并提供继续查找，不误报全部为空', () async {
     await settings.update(settings.value.copyWith(blacklistKeywords: ['屏蔽']));
     final requestedPages = <int>[];
@@ -488,7 +690,7 @@ void main() {
     fail = true;
     await feed!.refresh();
     expect(feed!.visible.map((n) => n.id), ['one']);
-    expect(feed!.error, contains('503'));
+    expect(feed!.error, contains('通知更新失败，仍显示上次内容。'));
     expect(settings.value.starredIds, contains('one'));
     expect(settings.value.importantIds, contains('one'));
   });

@@ -5,14 +5,12 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:html/parser.dart' as html;
-import 'package:qr_flutter/qr_flutter.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../data/models.dart';
+import '../data/schedule_api.dart';
 import '../state/user_settings.dart';
-import '../ui/deadline_picker.dart';
 import 'ics.dart';
 import 'runtime_platform.dart';
 
@@ -22,8 +20,6 @@ class PlatformActionException implements Exception {
   @override
   String toString() => message;
 }
-
-enum _ShareAction { system, link, content, text, qr, calendar }
 
 class PlatformActions {
   PlatformActions({required String webBaseUrl})
@@ -45,6 +41,9 @@ class PlatformActions {
 
   late final Uri _webBase;
   final bool _harmonyOS;
+
+  /// Public website root, without query or fragment.
+  String get webBaseUrl => _webBase.toString();
   static const _harmonyChannel = MethodChannel('notifai/platform_actions');
   static const _oversizeBackup = PlatformActionException('偏好文件不能超过 5 MiB');
   static const feedbackEmail = 'cuijunxi@mail.ustc.edu.cn';
@@ -71,6 +70,8 @@ class PlatformActions {
         .toString();
   }
 
+  String noticeUrl(Notice notice) => _noticeUrl(notice);
+
   Rect _shareOrigin([Rect? origin]) {
     if (origin != null && origin.width > 0 && origin.height > 0) return origin;
     final view = WidgetsBinding.instance.platformDispatcher.views.first;
@@ -92,8 +93,20 @@ class PlatformActions {
   ].join('\n');
 
   Future<void> shareNotice(Notice notice, {Rect? origin}) async {
+    await shareMessage(
+      title: notice.title,
+      text: shareText(notice),
+      origin: origin,
+    );
+  }
+
+  /// Returns false when the system explicitly reports a dismissed share sheet.
+  Future<bool> shareMessage({
+    required String title,
+    required String text,
+    Rect? origin,
+  }) async {
     try {
-      final text = shareText(notice);
       final anchor = _shareOrigin(origin);
       if (_harmonyOS) {
         final ratio = WidgetsBinding
@@ -104,170 +117,22 @@ class PlatformActions {
             .devicePixelRatio;
         await _harmonyChannel.invokeMethod<void>('shareText', {
           'text': text,
-          'title': notice.title,
+          'title': title,
           'left': anchor.left * ratio,
           'top': anchor.top * ratio,
           'width': anchor.width * ratio,
           'height': anchor.height * ratio,
         });
-        return;
+        return true;
       }
       // A dismissed sheet is not an error. Even a successful result only means
       // a destination was selected, not that the recipient received anything.
-      await SharePlus.instance.share(
-        ShareParams(
-          text: text,
-          subject: notice.title,
-          sharePositionOrigin: anchor,
-        ),
+      final result = await SharePlus.instance.share(
+        ShareParams(text: text, subject: title, sharePositionOrigin: anchor),
       );
-    } on PlatformException catch (error) {
-      throw PlatformActionException('无法打开系统分享：${error.message ?? error.code}');
-    }
-  }
-
-  Future<void> showShareOptions(BuildContext context, Notice notice) async {
-    final box = context.findRenderObject();
-    final origin = box is RenderBox && box.hasSize
-        ? box.localToGlobal(Offset.zero) & box.size
-        : null;
-    final action = await showModalBottomSheet<_ShareAction>(
-      context: context,
-      useSafeArea: true,
-      showDragHandle: true,
-      isScrollControlled: true,
-      builder: (sheetContext) => SafeArea(
-        top: false,
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Padding(
-                padding: const EdgeInsets.all(16),
-                child: Text(
-                  '分享通知',
-                  style: Theme.of(sheetContext).textTheme.titleLarge,
-                ),
-              ),
-              for (final option in <(_ShareAction, IconData, String)>[
-                (_ShareAction.system, Icons.share_outlined, '系统分享'),
-                (_ShareAction.link, Icons.link, '复制链接'),
-                (_ShareAction.content, Icons.content_copy, '复制通知内容'),
-                (_ShareAction.text, Icons.text_snippet_outlined, '复制分享文本'),
-                (_ShareAction.qr, Icons.qr_code_2, '显示二维码'),
-                if (notice.hasDeadline || notice.publishDate != null)
-                  (
-                    _ShareAction.calendar,
-                    Icons.event_available_outlined,
-                    '添加到系统日历',
-                  ),
-              ])
-                ListTile(
-                  leading: Icon(option.$2),
-                  title: Text(option.$3),
-                  onTap: () => Navigator.pop(sheetContext, option.$1),
-                ),
-              const SizedBox(height: 16),
-            ],
-          ),
-        ),
-      ),
-    );
-    if (action == null || !context.mounted) return;
-    switch (action) {
-      case _ShareAction.calendar:
-        final stages = notice.deadlineOccurrences;
-        final stage = stages.length > 1
-            ? await pickDeadline(context, stages)
-            : stages.firstOrNull;
-        if (stage == null && stages.isNotEmpty) return;
-        await addCalendarEvent(
-          CalendarEntry(
-            id: notice.id,
-            title: notice.title,
-            source: notice.source,
-            publishDate: notice.publishDate,
-            deadline: notice.deadline,
-            deadlineOccurrences: stages,
-            revision: notice.revision,
-          ),
-          date: stage?.date ?? notice.deadline ?? notice.publishDate!,
-          occurrenceId: stage?.occurrenceId,
-        );
-        return;
-      case _ShareAction.system:
-        await shareNotice(notice, origin: origin);
-      case _ShareAction.link:
-        await copy(_noticeUrl(notice));
-      case _ShareAction.content:
-        final content = html.parse(notice.cleanContent).body?.text.trim() ?? '';
-        await copy(
-          [
-            notice.title,
-            '',
-            notice.aiSummary,
-            if (content.isNotEmpty) ...['', content],
-            '',
-            '来源: ${notice.source}',
-            '发布时间: ${publishDateLabel(notice.publishDate)}',
-            if (notice.deadlineOccurrences.isNotEmpty)
-              for (final stage in notice.deadlineOccurrences)
-                '截止事项: ${stage.description}'
-            else if (notice.deadline != null)
-              '截止日期: ${notice.deadline}',
-          ].join('\n'),
-        );
-      case _ShareAction.text:
-        await copy(shareText(notice));
-      case _ShareAction.qr:
-        final url = _noticeUrl(notice);
-        await showDialog<void>(
-          context: context,
-          builder: (dialogContext) => AlertDialog(
-            title: const Text('扫描二维码查看通知'),
-            content: SingleChildScrollView(
-              child: SizedBox(
-                width: 280,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(notice.title),
-                    const SizedBox(height: 16),
-                    Semantics(
-                      label: '通知网页二维码，下方提供可选择的完整链接',
-                      image: true,
-                      child: ColoredBox(
-                        color: Colors.white,
-                        child: Padding(
-                          padding: const EdgeInsets.all(16),
-                          child: QrImageView(
-                            data: url,
-                            size: 220,
-                            backgroundColor: Colors.white,
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                    SelectableText(url),
-                  ],
-                ),
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(dialogContext),
-                child: const Text('关闭'),
-              ),
-            ],
-          ),
-        );
-    }
-    if (context.mounted &&
-        action != _ShareAction.system &&
-        action != _ShareAction.qr) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('已复制到剪贴板')));
+      return result.status != ShareResultStatus.dismissed;
+    } on PlatformException {
+      throw PlatformActionException('无法打开系统分享。');
     }
   }
 
@@ -315,8 +180,8 @@ class PlatformActions {
   Future<void> copy(String text) async {
     try {
       await Clipboard.setData(ClipboardData(text: text));
-    } on PlatformException catch (error) {
-      throw PlatformActionException('复制失败：${error.message ?? error.code}');
+    } on PlatformException {
+      throw PlatformActionException('复制失败，请重试。');
     }
   }
 
@@ -358,9 +223,7 @@ class PlatformActions {
         return bytes;
       } on PlatformException catch (error) {
         if (error.code == 'file_too_large') throw _oversizeBackup;
-        throw PlatformActionException(
-          '无法读取偏好文件：${error.message ?? error.code}',
-        );
+        throw PlatformActionException('无法读取备份文件，请重新选择。');
       }
     }
     final file = await FilePicker.pickFile(
@@ -440,11 +303,15 @@ class PlatformActions {
     List<CalendarEntry> entries, {
     required String rangeStart,
     required String rangeEnd,
+    List<ScheduleOpening> sessions = const [],
+    String Function(ScheduleSession session)? sessionLink,
   }) async {
     final content = buildCalendarIcs(
       entries,
       rangeStart: rangeStart,
       rangeEnd: rangeEnd,
+      sessions: sessions,
+      sessionLink: sessionLink,
     );
     await _saveDocument(
       fileName: 'notifai-calendar-$rangeStart.ics',
@@ -453,6 +320,62 @@ class PlatformActions {
       dialogTitle: '导出当前范围日历',
     );
   }
+
+  /// Saves one activity session as its own calendar file.
+  Future<void> exportSession(ScheduleOpening opening, {required String link}) =>
+      exportCalendar(
+        const [],
+        rangeStart: opening.opening.date,
+        rangeEnd: opening.opening.date,
+        sessions: [opening],
+        sessionLink: (_) => link,
+      );
+
+  /// Saves arbitrary calendar events, such as personal tasks and reminders.
+  Future<void> exportEvents(
+    List<IcsEvent> events, {
+    required String fileName,
+  }) async {
+    await _saveDocument(
+      fileName: fileName,
+      bytes: utf8.encoder.convert(buildEventsIcs(events)),
+      mimeType: 'text/calendar',
+      dialogTitle: '导出日历文件',
+    );
+  }
+
+  /// Saves the account data export. Returns false when the user cancels.
+  Future<bool> exportAccount(Uint8List bytes) async {
+    const fileName = 'notifai-account.json';
+    if (_harmonyOS) {
+      await _saveDocument(
+        fileName: fileName,
+        bytes: bytes,
+        mimeType: 'application/json',
+        dialogTitle: '导出账号数据',
+      );
+      return true;
+    }
+    final path = await FilePicker.saveFile(
+      fileName: fileName,
+      bytes: bytes,
+      mimeType: 'application/json',
+      dialogTitle: '导出账号数据',
+    );
+    return path != null;
+  }
+
+  Future<void> saveShareImage({
+    required String noticeId,
+    required bool qr,
+    required Uint8List bytes,
+  }) => _saveDocument(
+    fileName:
+        'notifai-${qr ? 'qr' : 'card'}-${validatedNoticeId(noticeId)}.png',
+    bytes: bytes,
+    mimeType: 'image/png',
+    dialogTitle: qr ? '保存二维码图片' : '下载分享卡片',
+  );
 
   Future<void> _saveDocument({
     required String fileName,
@@ -466,8 +389,8 @@ class PlatformActions {
           'name': fileName,
           'bytes': bytes,
         });
-      } on PlatformException catch (error) {
-        throw PlatformActionException('无法保存文件：${error.message ?? error.code}');
+      } on PlatformException {
+        throw PlatformActionException('文件保存失败，请检查存储空间。');
       }
       return;
     }

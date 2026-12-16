@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart'
+    show AppLifecycleListener, AppLifecycleState, WidgetsBinding;
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_timezone/flutter_timezone.dart';
 import 'package:timezone/data/latest.dart' as timezone_data;
@@ -10,7 +12,10 @@ import 'package:timezone/timezone.dart' as tz;
 import '../data/local_store.dart';
 import '../data/models.dart';
 import '../data/notice_repository.dart';
+import '../data/personal_workspace.dart';
+import '../data/schedule_api.dart';
 import '../state/user_settings.dart';
+import '../ui/session_schedule.dart';
 import 'reminder_rules.dart';
 import 'runtime_platform.dart';
 
@@ -45,7 +50,7 @@ class ReminderService extends ChangeNotifier {
     android: AndroidNotificationDetails(
       'notifai_deadlines',
       '截止日期提醒',
-      channelDescription: '你为已知截止日期设置的本设备提醒，不是后台新通知推送',
+      channelDescription: '在这台设备上接收已设置的截止提醒。',
       importance: Importance.high,
       priority: Priority.high,
       visibility: NotificationVisibility.private,
@@ -141,7 +146,7 @@ class ReminderService extends ChangeNotifier {
             _openPayload(response.payload),
       );
       if (initialized != true) {
-        throw const ReminderException('本地通知插件初始化失败');
+        throw const ReminderException('无法启动提醒，请重试。');
       }
       final launch = await _plugin.getNotificationAppLaunchDetails();
       if (_disposed) return;
@@ -206,7 +211,7 @@ class ReminderService extends ChangeNotifier {
           raw['version'] != 1 ||
           raw['plans'] is! List ||
           (raw['plans'] as List).length > maxReminderPlans) {
-        throw const ReminderException('本地提醒记录格式不兼容，已保留原始记录');
+        throw const ReminderException('无法读取提醒，原记录已保留。');
       }
       final ids = <(String, String?)>{};
       final systemIds = <int>{};
@@ -214,7 +219,7 @@ class ReminderService extends ChangeNotifier {
       for (final item in raw['plans'] as List) {
         final plan = ReminderPlan.fromJson(item);
         if (!ids.add(plan.key) || !systemIds.add(plan.notificationId)) {
-          throw const ReminderException('本地提醒记录包含重复编号，已保留原始记录');
+          throw const ReminderException('提醒记录有重复，原记录已保留。');
         }
         restored.add(plan);
       }
@@ -241,7 +246,7 @@ class ReminderService extends ChangeNotifier {
 
   void _requireReady() {
     if (!supported) throw const ReminderException('此设备不支持本地定时提醒');
-    if (!_ready) throw ReminderException(_error ?? '本地提醒尚未初始化，请重试');
+    if (!_ready) throw ReminderException(_error ?? '提醒暂不可用，请重试。');
   }
 
   Future<void> _updateTimezone({bool initialize = false}) async {
@@ -392,7 +397,7 @@ class ReminderService extends ChangeNotifier {
     for (var id = 100; id <= 100 + maxReminderPlans; id++) {
       if (!used.contains(id)) return id;
     }
-    throw const ReminderException('本地提醒编号已用尽');
+    throw const ReminderException('暂时无法添加提醒，请先清理旧提醒。');
   }
 
   Future<void> schedule(
@@ -478,9 +483,7 @@ class ReminderService extends ChangeNotifier {
             error: rollback,
           );
         }
-        throw ReminderException(
-          '提醒未保存：$failure；恢复系统计划失败：$rollback。请重新打开应用以核对计划',
-        );
+        throw ReminderException('提醒未能保存，原提醒也未能恢复。请重新打开应用核对。');
       }
       rethrow;
     }
@@ -507,7 +510,7 @@ class ReminderService extends ChangeNotifier {
         }
       } catch (rollback) {
         _recordRegistration(plan, ReminderRegistration.failed, error: rollback);
-        throw ReminderException('取消提醒未保存：$failure；恢复系统计划失败：$rollback');
+        throw ReminderException('取消提醒失败，原提醒未能恢复。请重新打开应用核对。');
       }
       rethrow;
     }
@@ -551,11 +554,11 @@ class ReminderService extends ChangeNotifier {
         try {
           await _cancelSystemPlan(id);
         } catch (failure) {
-          failures.add('取消系统提醒 $id 失败：$failure');
+          failures.add('取消提醒失败，请重试。');
         }
       }
     } catch (failure) {
-      failures.add('读取系统提醒列表失败：$failure');
+      failures.add('无法读取系统提醒，请重试。');
     }
   }
 
@@ -575,7 +578,7 @@ class ReminderService extends ChangeNotifier {
         // even if removing its persisted record fails.
         await _cancelPlan(plan, restoreOnFailure: false);
       } catch (failure) {
-        failures.add('取消“${plan.title}”失败：$failure');
+        failures.add('未能取消“${plan.title}”的提醒，请重试。');
       }
     }
     if (active()) await _clearUnexpectedSystemPlans({}, failures);
@@ -623,7 +626,7 @@ class ReminderService extends ChangeNotifier {
         // the record and an explicit error for retry, not a restored OS alarm.
         await _cancelPlan(plan, restoreOnFailure: false);
       } catch (failure) {
-        failures.add('取消“${plan.title}”失败：$failure');
+        failures.add('未能取消“${plan.title}”的提醒，请重试。');
       }
     }
 
@@ -637,7 +640,7 @@ class ReminderService extends ChangeNotifier {
     try {
       permitted = await _readPermission();
     } catch (failure) {
-      failures.add('读取系统通知权限失败，未重新安排提醒：$failure');
+      failures.add('无法确认通知权限，未重新设置提醒。');
     }
     if (!active()) return;
     if (permitted == false) {
@@ -747,7 +750,7 @@ class ReminderService extends ChangeNotifier {
         }
       } catch (failure) {
         unchecked.addAll(candidates.map((plan) => plan.notificationId));
-        failures.add('未能核对最新截止日期，保留已有有效提醒：$failure');
+        failures.add('无法核对最新截止日期，已保留原提醒。');
       }
       if (!active()) return;
     }
@@ -763,7 +766,7 @@ class ReminderService extends ChangeNotifier {
         permitted = await _readPermission();
       } catch (failure) {
         permitted = null;
-        failures.add('再次核对系统通知权限失败，未重新安排提醒：$failure');
+        failures.add('无法确认通知权限，未重新设置提醒。');
       }
       if (!active()) return;
       if (permitted == false) {
@@ -787,7 +790,7 @@ class ReminderService extends ChangeNotifier {
         await _updateTimezone();
         timezoneReady = true;
       } catch (failure) {
-        failures.add('读取设备时区失败，未重新安排提醒：$failure');
+        failures.add('无法读取设备时区，未重新设置提醒。');
       }
       if (timezoneReady) {
         for (final plan in retained) {
@@ -811,12 +814,440 @@ class ReminderService extends ChangeNotifier {
               ReminderRegistration.failed,
               error: failure,
             );
-            failures.add('安排“${plan.title}”失败：$failure');
+            failures.add('“${plan.title}”的提醒设置失败，请重试。');
           }
         }
       }
     }
     _error = failures.isEmpty ? null : failures.join('\n');
+  }
+
+  Timer? _taskTimer;
+  AppLifecycleListener? _lifecycle;
+  ValueChanged<String>? _taskMessage;
+  int? _taskProfile;
+  int _taskGeneration = 0;
+  DateTime? _lastFullCheck;
+  bool _checkingTasks = false;
+  Set<String> _uncheckedTasks = const {};
+  Set<String> get uncheckedTaskNotices =>
+      _taskProfile == _settings.profileVersion ? _uncheckedTasks : const {};
+
+  /// The application owns the messenger. No permission request or OS alarm
+  /// is issued by the timer: an action must be rechecked before delivery.
+  void startTaskChecks(ValueChanged<String> onMessage) {
+    stopTaskChecks();
+    _taskMessage = onMessage;
+    _settings.addListener(_taskSettingsChanged);
+    _lifecycle = AppLifecycleListener(
+      onResume: _resumeTasks,
+      onInactive: _pauseTasks,
+    );
+    final state = WidgetsBinding.instance.lifecycleState;
+    if (state == null || state == AppLifecycleState.resumed) _resumeTasks();
+  }
+
+  void _taskSettingsChanged() {
+    if (_taskProfile != _settings.profileVersion && _taskTimer != null) {
+      _resumeTasks();
+    }
+  }
+
+  void _pauseTasks() {
+    _taskTimer?.cancel();
+    _taskTimer = null;
+    _taskGeneration++;
+    _checkingTasks = false;
+  }
+
+  void _resumeTasks() {
+    _pauseTasks();
+    _lastFullCheck = null;
+    _taskTimer = Timer.periodic(
+      const Duration(seconds: 15),
+      (_) => unawaited(_tickTasks()),
+    );
+    unawaited(_tickTasks());
+  }
+
+  void stopTaskChecks() {
+    _pauseTasks();
+    if (_taskMessage != null) _settings.removeListener(_taskSettingsChanged);
+    _taskMessage = null;
+    _lifecycle?.dispose();
+    _lifecycle = null;
+  }
+
+  Future<void> _tickTasks() async {
+    if (_checkingTasks || !_settings.profileReady) return;
+    final now = DateTime.now();
+    final generation = _taskGeneration;
+    final full =
+        _lastFullCheck == null ||
+        now.difference(_lastFullCheck!) >= const Duration(minutes: 5);
+    if (full) _lastFullCheck = now;
+    _checkingTasks = true;
+    try {
+      await checkTaskReminders(full: full);
+    } on Exception {
+      if (generation == _taskGeneration && full) {
+        _taskMessage?.call('无法检查待办提醒，请打开个人待办重试');
+      }
+    } on StateError {
+      if (generation == _taskGeneration && full) {
+        _taskMessage?.call('待办暂不可用，请重新打开');
+      }
+    } finally {
+      if (generation == _taskGeneration) _checkingTasks = false;
+    }
+  }
+
+  Future<void> checkTaskReminders({
+    bool full = true,
+    DateTime? now,
+    ScheduleApi? api,
+    ValueChanged<String>? onMessage,
+  }) async {
+    if (_disposed || !_settings.profileReady) return;
+    final workspace = PersonalWorkspace(_store, _settings);
+    final generation = _taskGeneration;
+    final notify = onMessage ?? _taskMessage;
+    bool active() =>
+        !_disposed && generation == _taskGeneration && workspace.active;
+    if (_taskProfile != _settings.profileVersion) {
+      _taskProfile = _settings.profileVersion;
+      _uncheckedTasks = const {};
+    }
+    final requests = <String, Map<String, int>>{};
+    final verified = <String, List<ScheduleSession>>{};
+    final failed = full ? <String>{} : {..._uncheckedTasks};
+    Future<void> deliver({required bool linked}) async {
+      final due = <PersonalTask>[];
+      await workspace.updateTasks((tasks) {
+        if (!active()) return false;
+        final clock = now ?? DateTime.now();
+        var changed = false;
+        for (var i = 0; i < tasks.length; i++) {
+          var task = tasks[i];
+          if (task.hidden || task.done) continue;
+          if (task.actionId != null) {
+            final id = task.noticeId!;
+            if (!linked) {
+              if (full || taskReminderDue(task, clock)) {
+                (requests[id] ??= {})[task.id] = task.version!;
+              }
+              continue;
+            }
+            final sessions = verified[id];
+            if (sessions == null || requests[id]?[task.id] != task.version) {
+              continue;
+            }
+            final latest = sessions
+                .where((s) => s.id == task.sessionId)
+                .firstOrNull
+                ?.action(task.actionId!);
+            if (latest != null && latest.version < task.version!) {
+              failed.add(id);
+              continue;
+            }
+            final next = task.reconcileAction(sessions);
+            if (next != task) {
+              tasks[i] = task = next;
+              changed = true;
+            }
+          } else if (linked) {
+            continue;
+          }
+          if (notify == null || !taskReminderDue(task, clock)) continue;
+          due.add(task);
+          tasks[i] = markTaskNotified(task, clock);
+          changed = true;
+        }
+        return changed;
+      });
+      if (!active() || due.isEmpty) return;
+      notify!(
+        due.length == 1
+            ? '待办提醒：${due.single.title}'
+            : '有 ${due.length} 项待办到了提醒时间，请查看个人待办',
+      );
+      if (!_settings.value.notificationEnabled || !supported || !_ready) return;
+      try {
+        if (!await _readPermission() ||
+            !active() ||
+            !_settings.value.notificationEnabled) {
+          return;
+        }
+        const title = 'NotifAI 待办提醒';
+        const body = '有事项到了提醒时间，请打开个人待办查看。';
+        if (_harmony) {
+          await _harmonyChannel.invokeMethod<void>('sendTest', [title, body]);
+        } else {
+          await _plugin.show(
+            id: 2,
+            title: title,
+            body: body,
+            notificationDetails: _details,
+          );
+        }
+      } on Exception {
+        if (active()) _error = '系统通知未送达，已在应用内提醒';
+      }
+    }
+
+    await deliver(linked: false);
+    if (!active()) return;
+    failed.removeAll(requests.keys);
+    if (requests.isNotEmpty) {
+      final schedule = api ?? ScheduleApi(_repository);
+      final ids = requests.keys.iterator;
+      Future<void> load() async {
+        while (active() && ids.moveNext()) {
+          final id = ids.current;
+          try {
+            verified[id] = await schedule.forNotice(id);
+          } on Exception {
+            failed.add(id);
+          }
+        }
+      }
+
+      try {
+        await Future.wait(
+          List.generate(requests.length.clamp(1, 4), (_) => load()),
+        );
+      } finally {
+        if (api == null) schedule.close();
+      }
+      if (!active()) return;
+      if (verified.isNotEmpty) await deliver(linked: true);
+    }
+    if (active() && !setEquals(_uncheckedTasks, failed)) {
+      _uncheckedTasks = Set.unmodifiable(failed);
+      _emit();
+    }
+  }
+
+  // Automatic reminders for subscribed notices due today or tomorrow. These
+  // scans never register an OS alarm: they run while the app is in front.
+  Timer? _ddlTimer;
+  AppLifecycleListener? _ddlLifecycle;
+  ValueChanged<String>? _ddlMessage;
+  int? _ddlProfile;
+  int _ddlGeneration = 0;
+  bool _checkingDdl = false;
+  String? _ddlKey;
+  List<String> _ddlUnsent = const [];
+
+  /// The application owns the messenger, exactly like [startTaskChecks].
+  void startDdlChecks(ValueChanged<String> onMessage) {
+    stopDdlChecks();
+    _ddlMessage = onMessage;
+    _settings.addListener(_ddlSettingsChanged);
+    _ddlLifecycle = AppLifecycleListener(
+      onResume: _resumeDdl,
+      onInactive: _pauseDdl,
+    );
+    final state = WidgetsBinding.instance.lifecycleState;
+    if (state == null || state == AppLifecycleState.resumed) _resumeDdl();
+  }
+
+  void stopDdlChecks() {
+    _pauseDdl();
+    if (_ddlMessage != null) _settings.removeListener(_ddlSettingsChanged);
+    _ddlMessage = null;
+    _ddlLifecycle?.dispose();
+    _ddlLifecycle = null;
+  }
+
+  void _ddlSettingsChanged() {
+    if (_ddlProfile != _settings.profileVersion && _ddlTimer != null) {
+      _resumeDdl();
+    }
+  }
+
+  void _pauseDdl() {
+    _ddlTimer?.cancel();
+    _ddlTimer = null;
+    _ddlGeneration++;
+    _checkingDdl = false;
+  }
+
+  void _resumeDdl() {
+    _pauseDdl();
+    _ddlProfile = _settings.profileVersion;
+    _ddlTimer = Timer.periodic(
+      ddlReminderInterval,
+      (_) => unawaited(_tickDdl()),
+    );
+    unawaited(_tickDdl());
+  }
+
+  Future<void> _tickDdl() async {
+    if (_checkingDdl || !_settings.profileReady) return;
+    final generation = _ddlGeneration;
+    _checkingDdl = true;
+    try {
+      await checkDdlReminders();
+    } on Exception {
+      // A failed scan keeps the last successful result; the next tick retries.
+    } on StateError {
+      // The account switched while reading local tasks.
+    } finally {
+      if (generation == _ddlGeneration) _checkingDdl = false;
+    }
+  }
+
+  /// null means every source; an empty custom subscription matches nothing.
+  List<String>? _ddlSources() {
+    final preferences = _settings.value;
+    if (preferences.subscriptionMode != 'custom') return null;
+    return preferences.subscribedDepts.map(normalizeSource).toSet().toList();
+  }
+
+  int _ddlNotificationId(String key) => 1000 + (key.hashCode.abs() % 90000);
+
+  Future<bool> _sendDdlNotification(DeadlineEntry entry) async {
+    if (!supported || !_ready) return false;
+    try {
+      if (!await _readPermission()) return false;
+      const title = 'NotifAI · DDL 提醒';
+      final body = ddlReminderBody(entry);
+      if (_harmony) {
+        await _harmonyChannel.invokeMethod<void>('sendTest', [title, body]);
+      } else {
+        await _plugin.show(
+          id: _ddlNotificationId(ddlReminderKey(entry)),
+          title: title,
+          body: body,
+          notificationDetails: _details,
+          payload: entry.id,
+        );
+      }
+      return true;
+    } on Exception {
+      return false;
+    }
+  }
+
+  /// Scans confirmed deadlines of subscribed sources for today and tomorrow.
+  /// A failed page keeps the previously stored result untouched.
+  Future<void> checkDdlReminders({
+    DateTime? now,
+    ValueChanged<String>? onMessage,
+  }) async {
+    if (_disposed || !_settings.profileReady) return;
+    if (!_settings.value.notificationEnabled) return;
+    final version = _settings.profileVersion;
+    final clock = now ?? DateTime.now();
+    final day = beijingDay(clock);
+    final through = ddlReminderDayAfter(day, ddlReminderWindowDays);
+    final minute = beijingMinute(clock).substring(11);
+    final accountId = _settings.accountId;
+    final key = accountId == null
+        ? ddlReminderStorageKey
+        : '$ddlReminderStorageKey:account:$accountId';
+    if (_ddlKey != key) {
+      _ddlKey = key;
+      _ddlUnsent = const [];
+    }
+    bool active() =>
+        !_disposed &&
+        version == _settings.profileVersion &&
+        _settings.profileReady &&
+        _settings.value.notificationEnabled;
+    final sources = _ddlSources();
+    if (sources != null && sources.isEmpty) return;
+    var tracked = <String>{};
+    var readable = true;
+    try {
+      tracked = {...decodeDdlReminderKeys(await _store.read(key), day)};
+    } on Exception {
+      readable = false;
+    }
+    tracked.addAll(_ddlUnsent);
+    if (!active()) return;
+    final workspace = PersonalWorkspace(_store, _settings);
+    Set<String> personal;
+    try {
+      personal = {
+        for (final task in await workspace.tasks())
+          if (task.actionId != null) task.actionId!,
+      };
+    } on Exception {
+      return;
+    } on StateError {
+      return;
+    }
+    if (!active()) return;
+    final due = <DeadlineEntry>[];
+    final claimed = <String>{};
+    try {
+      for (var page = 1; page <= ddlReminderMaxPages; page++) {
+        final result = await _repository.deadlines(
+          days: ddlReminderWindowDays,
+          sources: sources ?? const [],
+          page: page,
+          pageSize: ddlReminderPageSize,
+        );
+        if (!active()) return;
+        if (result.items.isEmpty) break;
+        final batch = [...result.items]..sort(DeadlineEntry.compare);
+        for (final entry in batch) {
+          if (!active()) return;
+          if (sources != null &&
+              !sources.contains(normalizeSource(entry.source))) {
+            continue;
+          }
+          if (!ddlReminderEligible(
+            entry,
+            day: day,
+            through: through,
+            minute: minute,
+            personalActionIds: personal,
+          )) {
+            continue;
+          }
+          final id = ddlReminderKey(entry);
+          if (tracked.contains(id) || !claimed.add(id)) continue;
+          if (ddlReminderBlocked(entry, _settings.value.blacklistKeywords)) {
+            continue;
+          }
+          due.add(entry);
+        }
+        if (page * ddlReminderPageSize >= result.total) break;
+      }
+    } on Exception {
+      // Keep the last successful result; entries already claimed still deliver.
+    }
+    if (!active()) return;
+    if (due.isNotEmpty) {
+      tracked.addAll([for (final entry in due) ddlReminderKey(entry)]);
+      (onMessage ?? _ddlMessage)?.call(ddlReminderMessage(due));
+      for (final entry in due) {
+        if (!active()) break;
+        await _sendDdlNotification(entry);
+      }
+    } else if (_ddlUnsent.isEmpty) {
+      return;
+    }
+    if (!readable) {
+      // Storage is unavailable: never overwrite a record that was not read.
+      _ddlUnsent = tracked.toList(growable: false);
+      return;
+    }
+    final current = tracked
+        .where((entry) => ddlReminderKeyCurrent(entry, day))
+        .toList(growable: false);
+    final next = current.length > ddlReminderTrackingLimit
+        ? current.sublist(current.length - ddlReminderTrackingLimit)
+        : current;
+    try {
+      await _store.write(key, next);
+      _ddlUnsent = const [];
+    } on Exception {
+      _ddlUnsent = next;
+    }
   }
 
   Future<void> sendTest() => _forProfile(() async {
@@ -825,7 +1256,7 @@ class ReminderService extends ChangeNotifier {
     }
     await _requirePermission();
     const title = 'NotifAI 测试提醒';
-    const body = '本设备通知通道已调用。这不是新通知后台推送；实际显示仍受系统勿扰和省电策略影响。';
+    const body = '这是一条测试通知。';
     if (_harmony) {
       await _harmonyChannel.invokeMethod<void>('sendTest', [title, body]);
     } else {
@@ -841,6 +1272,8 @@ class ReminderService extends ChangeNotifier {
 
   @override
   void dispose() {
+    stopTaskChecks();
+    stopDdlChecks();
     if (_listening) _settings.removeListener(_settingsChanged);
     _disposed = true;
     openedNotice.dispose();

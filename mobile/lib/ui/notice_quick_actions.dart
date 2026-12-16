@@ -2,8 +2,10 @@ import 'package:flutter/material.dart';
 
 import '../app.dart';
 import '../data/models.dart';
+import '../data/schedule_api.dart';
 import 'common.dart';
 import 'recommendations.dart';
+import 'share_sheet.dart';
 
 class NoticeQuickActions extends StatelessWidget {
   const NoticeQuickActions({
@@ -11,11 +13,15 @@ class NoticeQuickActions extends StatelessWidget {
     required this.services,
     required this.notice,
     this.loadFeedback = true,
+    this.sessions = const [],
   });
 
   final AppServices services;
   final Notice notice;
   final bool loadFeedback;
+
+  /// Loaded sessions of this notice, so the share sheet can drop stale stages.
+  final List<ScheduleSession> sessions;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -55,7 +61,12 @@ class NoticeQuickActions extends StatelessWidget {
             icon: const Icon(Icons.ios_share),
             onPressed: () => perform(
               context,
-              () => services.actions.showShareOptions(context, notice),
+              () => ShareSheet.show(
+                context,
+                notice: notice,
+                actions: services.actions,
+                sessions: sessions,
+              ),
             ),
           ),
         ],
