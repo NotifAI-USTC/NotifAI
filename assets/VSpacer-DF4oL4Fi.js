@@ -1,0 +1,1 @@
+import{Jn as e}from"./VList-LI4GMoKE.js";var t=e(`v-spacer`,`div`,`VSpacer`);export{t};

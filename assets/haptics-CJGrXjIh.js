@@ -1,0 +1,1 @@
+function e(){return`vibrate`in navigator}function t(){e()&&navigator.vibrate(20)}function n(){e()&&navigator.vibrate([10,30,10])}function r(){e()&&navigator.vibrate(15)}export{r as n,n as r,t};
