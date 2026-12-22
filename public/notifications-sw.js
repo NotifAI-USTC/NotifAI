@@ -1,4 +1,68 @@
-// Narrow push-only registration; never intercept requests or cache account data.
+// Push subscriptions keep their original, narrower ./notifai-push/ registration.
+// Only the app registration imports the production release and handles requests.
+const scope = new URL('./', self.location.href).href
+if (self.registration.scope === scope) {
+  importScripts('./offline-assets.js')
+  const { version, files } = self.notifaiRelease
+  const prefix = `notifai:shell:${scope}:`
+  const cacheName = prefix + version
+  const entry = new URL('index.html', scope).href
+  const assets = new Map(
+    Object.entries(files).map(([path, hash]) => [new URL(path, scope).href, hash]),
+  )
+
+  self.addEventListener('install', (event) => {
+    // Atomic installation: a partial deploy or a fallback HTML response must not
+    // displace the last working release. Never send account cookies to precache.
+    const requests = Array.from(
+      assets,
+      ([url, hash]) =>
+        new Request(url, {
+          cache: 'no-cache',
+          credentials: 'omit',
+          redirect: 'error',
+          integrity: `sha256-${hash}`,
+        }),
+    )
+    event.waitUntil(caches.open(cacheName).then((cache) => cache.addAll(requests)))
+  })
+
+  self.addEventListener('activate', (event) => {
+    event.waitUntil(
+      (async () => {
+        const names = await caches.keys()
+        await Promise.all(
+          names
+            .filter((name) => name.startsWith(prefix) && name !== cacheName)
+            .map((name) => caches.delete(name)),
+        )
+        await self.clients.claim()
+      })(),
+    )
+  })
+
+  self.addEventListener('message', (event) => {
+    if (event.data?.type === 'notifai:activate') event.waitUntil(self.skipWaiting())
+  })
+
+  self.addEventListener('fetch', (event) => {
+    const request = event.request
+    if (request.method !== 'GET' || request.headers.has('range')) return
+    const url = new URL(request.url)
+    url.hash = ''
+    const navigation = request.mode === 'navigate' && (url.href === scope || url.href === entry)
+    const key = navigation ? entry : url.href
+    if (!assets.has(key) || (!navigation && key === entry)) return
+    // Keep HTML and lazy imports on one release until the user accepts the update.
+    // No runtime writes: even same-origin APIs and query variants bypass the cache.
+    event.respondWith(
+      caches
+        .match(key, { cacheName, ignoreVary: true })
+        .catch(() => undefined)
+        .then((hit) => hit || fetch(request)),
+    )
+  })
+}
 self.addEventListener('push', (event) => {
   let data
   try {

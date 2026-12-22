@@ -374,6 +374,7 @@ test('keeps a pinned notice above the recommendations', async ({ page }) => {
   const title = `打开通知：${target.title}`
   await page.goto('/#/')
   const card = cards(page).filter({ has: page.getByRole('link', { name: title, exact: true }) })
+  await card.getByRole('button', { name: '更多通知操作' }).press('Enter')
   await expect(card.getByRole('button', { name: '置顶通知' })).toBeVisible()
   await card.getByRole('button', { name: '置顶通知' }).press('Enter')
   await expect.poll(async () => (await cardLabels(page))[0]).toBe(title)
@@ -555,7 +556,7 @@ test('saves, changes and undoes feedback from an ordinary home card', async ({ p
   await expect(positive).toHaveAttribute('aria-pressed', 'false')
   await expect(negative).toHaveAttribute('aria-pressed', 'false')
   const [up, down, pin, star] = await actions.evaluate((row) =>
-    ['感兴趣', '不感兴趣', '置顶通知', '收藏通知'].map((label) => {
+    ['感兴趣', '不感兴趣', '更多通知操作', '收藏通知'].map((label) => {
       const { x, y, height } = row
         .querySelector(`button[aria-label="${label}"]`)!
         .getBoundingClientRect()

@@ -5,7 +5,7 @@ import { useCampusPreferences } from '../composables/useCampusPreferences'
 import { features } from '../schedule/features'
 import { beijingMinute } from '../schedule/api'
 import type { DeadlineItem } from '../types/notice'
-import { activeDates, dateSummary, reminderTime } from '../utils/agenda'
+import { activeDates, dateSummary, needsReview, reminderTime } from '../utils/agenda'
 import { shiftLocalDays } from '../utils/date'
 import { compareDeadlineItems, deadlineItemKey } from '../utils/deadlines'
 import HomeTaskButton from './HomeTaskButton.vue'
@@ -36,8 +36,9 @@ const today = computed(() => {
       const reminder = reminderTime(task)
       const localReminder = reminder && new Date(reminder)
       const reminderToday = localReminder && beijingMinute(localReminder).startsWith(day.value)
-      const personal = task.personalDate === day.value
-      if (!task.proposed && !task.cancelled && !due.length && !personal && !reminderToday) return []
+      const personal = !task.cancelled && task.personalDate === day.value
+      const changed = !task.reviewLater && needsReview(task)
+      if (!changed && !due.length && !personal && !reminderToday) return []
       const labels = due.map((point) => {
         const when = task.actionKind === 'event' ? '开场' : '截止'
         const past = point.time && point.time <= props.now.slice(11)
@@ -52,7 +53,7 @@ const today = computed(() => {
       })
       if (personal) labels.push('个人截止：今天')
       if (reminderToday) labels.push(`提醒 ${reminder.slice(11)}（本地时间）`)
-      return [{ task, points, labels, changed: !!task.proposed || !!task.cancelled }]
+      return [{ task, points, labels, changed }]
     })
     .sort(
       (a, b) =>
@@ -134,12 +135,16 @@ function dueLabel(item: DeadlineItem) {
           :key="task.id"
         >
           <div class="daily-copy">
-            <strong v-if="changed" class="text-primary">{{
-              task.cancelled ? '已取消' : '时间有变'
-            }}</strong>
-            <p v-if="changed">原安排：{{ dateSummary(task.deadlines) }}</p>
-            <p v-if="task.proposed && !task.cancelled">新安排：{{ dateSummary(task.proposed) }}</p>
-            <p v-if="task.changeReason">{{ task.changeReason }}</p>
+            <template v-if="changed && !task.keptDates && (task.proposed || task.cancelled)">
+              <strong class="text-primary">{{
+                task.cancelled ? task.changeReason || '已取消' : '时间有变'
+              }}</strong>
+              <p>原安排：{{ dateSummary(task.deadlines) }}</p>
+              <p v-if="task.proposed && !task.cancelled">
+                新安排：{{ dateSummary(task.proposed) }}
+              </p>
+            </template>
+            <strong v-if="changed && task.materialProposal" class="text-primary">材料有变</strong>
             <strong>{{ task.title }}</strong>
             <p v-for="(label, index) in labels" :key="index" class="text-body-small">{{ label }}</p>
           </div>
@@ -149,7 +154,7 @@ function dueLabel(item: DeadlineItem) {
             :to="{ path: '/agenda', query: { task: task.id } }"
           >
             {{
-              task.cancelled
+              task.cancelled || (changed && task.materialProposal)
                 ? '查看变更'
                 : changed
                   ? '核对改期'

@@ -39,12 +39,23 @@ export function recordSearchHistory(keyword: string): string[] {
   const history = loadSearchHistory().filter((item) => item !== trimmed)
   history.unshift(trimmed)
   const next = history.slice(0, SEARCH_HISTORY_LIMIT)
+  saveHistory(next)
+  return next
+}
+
+export function deleteSearch(keyword: string): string[] {
+  const history = loadSearchHistory()
+  const next = history.filter((item) => item !== keyword)
+  return saveHistory(next) ? next : history
+}
+
+function saveHistory(next: string[]) {
   try {
     window.localStorage.setItem(SEARCH_HISTORY_STORAGE_KEY, JSON.stringify(next))
+    return true
   } catch {
-    // 存储不可用时搜索仍可用
+    return false
   }
-  return next
 }
 
 /** 清空搜索历史。 */

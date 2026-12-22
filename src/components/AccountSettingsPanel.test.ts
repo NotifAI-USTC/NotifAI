@@ -51,6 +51,21 @@ it('keeps local histories on cancel and clears them independently of favorites a
   expect(save).not.toHaveBeenCalled()
 })
 
+it('discards another account’s session list and open confirmation on an identity change', async () => {
+  const { account, wrapper, click } = setup()
+  vi.spyOn(account, 'listSessions').mockResolvedValue([
+    { current: false, createdAt: '2026-08-01T00:00:00Z', expiresAt: '2026-08-21T00:00:00Z' },
+  ])
+  await click('查看登录会话')
+  expect(wrapper.get('li').text()).toContain('其他会话')
+  await click('清空搜索历史')
+  expect(wrapper.text()).toContain('确认清空搜索历史')
+  account.user = { id: 'b'.repeat(32), username: 'bob', displayName: 'Bob' }
+  await flushPromises()
+  expect(wrapper.find('li').exists()).toBe(false)
+  expect(wrapper.text()).not.toContain('确认清空搜索历史')
+})
+
 it('does not send deletion until the account owner types the exact confirmation', async () => {
   const { account, wrapper, click } = setup()
   vi.spyOn(account, 'beginDelete').mockResolvedValue('2030-01-01T00:00:00Z')

@@ -17,6 +17,8 @@ import FeedSubscriptions from '../components/FeedSubscriptions.vue'
 import { useSourceCatalog } from '../composables/useSourceCatalog'
 import { emptySearch, type Search } from '../discovery/api'
 import FeedCard from '../discovery/FeedCard.vue'
+import MatchText from '../discovery/MatchText.vue'
+import { useSearchShortcut } from '../discovery/useSearchShortcut'
 import { pages, useDiscovery } from '../discovery/useDiscovery'
 import {
   getNoticeCategoryName,
@@ -26,6 +28,7 @@ import {
 } from '../types/notice'
 
 const root = ref<HTMLElement | null>(null)
+useSearchShortcut(root)
 const route = useRoute()
 const stream = ref<FeedMode>('all')
 const feed = ref<InstanceType<typeof CampusFeed>>()
@@ -164,6 +167,11 @@ const editing = computed(() => {
                 color="primary-darken-1"
                 @click="navigate(key)"
               />
+              <v-list-item
+                prepend-icon="$magnify"
+                title="个人搜索"
+                :to="{ path: '/favorites', query: { scope: 'personal' } }"
+              />
             </v-list>
           </v-menu>
         </nav>
@@ -242,6 +250,7 @@ const editing = computed(() => {
                 v-model="form.q"
                 type="search"
                 name="q"
+                aria-keyshortcuts="Control+K Meta+K"
                 enterkeyhint="search"
                 autocorrect="off"
                 autocapitalize="none"
@@ -440,7 +449,7 @@ const editing = computed(() => {
           <p v-if="!result.items.length" class="mt-2">暂无匹配，请更换关键词或放宽条件。</p>
         </header>
         <div class="grid">
-          <FeedCard v-for="hit in result.items" :key="hit.id" :hit="hit" />
+          <FeedCard v-for="hit in result.items" :key="hit.id" :hit="hit" :query="result.search.q" />
         </div>
       </section>
 
@@ -454,12 +463,12 @@ const editing = computed(() => {
             <div class="service-summary">
               <header>
                 <v-icon :icon="mdiDomain" size="22" color="primary" />
-                <h3>{{ service.name }}</h3>
+                <h3><MatchText :text="service.name" :query="catalog.q" /></h3>
                 <span>{{ service.group }}</span>
               </header>
               <div>
                 <p v-if="service.keywords.length" class="mt-2">
-                  {{ service.keywords.join(' · ') }}
+                  <MatchText :text="service.keywords.join(' · ')" :query="catalog.q" />
                 </p>
                 <div class="service-actions">
                   <v-btn

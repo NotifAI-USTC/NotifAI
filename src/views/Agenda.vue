@@ -2,6 +2,8 @@
 import { computed, onMounted, onScopeDispose, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import AgendaEditor from '../components/AgendaEditor.vue'
+import AgendaChanges from '../components/AgendaChanges.vue'
+import { verificationLabels } from '../components/detailSchedule'
 import AppBanner from '../components/AppBanner.vue'
 import { useAgenda } from '../composables/useAgenda'
 import { useAgendaBrief } from '../composables/useAgendaBrief'
@@ -33,12 +35,25 @@ const {
   refresh,
   due,
   changed,
+  materialChecks,
   news,
   upcoming,
   updates,
   pendingChecks,
 } = useAgendaBrief()
 const editor = ref<InstanceType<typeof AgendaEditor>>()
+const later = ref(false)
+const deferred = computed(() => changed.value.filter((task) => task.reviewLater))
+const inbox = computed(() =>
+  later.value ? deferred.value : changed.value.filter((task) => !task.reviewLater),
+)
+watch(deferred, (tasks) => {
+  if (!tasks.length) later.value = false
+})
+function review(task: AgendaTask, patch: Partial<AgendaTask>) {
+  if (!agenda.update(task, patch)) return
+  snackbar.showSuccess(patch.reviewLater ? '已移至稍后核对，提醒时间不变' : '已更新本机待办')
+}
 const view = ref<TaskView>('全部待办')
 const important = ref(false)
 const filtersOpen = ref(false)
@@ -112,7 +127,13 @@ function resetFilters() {
   view.value = '全部待办'
   clearFilters()
 }
-watch(() => agenda.scope, resetFilters)
+watch(
+  () => agenda.scope,
+  () => {
+    later.value = false
+    resetFilters()
+  },
+)
 watch([view, source, type, important], () => {
   visibleCount.value = 40
 })
@@ -206,36 +227,71 @@ onScopeDispose(() => {
             <v-icon icon="$clockAlertOutline" size="22" aria-hidden="true" />
             待核对的变更 · {{ changed.length }} 项
           </h2>
-          <div v-for="task in changed" :key="task.id" class="change" role="status">
+          <div
+            v-if="deferred.length"
+            class="d-flex flex-wrap ga-2 mt-2"
+            role="group"
+            aria-label="变更收件箱"
+          >
+            <v-btn
+              variant="tonal"
+              :aria-pressed="!later"
+              :color="!later ? 'primary' : undefined"
+              @click="later = false"
+              >待核对 {{ changed.length - deferred.length }}</v-btn
+            >
+            <v-btn
+              variant="tonal"
+              :aria-pressed="later"
+              :color="later ? 'primary' : undefined"
+              @click="later = true"
+              >稍后核对 {{ deferred.length }}</v-btn
+            >
+          </div>
+          <p v-if="!inbox.length" class="py-3" role="status">
+            变更已移到「稍后核对」，不影响待办提醒。
+          </p>
+          <div v-for="task in inbox" :key="task.id" class="change">
             <div>
               <h3 class="task-title">
-                {{ task.title }} · {{ task.cancelled ? task.changeReason : '安排有变' }}
+                {{ task.title }}
               </h3>
               <p class="task-source">
                 {{ task.source }}<template v-if="task.version"> · 版本 {{ task.version }}</template>
               </p>
-              <div class="changed-dates">
-                <p>原日期：{{ dateSummary(task.deadlines) }}</p>
-                <p v-if="!task.cancelled" class="new-date">
-                  新日期：{{ dateSummary(task.proposed ?? []) }}
-                </p>
+              <AgendaChanges
+                :task="task"
+                :disabled="!agenda.ready"
+                @change="review(task, $event)"
+              />
+              <div class="d-flex flex-wrap ga-2 mt-2">
+                <v-btn
+                  :disabled="!agenda.ready"
+                  variant="text"
+                  color="primary"
+                  :aria-label="`重新安排：${task.title}`"
+                  prepend-icon="$calendarClock"
+                  @click="editor?.edit(task)"
+                  >重新安排</v-btn
+                >
+                <v-btn
+                  v-if="task.noticeId"
+                  variant="text"
+                  :to="{
+                    name: 'Detail',
+                    params: { id: task.noticeId },
+                    query: { session: task.sessionId, action: task.actionId },
+                  }"
+                  >核对通知详情</v-btn
+                >
+                <v-btn
+                  :disabled="!agenda.ready"
+                  variant="text"
+                  @click="review(task, { reviewLater: !task.reviewLater })"
+                  >{{ task.reviewLater ? '移回待核对' : '稍后核对' }}</v-btn
+                >
               </div>
-              <p v-if="task.proposed?.[0]?.evidence">最新依据：{{ task.proposed[0].evidence }}</p>
-              <p class="change-note">
-                {{
-                  task.cancelled ? '该事项已停止提醒。' : '旧时间不再触发自动提醒。'
-                }}个人设置、材料和备注已保留。
-              </p>
             </div>
-            <v-btn
-              :disabled="!agenda.ready"
-              variant="flat"
-              color="primary"
-              :aria-label="`重新安排：${task.title}`"
-              prepend-icon="$calendarClock"
-              @click="editor?.edit(task)"
-              >重新安排</v-btn
-            >
           </div>
         </section>
 
@@ -248,12 +304,13 @@ onScopeDispose(() => {
             <v-spacer />
             <v-btn
               variant="text"
+              color="primary"
               prepend-icon="$refresh"
-              :loading="loading"
-              :disabled="!agenda.ready"
+              :aria-busy="loading"
+              :disabled="loading || !agenda.ready"
               @click="refresh"
             >
-              {{ error ? '重试' : more ? '继续检查' : '刷新' }}
+              {{ loading ? '检查中' : error ? '重试' : more ? '继续检查' : '刷新' }}
             </v-btn>
           </header>
           <AppBanner v-if="error" class="ma-3" type="warning" role="status"
@@ -460,7 +517,10 @@ onScopeDispose(() => {
                   <strong v-if="task.cancelled" class="text-warning">
                     {{ task.changeReason }} · 已停止提醒
                   </strong>
-                  <strong v-else-if="task.proposed" class="text-warning">安排有变</strong>
+                  <strong v-else-if="task.proposed" class="text-warning">{{
+                    task.keptDates ? '已保留原安排 · 下列为新安排' : '安排有变'
+                  }}</strong>
+                  <strong v-if="task.materialProposal" class="text-warning">材料有变</strong>
                   <span>{{ task.source }} · {{ task.type }}</span>
                   <span v-if="task.completedAt">
                     已完成于 {{ formatLocalTimestamp(task.completedAt) }}
@@ -499,17 +559,9 @@ onScopeDispose(() => {
               <strong>{{ dateSummary([point]) }}</strong>
               <span v-if="!point.time"> · 具体时刻未注明</span>
               <span v-if="point.capacityLimited"> · 额满即止</span>
-              <p
-                v-if="
-                  !task.personalConfirm && !task.cancelled && !activeDates(task).includes(point)
-                "
-              >
-                {{
-                  point.verification && point.verification !== 'legacy'
-                    ? '时间待核对'
-                    : '旧版日期，待核对'
-                }}
-                · 不自动提醒
+              <p v-if="!task.cancelled" class="task-source">
+                {{ verificationLabels[point.verification ?? 'legacy'] }}
+                <template v-if="!activeDates(task).includes(point)"> · 不自动提醒</template>
               </p>
               <details v-if="point.evidence || point.reason">
                 <summary>查看原文依据</summary>
@@ -543,6 +595,9 @@ onScopeDispose(() => {
               role="status"
             >
               未能确认最新日期。{{ task.actionId ? '相关提醒暂停，请刷新重试。' : '' }}
+            </AppBanner>
+            <AppBanner v-if="materialChecks.has(task.id)" class="mt-2" type="info">
+              通知已更新，暂未取得新版材料清单。请打开原通知核对，已有清单未改动。
             </AppBanner>
             <p v-if="task.notes" class="notes mt-2 text-body-medium">{{ task.notes }}</p>
             <v-expansion-panels v-if="task.materials.length" flat class="mt-2">
@@ -707,8 +762,7 @@ onScopeDispose(() => {
     padding: 16px var(--task-pad) 0;
     border-inline-start: 4px solid rgb(var(--v-theme-warning));
   }
-  .changes .section-title,
-  .new-date {
+  .changes .section-title {
     color: rgb(var(--v-theme-warning));
   }
   .change {
@@ -730,14 +784,6 @@ onScopeDispose(() => {
   .brief-note {
     border-block-start: var(--panel-line);
   }
-  .changed-dates {
-    margin-block: 8px;
-    color: var(--muted-ink);
-  }
-  .new-date {
-    font-weight: 700;
-  }
-  .change-note,
   .brief-note,
   .brief-heading time,
   .task-status,

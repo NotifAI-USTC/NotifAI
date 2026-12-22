@@ -79,6 +79,63 @@ afterEach(() => {
   vi.unstubAllEnvs()
 })
 describe('Agenda editing and filtering', () => {
+  it('defers review separately from reminders and reopens it for a different change', async () => {
+    const pinia = createPinia()
+    const agenda = useAgenda(pinia)
+    const task = newTask({ ...current, categories: [], deadline: '2026-12-31' })
+    agenda.save({ ...task, remindAt: '2027-01-01T11:00', notes: '保留' }, agenda.scope)
+    const wrapper = mount(Agenda, { global: { plugins: [pinia], stubs } })
+    try {
+      await flushPromises()
+      await wrapper
+        .findAll('button')
+        .find((b) => b.text() === '稍后核对')!
+        .trigger('click')
+      agenda.reload()
+      await flushPromises()
+      expect(wrapper.find('[aria-label="重新安排：课程报告"]').exists()).toBe(false)
+      expect(agenda.snapshot.tasks[0]).toMatchObject({
+        reviewLater: true,
+        snoozedUntil: '',
+        remindAt: '2027-01-01T11:00',
+      })
+      await wrapper
+        .findAll('button')
+        .find((b) => b.text().startsWith('稍后核对'))!
+        .trigger('click')
+      await wrapper
+        .findAll('button')
+        .find((b) => b.text() === '保留原安排')!
+        .trigger('click')
+      await wrapper
+        .findAll('button')
+        .find((b) => b.text() === '刷新')!
+        .trigger('click')
+      await flushPromises()
+      expect(wrapper.find('.changes').exists()).toBe(false)
+      expect(agenda.snapshot.tasks[0].deadlines[0].date).toBe('2026-12-31')
+      current.deadline = '2027-01-06'
+      await wrapper
+        .findAll('button')
+        .find((b) => b.text() === '刷新')!
+        .trigger('click')
+      await flushPromises()
+      expect(wrapper.get('.changes').text()).toContain('2027-01-06')
+      await wrapper
+        .findAll('button')
+        .find((b) => b.text() === '采用新安排')!
+        .trigger('click')
+      expect(agenda.snapshot.tasks[0]).toMatchObject({
+        proposed: null,
+        deadlines: [{ date: '2027-01-06' }],
+        notes: '保留',
+      })
+    } finally {
+      current.deadline = '2027-01-04'
+      wrapper.unmount()
+      disposePinia(pinia)
+    }
+  })
   it('opens the requested archived task and keeps export and foreground guidance available to guests', async () => {
     const pinia = createPinia()
     const agenda = useAgenda(pinia)

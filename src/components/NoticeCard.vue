@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { ref, computed } from 'vue'
-import { mdiBookmark, mdiBookmarkOutline, mdiOpenInNew } from '@mdi/js'
+import { ref, computed, nextTick } from 'vue'
+import { mdiBookmark, mdiBookmarkOutline, mdiOpenInNew, mdiDotsHorizontal } from '@mdi/js'
+import MatchText from '../discovery/MatchText.vue'
 import { useUserSettingsStore } from '../stores/userSettings'
 import { getNoticeCategoryName, getNoticeContentTypeName } from '../types/notice'
 import type { NoticeItem } from '../types/notice'
@@ -19,6 +20,7 @@ const props = defineProps<{
   notice: NoticeItem
   detailHref?: string
   titleId?: string
+  query?: string
   isUpdated?: boolean
   compact?: boolean
   now?: string
@@ -71,6 +73,14 @@ function dueText(point: DeadlinePoint) {
   return `${date}${time}${point.before ? '前' : '截止'}${hasPassed(point, now) ? ' · 已截止' : point.time ? '（北京时间）' : '，具体时刻未注明'}`
 }
 
+const optionsOpen = ref(false)
+const moreButton = ref<{ $el: HTMLElement }>()
+const shortened = ref(true)
+const lengthy = computed(() => props.notice.title.length > 96)
+function closeOptions() {
+  optionsOpen.value = false
+  void nextTick(() => moreButton.value?.$el.focus({ preventScroll: true }))
+}
 const showShare = ref(false)
 const showFolder = ref(false)
 
@@ -92,6 +102,7 @@ function handleClick() {
 }
 
 function handleRead() {
+  closeOptions()
   hapticRead()
   emit('read', props.notice.id)
 }
@@ -106,10 +117,16 @@ function handleRemoveFavorite() {
 }
 
 function handlePin() {
+  closeOptions()
   hapticMedium()
   store.togglePin(props.notice.id)
 }
 
+async function shareNotice() {
+  closeOptions()
+  await nextTick()
+  showShare.value = true
+}
 function removeTag(tag: string) {
   store.removeCustomTag(props.notice.id, tag)
 }
@@ -161,9 +178,22 @@ function removeTag(tag: string) {
             :title="notice.title"
             :aria-label="`打开通知：${notice.title}`"
             @click.exact.prevent="handleClick"
-            >{{ notice.title }}</a
+            :class="{ clamped: lengthy && shortened }"
+            ><MatchText v-if="query" :text="notice.title" :query="query" /><template v-else>{{
+              notice.title
+            }}</template></a
           >
         </h3>
+        <v-btn
+          v-if="lengthy"
+          :aria-expanded="!shortened"
+          variant="text"
+          min-height="44"
+          class="px-0"
+          color="primary"
+          @click="shortened = !shortened"
+          >{{ shortened ? '展开完整标题' : '收起标题' }}</v-btn
+        >
         <p v-if="notice.targetAudience || actionLabel" class="action-summary">
           {{ [notice.targetAudience, actionLabel].filter(Boolean).join(' · ') }}
         </p>
@@ -178,7 +208,8 @@ function removeTag(tag: string) {
           <v-icon icon="$clockAlertOutline" size="16" /> 时间待核对
         </p>
         <p v-if="notice.matchSnippet || (!compact && notice.aiSummary)" class="notice-summary">
-          {{ notice.matchSnippet || notice.aiSummary }}
+          <MatchText v-if="query" :text="notice.matchSnippet || notice.aiSummary" :query="query" />
+          <template v-else>{{ notice.matchSnippet || notice.aiSummary }}</template>
         </p>
       </div>
       <slot />
@@ -333,30 +364,6 @@ function removeTag(tag: string) {
       </v-btn>
       <v-spacer />
       <v-btn
-        v-if="showReadAction !== false && !isRead"
-        icon
-        size="small"
-        variant="text"
-        aria-label="标记通知为已读"
-        @click.stop="handleRead"
-      >
-        <v-icon>$checkCircleOutline</v-icon>
-        <v-tooltip activator="parent" location="top">标记已读</v-tooltip>
-      </v-btn>
-      <v-btn
-        icon
-        size="small"
-        variant="text"
-        :color="isPinned ? 'primary' : 'default'"
-        :aria-label="isPinned ? '取消置顶通知' : '置顶通知'"
-        @click.stop="handlePin"
-      >
-        <v-icon>{{ isPinned ? '$pin' : '$pinOutline' }}</v-icon>
-        <v-tooltip activator="parent" location="top">{{
-          isPinned ? '取消置顶' : '置顶'
-        }}</v-tooltip>
-      </v-btn>
-      <v-btn
         icon
         size="small"
         variant="text"
@@ -369,18 +376,49 @@ function removeTag(tag: string) {
           {{ isStarred ? '管理收藏' : '收藏' }}
         </v-tooltip>
       </v-btn>
-      <slot name="share">
+      <div
+        class="more-actions"
+        @keydown.esc="optionsOpen && closeOptions()"
+        @focusout="
+          (event) => {
+            if (!(event.currentTarget as HTMLElement).contains(event.relatedTarget as Node | null))
+              optionsOpen = false
+          }
+        "
+      >
         <v-btn
-          icon
-          size="small"
+          ref="moreButton"
+          aria-label="更多通知操作"
+          :aria-expanded="optionsOpen"
           variant="text"
-          aria-label="分享通知"
-          @click.stop="showShare = true"
-        >
-          <v-icon>$shareVariant</v-icon>
-          <v-tooltip activator="parent" location="top">分享</v-tooltip>
-        </v-btn>
-      </slot>
+          size="44"
+          :icon="mdiDotsHorizontal"
+          @click="optionsOpen = !optionsOpen"
+        />
+        <div v-if="optionsOpen" role="group" aria-label="更多通知操作" class="action-sheet">
+          <v-btn
+            v-if="showReadAction !== false && !isRead"
+            variant="text"
+            prepend-icon="$checkCircleOutline"
+            @click="handleRead"
+            >标记通知为已读</v-btn
+          >
+          <v-btn
+            variant="text"
+            :prepend-icon="isPinned ? '$pin' : '$pinOutline'"
+            @click="handlePin"
+            >{{ isPinned ? '取消置顶通知' : '置顶通知' }}</v-btn
+          >
+          <v-btn
+            v-if="!$slots.share"
+            variant="text"
+            prepend-icon="$shareVariant"
+            @click="shareNotice"
+            >分享通知</v-btn
+          >
+        </div>
+      </div>
+      <slot name="share" />
     </v-card-actions>
   </v-card>
 
@@ -519,7 +557,40 @@ function removeTag(tag: string) {
     overflow-wrap: anywhere;
   }
 
+  .notice-card__open.clamped {
+    display: -webkit-box;
+    -webkit-line-clamp: 4;
+    line-clamp: 4;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .notice-card__open:focus {
+    text-decoration: underline;
+    text-underline-offset: 4px;
+  }
+  .more-actions {
+    position: relative;
+    display: inline-flex;
+  }
+  .action-sheet {
+    position: absolute;
+    inset-inline-end: 0;
+    bottom: 100%;
+    z-index: 1;
+    display: grid;
+    padding: 4px;
+    min-width: 152px;
+    border: var(--panel-line);
+    border-radius: 12px;
+    color: rgb(var(--v-theme-on-surface));
+    background: rgb(var(--v-theme-surface));
+    box-shadow: 0 8px 24px rgba(var(--v-theme-on-surface), 0.12);
+  }
+  .action-sheet .v-btn {
+    justify-content: start;
+  }
   .notice-card__open:focus-visible {
+    background: var(--accent-wash);
     outline: 2px solid rgb(var(--v-theme-primary));
     outline-offset: -2px;
   }

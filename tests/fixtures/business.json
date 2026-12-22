@@ -1,48 +1,26 @@
 {
   "backup": {
     "schemaVersion": 2,
-    "subscribedDepts": [
-      "招生办公室",
-      "本科招生网",
-      "计算机科学与技术学院"
-    ],
-    "starredIds": [
-      "course",
-      "course"
-    ],
+    "subscribedDepts": ["招生办公室", "本科招生网", "计算机科学与技术学院"],
+    "starredIds": ["course", "course"],
     "starredFolderMap": {
       "course": "lost"
     },
-    "readIds": [
-      "pending"
-    ],
+    "readIds": ["pending"],
     "customTags": {
-      "course": [
-        "科研",
-        "奖学金"
-      ]
+      "course": ["科研", "奖学金"]
     }
   },
   "normalized": {
     "schemaVersion": 3,
-    "subscribedDepts": [
-      "本科招生网",
-      "计算机学院"
-    ],
-    "starredIds": [
-      "course"
-    ],
+    "subscribedDepts": ["本科招生网", "计算机学院"],
+    "starredIds": ["course"],
     "starredFolderMap": {
       "course": "default"
     },
-    "readIds": [
-      "pending"
-    ],
+    "readIds": ["pending"],
     "customTags": {
-      "course": [
-        "科研",
-        "奖学金"
-      ]
+      "course": ["科研", "奖学金"]
     }
   },
   "calendar": [
@@ -71,87 +49,137 @@
       "end": "20270102"
     }
   ],
+  "schedule": {
+    "session": {
+      "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "noticeId": "new-year",
+      "sourceId": "library",
+      "source": "图书馆",
+      "originUrl": "https://www.ustc.edu.cn/new-year",
+      "title": "跨年阅读活动",
+      "publishDate": "2026-12-10",
+      "category": "文体",
+      "campus": "东校区",
+      "location": "阅览室",
+      "mode": "线下",
+      "organizer": "图书馆",
+      "speaker": "",
+      "cover": "",
+      "registration": "无需报名",
+      "audience": "全校师生",
+      "status": "active",
+      "sources": [],
+      "updatedAt": "2026-12-10T08:00:00Z"
+    },
+    "opening": {
+      "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "sessionId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "noticeId": "new-year",
+      "kind": "event",
+      "label": "开场",
+      "audience": "全校师生",
+      "date": "2026-12-31",
+      "time": "24:00",
+      "startDate": "",
+      "startTime": "",
+      "endDate": "2027-01-01",
+      "endTime": "01:30",
+      "verification": "explicit",
+      "status": "active",
+      "evidence": "12 月 31 日 24:00 开场，元旦 01:30 结束。",
+      "reason": "",
+      "previousDate": "",
+      "previousTime": "",
+      "version": 1,
+      "capacityLimited": false,
+      "before": false
+    },
+    "personal": {
+      "title": "参加跨年阅读",
+      "notes": "带上借阅证",
+      "personalDate": "2026-12-30",
+      "remindAt": "2026-12-30T17:45",
+      "important": true,
+      "materials": [{ "text": "借阅证", "checked": true }]
+    },
+    "revisions": [
+      {
+        "changes": {},
+        "updatedAt": "2026-12-10T08:00:00Z",
+        "startUtc": "20261231T160000Z",
+        "endUtc": "20261231T173000Z",
+        "proposed": null,
+        "cancelled": false
+      },
+      {
+        "changes": {
+          "version": 2,
+          "previousDate": "2026-12-31",
+          "previousTime": "24:00",
+          "date": "2027-01-01",
+          "time": "22:30",
+          "endTime": "24:00",
+          "evidence": "活动改为元旦 22:30 至 24:00。"
+        },
+        "updatedAt": "2026-12-11T08:00:00Z",
+        "startUtc": "20270101T143000Z",
+        "endUtc": "20270101T160000Z",
+        "proposed": "2027-01-01",
+        "cancelled": false
+      },
+      {
+        "changes": { "version": 3, "status": "cancelled", "reason": "活动取消" },
+        "updatedAt": "2026-12-12T08:00:00Z",
+        "startUtc": "20270101T143000Z",
+        "endUtc": "20270101T160000Z",
+        "proposed": "2027-01-01",
+        "cancelled": true
+      }
+    ]
+  },
   "feed": [
     {
       "name": "any tag",
-      "tags": [
-        "科研",
-        "竞赛"
-      ],
-      "ids": [
-        "course"
-      ]
+      "tags": ["科研", "竞赛"],
+      "ids": ["course"]
     },
     {
       "name": "no tag overlap",
-      "tags": [
-        "竞赛"
-      ],
+      "tags": ["竞赛"],
       "ids": []
     },
     {
       "name": "any category",
-      "categories": [
-        "exam",
-        "graduation"
-      ],
-      "ids": [
-        "course",
-        "exam"
-      ]
+      "categories": ["exam", "graduation"],
+      "ids": ["course", "exam"]
     },
     {
       "name": "missing AI is visible without explicit filters",
-      "ids": [
-        "course",
-        "exam",
-        "pending"
-      ]
+      "ids": ["course", "exam", "pending"]
     },
     {
       "name": "read hidden by default",
-      "readIds": [
-        "exam"
-      ],
-      "ids": [
-        "course",
-        "pending"
-      ]
+      "readIds": ["exam"],
+      "ids": ["course", "pending"]
     },
     {
       "name": "blacklist applies to summary",
-      "blacklist": [
-        "确认报名"
-      ],
-      "ids": [
-        "pending"
-      ]
+      "blacklist": ["确认报名"],
+      "ids": ["pending"]
     },
     {
       "name": "deadline excludes unanalyzed",
       "hasDeadline": true,
-      "ids": [
-        "course",
-        "exam"
-      ]
+      "ids": ["course", "exam"]
     },
     {
       "name": "subscribed source intersection",
-      "subscriptions": [
-        "图书馆",
-        "教务处"
-      ],
-      "ids": [
-        "course",
-        "exam",
-        "pending"
-      ]
+      "subscriptions": ["图书馆", "教务处"],
+      "ids": ["course", "exam", "pending"]
     },
     {
       "name": "unavailable subscription never broadens feed",
-      "subscriptions": [
-        "图书馆"
-      ],
+      "subscriptions": ["图书馆"],
       "ids": []
     }
   ]

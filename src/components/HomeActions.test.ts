@@ -17,6 +17,7 @@ vi.mock('../schedule/api', async (original) => ({
 }))
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: mocks.push }) }))
 const stubs = {
+  VTooltip: true,
   VIcon: true,
   VBtn: { name: 'VBtn', props: ['to'], template: '<button><slot /></button>' },
 }

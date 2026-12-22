@@ -44,6 +44,7 @@ async function openPage(path: string) {
       { path: '/discover', component: Discovery },
       { path: '/detail/:id', component: { template: '<div>详情</div>' } },
       { path: '/agenda', component: { template: '<div>待办</div>' } },
+      { path: '/favorites', component: { template: '<div>个人搜索</div>' } },
       { path: '/user/subscription', component: {} },
       { path: '/user/feeds', component: {} },
     ],
@@ -191,6 +192,44 @@ it('keeps uncertain sessions out of the main count and removes only the requeste
   expect(await request.json()).toMatchObject({ q, mode: 'activities', filters: { campus: '' } })
   expect(wrapper.get('article').text()).toContain('2026-12-18 19:00')
   expect(wrapper.get('article').get('a[href*="session="]').attributes('href')).toContain(session.id)
+  wrapper.unmount()
+})
+
+it('moves private intent to favorites without submitting the sentence to the public feed', async () => {
+  const q = '我收藏过但还没有办理的通知'
+  const { wrapper, router } = await openPage(`/discover?mode=search&q=${encodeURIComponent(q)}`)
+  await vi.waitFor(() => expect(router.currentRoute.value.path).toBe('/favorites'))
+  expect(router.currentRoute.value.query).toEqual({ scope: 'personal', q })
+  expect(network).not.toHaveBeenCalled()
+  wrapper.unmount()
+})
+
+it('explains alias hits and removes a single term without clearing a time range', async () => {
+  const q = '周末 AI 课程'
+  const filters = { keyword: 'AI 课程', after: '14:00', before: '16:00' }
+  respond({
+    query: q,
+    filters,
+    items: [
+      { ...activity, reasons: ['标题包含：ai → 人工智能'], matchSnippet: '<b>人工智能课程</b>' },
+    ],
+  })
+  const { wrapper } = await openPage(`/discover?mode=search&q=${encodeURIComponent(q)}`)
+  expect(wrapper.text()).toContain('开场时段含起点、不含终点')
+  expect(wrapper.get('article').text()).toContain('相关词匹配')
+  expect(
+    wrapper
+      .get('article details')
+      .findAll('mark')
+      .some((mark) => mark.text() === '人工智能'),
+  ).toBe(true)
+  expect(wrapper.find('article b').exists()).toBe(false)
+  respond({ query: q, filters: { ...filters, keyword: '课程' } })
+  await wrapper.get('[aria-label="移除关键词：AI"]').trigger('click')
+  await flushPromises()
+  expect(await network.mock.calls[1]![0].json()).toMatchObject({ q, filters: { keyword: '课程' } })
+  expect(wrapper.find('[aria-label="移除关键词：AI"]').exists()).toBe(false)
+  expect(wrapper.find('[aria-label="移除早于：16:00"]').exists()).toBe(true)
   wrapper.unmount()
 })
 
@@ -363,8 +402,19 @@ it('retains the previous result and retries a failed query without accidentally 
   expect(card.get('h3 a').text()).toBe(hit.title)
   expect(card.get('[aria-label="预览详情"]').isVisible()).toBe(true)
   expect(card.get('[aria-label="收藏通知"]').isVisible()).toBe(true)
-  await card.get('[aria-label="置顶通知"]').trigger('click')
-  expect(card.get('[aria-label="取消置顶通知"]').isVisible()).toBe(true)
+  const more = card.get('button[aria-label="更多通知操作"]')
+  await more.trigger('click')
+  await card
+    .findAll('button')
+    .find((control) => control.text() === '置顶通知')!
+    .trigger('click')
+  await more.trigger('click')
+  expect(
+    card
+      .findAll('button')
+      .find((control) => control.text() === '取消置顶通知')!
+      .isVisible(),
+  ).toBe(true)
   expect(card.get('[aria-label="分享通知"]').isVisible()).toBe(true)
   respond({
     mode: 'notices',

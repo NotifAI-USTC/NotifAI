@@ -16,6 +16,7 @@ import {
   type Filters,
 } from './campus'
 import { readQuery } from './rules'
+import { isPersonalQuery } from './intent'
 import { useResource } from './useResource'
 import { visitCache } from './visit'
 
@@ -71,6 +72,19 @@ export function useCampusFeed(root: Ref<HTMLElement | null>, owner: string | nul
         literal: !features.search || query.literal,
         filters: parseFilters(query.filters),
       }
+      const personal = [submitted.q, submitted.filters.keyword].find(
+        (value) => value && isPersonalQuery(value),
+      )
+      if (personal) {
+        q.value = ''
+        delete draft.value.keyword
+        void router.push({
+          path: '/favorites',
+          query: { scope: 'personal', q: personal },
+          replace: !last.value,
+        })
+        return
+      }
       const { followed, blocked, starred } = scope.value
       check(blocked.length <= 100, '屏蔽词超过 100 个，请在订阅与屏蔽中调整后再试。')
       check(
@@ -108,8 +122,8 @@ export function useCampusFeed(root: Ref<HTMLElement | null>, owner: string | nul
     if (last.value)
       visit.save({
         request: last.value,
-        q: q.value,
-        draft: draft.value,
+        q: isPersonalQuery(q.value) ? last.value.q : q.value,
+        draft: isPersonalQuery(draft.value.keyword || '') ? last.value.filters : draft.value,
         expanded: [...expanded],
         columns: columns.value,
       })

@@ -321,6 +321,16 @@ const safeContentBundle = computed(() => {
 const safeContent = computed(() => safeContentBundle.value.html)
 const contentImages = computed(() => safeContentBundle.value.images)
 
+// Match only rendered text. A URL, attribute or removed node is not evidence.
+const articleText = ref('')
+watch(
+  [article, safeContent],
+  ([root]) => {
+    articleText.value = root ? (root.innerText ?? root.textContent ?? '') : ''
+  },
+  { flush: 'post' },
+)
+
 async function copyAttachmentUrl(url: string): Promise<void> {
   const safeUrl = normalizeHttpUrl(url)
   if (!safeUrl) {
@@ -474,6 +484,10 @@ function handleContentKeydown(event: KeyboardEvent): void {
             :key="notice.id"
             :notice="notice"
             :has-schedule="hasSchedule"
+            :sessions="schedules"
+            :selected-action="typeof route.query.action === 'string' ? route.query.action : ''"
+            :article-text="articleText"
+            :fresh="!refreshing && !loadError && !detailCacheStale"
             @locate="locateEvidence"
           />
           <AppBanner v-if="schedule.error.value" type="warning" role="alert" class="ma-3">
@@ -592,7 +606,7 @@ function handleContentKeydown(event: KeyboardEvent): void {
               </v-list>
             </section>
           </div>
-          <RelatedNotices :notice-id="notice.id" />
+          <RelatedNotices :notice-id="notice.id" :current-notice="notice" />
           <NoticeCorrection :key="'correction-' + notice.id" :notice="notice" />
         </div>
       </div>

@@ -1,10 +1,43 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { NoticeItem } from '../types/notice'
+import type { Session } from '../schedule/api'
+import { useCampusPreferences } from '../composables/useCampusPreferences'
+import { verificationLabels } from './detailSchedule'
+import NoticeMaterials from './NoticeMaterials.vue'
 import { deadlinePoints, deadlineText, isDeadlineTime } from '../utils/deadlines'
 import { parseLocalDate } from '../utils/date'
 
-const props = defineProps<{ notice: NoticeItem; hasSchedule?: boolean }>()
+const props = defineProps<{
+  notice: NoticeItem
+  hasSchedule?: boolean
+  sessions: Session[]
+  selectedAction: string
+  articleText: string
+  fresh: boolean
+}>()
+const { role } = useCampusPreferences()
+const identity = computed(() => (role.value && role.value !== '暂不设置' ? role.value : ''))
+const eligibility = computed(() => {
+  const requirements = strings(details.value?.requirements)
+  const conditions = [props.notice.targetAudience, ...requirements]
+  for (const session of props.sessions) {
+    if (session.status !== 'active') continue
+    conditions.push(session.audience)
+    for (const action of session.actions)
+      if (action.status === 'active') conditions.push(action.audience)
+  }
+  if (
+    !requirements.length &&
+    !conditions.some((item) => /本科生|研究生|新生|博士生|硕士生/.test(item))
+  )
+    return ''
+  if (!identity.value) return '未设置身份偏好，请按通知所列条件自行核对。'
+  const result = conditions.some((value) => value.includes(identity.value))
+    ? '对象或条件中提到了这一称呼'
+    : '对象和条件中未直接提到这一称呼'
+  return `身份偏好为${identity.value}。${result}，不能据此判断资格。年级、专业等条件请自行核对。`
+})
 const emit = defineEmits<{ locate: [text: string] }>()
 const emptySummary = computed(() => {
   switch (props.notice.analysisStatus) {
@@ -23,7 +56,6 @@ const fields = computed(() =>
   [
     ['需要做什么', 'actions'],
     ['申请资格', 'requirements'],
-    ['材料清单', 'materials'],
     ['可获支持', 'benefits'],
   ]
     .map(([label, key]) => ({ label, key, items: strings(details.value?.[key!]) }))
@@ -65,9 +97,15 @@ const deadlines = computed(() =>
       ),
 )
 const schedule = computed(() => events(details.value?.eventTimes))
-const evidence = computed(() =>
-  strings(details.value?.evidence).filter((text) => props.notice.cleanContent.includes(text)),
-)
+const evidence = computed(() => {
+  const quotes = strings(details.value?.evidence)
+  if (!quotes.length) return []
+  const body = props.articleText.replace(/\s/g, '')
+  return quotes.filter((text) => {
+    const quote = text.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/[\s*_`#|]/g, '')
+    return !!quote && body.includes(quote)
+  })
+})
 </script>
 
 <template>
@@ -85,7 +123,7 @@ const evidence = computed(() =>
           <v-icon icon="$calendarClock" size="18" />
           <span>
             <strong :class="{ 'text-warning': !notice.deadlineOccurrences?.length }">{{
-              notice.deadlineOccurrences?.length ? '截止' : '旧版日期，待核对'
+              notice.deadlineOccurrences?.length ? '截止' : verificationLabels.legacy
             }}</strong>
             · {{ line.text }}
           </span>
@@ -115,6 +153,10 @@ const evidence = computed(() =>
       </div>
     </dl>
 
+    <p v-if="eligibility" class="summary-status">{{ eligibility }}</p>
+    <p v-if="notice.analysisStatus === 'needs_review'" class="summary-status">
+      AI 提取结果待核对，请以原文为准。
+    </p>
     <details
       v-for="group in fields"
       :key="group.key"
@@ -122,9 +164,31 @@ const evidence = computed(() =>
     >
       <summary>{{ group.label }}（{{ group.items.length }}）</summary>
       <ul class="points">
-        <li v-for="item in group.items" :key="item">{{ item }}</li>
+        <li v-for="item in group.items" :key="item">
+          {{ item }}
+          <template v-if="group.key === 'requirements'">
+            <v-btn
+              v-if="articleText.includes(item)"
+              variant="text"
+              color="primary"
+              min-height="44"
+              :aria-label="`核对资格原句：${item}`"
+              @click="emit('locate', item)"
+              >核对资格原句</v-btn
+            >
+            <span v-else class="summary-status"> · 未匹配到原句，请自行核对</span>
+          </template>
+        </li>
       </ul>
     </details>
+    <NoticeMaterials
+      :notice="notice"
+      :article-text="articleText"
+      :sessions="sessions"
+      :selected-action="selectedAction"
+      :fresh="fresh"
+      @locate="emit('locate', $event)"
+    />
     <details v-if="evidence.length">
       <summary>原文依据（{{ evidence.length }}）</summary>
       <div v-for="text in evidence" :key="text" class="quotation">

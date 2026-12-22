@@ -3,7 +3,13 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { NOTICE_CATEGORY_DEFINITIONS, NOTICE_CONTENT_TYPE_DEFINITIONS } from '../types/notice'
 import { fetchCategories } from '../utils/request'
 import type { NoticeCategoryItem, NoticeCategoryKey, NoticeContentType } from '../types/notice'
-import { clearSearchHistory, loadSearchHistory, recordSearchHistory } from '../utils/searchHistory'
+import {
+  clearSearchHistory,
+  loadSearchHistory,
+  recordSearchHistory,
+  deleteSearch,
+} from '../utils/searchHistory'
+import { isPersonalQuery } from '../discovery/intent'
 import { useSourceCatalog } from '../composables/useSourceCatalog'
 
 const emit = defineEmits<{
@@ -135,7 +141,7 @@ onBeforeUnmount(() => {
 const searchHistory = ref<string[]>(loadSearchHistory())
 
 function saveSearchHistory(keyword: string) {
-  searchHistory.value = recordSearchHistory(keyword)
+  if (!isPersonalQuery(keyword)) searchHistory.value = recordSearchHistory(keyword)
 }
 
 function applyHistory(keyword: string) {
@@ -375,6 +381,9 @@ function resetFilters() {
               :key="item"
               size="small"
               variant="outlined"
+              closable
+              :close-label="`删除搜索记录：${item}`"
+              @click:close.stop="searchHistory = deleteSearch(item)"
               @click="applyHistory(item)"
             >
               {{ item }}

@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { NoticeItem } from '../types/notice'
 import type { Action, Session } from '../schedule/api'
 import type * as ScheduleApi from '../schedule/api'
+import * as discovery from '../discovery/api'
+import RelatedNotices from '../components/RelatedNotices.vue'
 import { clearNoticeDetailCache, writeNoticeDetailCache } from '../utils/noticeFeedCache'
 
 const mocks = vi.hoisted(() => ({
@@ -12,6 +14,8 @@ const mocks = vi.hoisted(() => ({
   fetchSchedule: vi.fn(),
   copyText: vi.fn(),
   addAction: vi.fn(),
+  checkMaterials: vi.fn(),
+  importMaterials: vi.fn(),
   showInfo: vi.fn(),
   getCachedNotice: vi.fn(),
   cacheNotice: vi.fn(),
@@ -25,7 +29,13 @@ vi.mock('../schedule/api', async (load) => ({
   fetchSchedule: mocks.fetchSchedule,
 }))
 vi.mock('../composables/useAgenda', () => ({
-  useAgenda: () => ({ ready: true, snapshot: { tasks: [] }, addAction: mocks.addAction }),
+  useAgenda: () => ({
+    ready: true,
+    snapshot: { tasks: [] },
+    addAction: mocks.addAction,
+    checkMaterials: mocks.checkMaterials,
+    importMaterials: mocks.importMaterials,
+  }),
 }))
 vi.mock('../composables/useCampusPreferences', () => ({
   useCampusPreferences: () => ({ role: { value: '本科生' } }),
@@ -153,7 +163,10 @@ function createTestRouter() {
 const slotStub = { template: '<div><slot /></div>' }
 
 const componentStubs = {
+  VDialog: slotStub,
+  VTooltip: true,
   AnalysisPanel: false,
+  NoticeMaterials: false,
   SessionActions: false,
   AppBanner: {
     template: '<div v-bind="$attrs"><slot /><slot name="prepend" /><slot name="append" /></div>',
@@ -444,6 +457,97 @@ describe('Detail request lifecycle', () => {
     expect(sections[2]!.attributes('aria-label')).toBe('通知原文')
   })
 
+  it('matches only rendered material evidence, keeps role checks tentative and imports the selected subset', async () => {
+    const notice = {
+      ...createNotice('course'),
+      cleanContent:
+        '须提交**报名表**。照片（可选）。无需提交成绩单。<span title="推荐信必交">请核对附件</span>',
+      analysisDetails: {
+        materials: ['报名表', '照片', '成绩单', '推荐信', '报名表'],
+        requirements: ['非本科生请另行咨询'],
+      },
+    }
+    const { wrapper } = await renderSchedule([], '', notice)
+    expect(wrapper.text()).toContain('身份偏好为本科生')
+    expect(wrapper.text()).toContain('不能据此判断资格')
+    const panel = wrapper.get('details.materials')
+    ;(panel.element as HTMLDetailsElement).open = true
+    await panel.trigger('toggle')
+    expect(panel.findAll('.material strong').map((item) => item.text())).toEqual([
+      '必交',
+      '可选',
+      '待核对',
+      '待核对',
+    ])
+    expect(panel.find('[aria-label="核对材料原句：推荐信"]').exists()).toBe(false)
+    const original = HTMLElement.prototype.scrollIntoView
+    HTMLElement.prototype.scrollIntoView = vi.fn()
+    try {
+      await panel.get('[aria-label="核对材料原句：报名表"]').trigger('click')
+      expect(window.getSelection()?.toString()).toBe('须提交报名表')
+    } finally {
+      HTMLElement.prototype.scrollIntoView = original
+    }
+    await panel.get('input[value="照片"]').setValue(true)
+    mocks.importMaterials.mockReturnValueOnce({ id: 'saved', count: 1 })
+    await panel.get('form').trigger('submit')
+    expect(mocks.importMaterials).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'course' }),
+      ['照片'],
+      undefined,
+    )
+    expect(panel.text()).toContain('已导入本机清单')
+  })
+  it('compares only the selected annual sample and ignores a previous late detail response', async () => {
+    const entry = {
+      ...createNotice('course'),
+      sourceId: 'teach',
+      score: 1,
+      matchField: 'title' as const,
+      matchSnippet: '',
+      places: [],
+      reasons: [],
+      publishDate: '2028-02-28',
+      deadline: '2028-03-01',
+      analysisDetails: { materials: ['成绩单', '推荐信'] },
+    }
+    const prior = { ...entry, id: 'prior', title: '去年', publishDate: null }
+    const earlier = { ...entry, id: 'earlier', title: '前年' }
+    const lookup = vi.spyOn(discovery, 'relatedNotices').mockResolvedValue({
+      notice: entry,
+      timeline: [entry],
+      history: [prior, earlier],
+      differences: [],
+      patterns: [],
+      truncated: false,
+    })
+    const deferred = createDeferred<NoticeItem>()
+    mocks.fetchNoticeById.mockReturnValueOnce(deferred.promise).mockResolvedValueOnce({
+      ...earlier,
+      analysisDetails: { materials: ['成绩单', '个人陈述'], requirements: ['限二年级'] },
+    })
+    try {
+      const wrapper = shallowMount(RelatedNotices, {
+        props: { noticeId: entry.id, currentNotice: entry },
+        global: { stubs: { ...componentStubs, RouterLink: slotStub } },
+      })
+      wrappers.push(wrapper)
+      await flushPromises()
+      expect(wrapper.get('table').text()).toContain('2 天')
+      expect(wrapper.get('table').text()).toContain('未知')
+      expect(mocks.fetchNoticeById).not.toHaveBeenCalled()
+      await wrapper.get('[aria-label="对照办理条件：去年"]').trigger('click')
+      await wrapper.get('[aria-label="对照办理条件：前年"]').trigger('click')
+      deferred.resolve({ ...prior, analysisDetails: { materials: ['错误样本'] } })
+      await flushPromises()
+      expect(wrapper.get('.annual').text()).toContain('仅本条列出：推荐信')
+      expect(wrapper.get('.annual').text()).toContain('仅往年列出：个人陈述')
+      expect(wrapper.get('.annual').text()).toContain('限二年级')
+      expect(wrapper.get('.annual').text()).not.toContain('错误样本')
+    } finally {
+      lookup.mockRestore()
+    }
+  })
   it('locates an evidence quote across inline markup in the sanitized body', async () => {
     const session = scheduleFixture('a'.repeat(32), [{}])
     const notice = {

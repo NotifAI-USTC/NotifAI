@@ -158,6 +158,37 @@ function makeDeadlineItem(overrides: Partial<DeadlineItem> = {}): DeadlineItem {
 }
 
 const stubs = {
+  FeedStatus: false,
+  ...Object.fromEntries(
+    [
+      'VTextField',
+      'VBtnToggle',
+      'VBtn',
+      'VIcon',
+      'VTooltip',
+      'VProgressLinear',
+      'VProgressCircular',
+      'VAppBarTitle',
+      'VExpandTransition',
+      'VCard',
+      'VChip',
+      'VSheet',
+      'VList',
+      'VListItem',
+      'VTabs',
+      'VTab',
+      'VMenu',
+      'VSpacer',
+      'VSelect',
+      'VBtnGroup',
+      'VCheckbox',
+      'VSwitch',
+      'VChipGroup',
+      'VDivider',
+      'RouterLink',
+    ].map((name) => [name, { name, template: '<div><slot /></div>' }]),
+  ),
+  FeedControls: false,
   AppBanner: {
     name: 'AppBanner',
     template: '<div v-bind="$attrs"><slot /><slot name="prepend" /><slot name="append" /></div>',
@@ -295,6 +326,8 @@ describe('view request lifecycle', () => {
       global: {
         stubs: {
           ...stubs,
+          HomeSearch: false,
+          VCard: { template: '<div><slot /></div>' },
           VTextField: {
             name: 'VTextField',
             template: '<input @input="$emit(\'update:modelValue\', $event.target.value)" />',

@@ -6,6 +6,16 @@ import SourceHealth from '../components/SourceHealth.vue'
 import ReportIssue from '../components/ReportIssue.vue'
 import { fetchSourceDetail } from './sources'
 import { publicLink } from './issues'
+import { fetchStats } from '../utils/request'
+
+vi.mock('../utils/request', () => ({ fetchStats: vi.fn() }))
+const stats = {
+  total: 287,
+  sourceCount: 12,
+  last24hNew: 0,
+  last7DaysDdl: 4,
+  lastCrawlAt: '2026-12-14T02:15:00Z',
+}
 
 const status = {
   sourceId: 'teach',
@@ -46,6 +56,7 @@ enableAutoUnmount(afterEach)
 beforeEach(() => {
   vi.stubEnv('VITE_API_BASE_URL', 'https://api.example.org/api')
   vi.stubGlobal('fetch', network.mockReset())
+  vi.mocked(fetchStats).mockReset().mockResolvedValue(stats)
   vi.stubGlobal(
     'ResizeObserver',
     class {
@@ -61,12 +72,30 @@ afterEach(() => {
   vi.unstubAllEnvs()
 })
 
-it('T12 retains the last article and success across refresh failure, clearing the warning on a quiet recovery', async () => {
+const controls = {
+  transition: false,
+  'transition-group': false,
+  VBtn: false,
+  VTextField: false,
+  VRadio: false,
+  VRadioGroup: false,
+} as const
+
+async function mountHealth(sourceId?: string) {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [{ path: '/discover', component: {} }],
   })
-  await router.push('/discover')
+  await router.push({ path: '/discover', query: { mode: 'source', sourceId } })
+  const view = mount(SourceHealth, {
+    props: { sourceId },
+    global: { plugins: [router, createVuetify()], stubs: controls },
+  })
+  await flushPromises()
+  return view
+}
+
+it('T12 retains the last article and success across refresh failure, clearing the warning on a quiet recovery', async () => {
   network
     .mockResolvedValueOnce(response())
     .mockResolvedValueOnce(new Response(null, { status: 503 }))
@@ -82,14 +111,8 @@ it('T12 retains the last article and success across refresh failure, clearing th
         hasUpdates: false,
       }),
     )
-  const view = mount(SourceHealth, {
-    props: { sourceId: 'teach' },
-    global: {
-      plugins: [router, createVuetify()],
-      stubs: { transition: false, 'transition-group': false },
-    },
-  })
-  await flushPromises()
+  const view = await mountHealth('teach')
+  expect(fetchStats).not.toHaveBeenCalled()
   expect(view.text()).toContain('更新可能延迟')
   expect(view.text()).toContain('00:30')
   expect(view.text()).toContain('75.0%')
@@ -104,6 +127,48 @@ it('T12 retains the last article and success across refresh failure, clearing th
   expect(view.text()).not.toContain('更新可能延迟')
   expect(view.text()).toContain('暂无新发布')
   expect(view.text()).toContain('12:00')
+})
+
+it('does not infer publication or failure from an empty batch, missing timing or an unknown status', async () => {
+  const signal = new AbortController().signal
+  network
+    .mockResolvedValueOnce(response({ status: 'ok', alerts: [], freshnessSeconds: null }))
+    .mockResolvedValueOnce(response({ status: 'pending_review', channel: null, alerts: [] }))
+    .mockResolvedValueOnce(response({ status: 'failed', hasUpdates: false }))
+  const checked = await fetchSourceDetail('teach', signal)
+  expect(checked.status).toContain('更新情况未知')
+  expect(checked.onTime).toBeNull()
+  const unknown = await fetchSourceDetail('teach', signal)
+  expect(unknown.channel).toBe('渠道未知')
+  expect(unknown.status).toContain('未知')
+  expect(unknown.failed).toBe(false)
+  const failed = await fetchSourceDetail('teach', signal)
+  expect(failed.status).toBe('采集失败')
+  expect(failed.failed).toBe(true)
+})
+
+it('keeps public counters independent from source failures and retries only the failed overview', async () => {
+  network.mockResolvedValueOnce(response()).mockResolvedValueOnce(response({ status: 'failed' }))
+  vi.mocked(fetchStats)
+    .mockResolvedValueOnce(stats)
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce({ ...stats, total: 301, lastCrawlAt: null })
+  const view = await mountHealth()
+  expect(view.text()).toContain('10:15')
+  expect(view.text()).toContain('约每 10 分钟')
+  expect(view.text()).toContain('采集超时')
+  expect(view.text()).toContain('可能漏收新通知')
+  await view.get('button').trigger('click')
+  await flushPromises()
+  expect(view.get('[role="alert"]').text()).toContain('仍展示上次加载的统计')
+  expect(view.text()).toContain('287')
+  expect(view.text()).toContain('采集失败')
+  await view.get('[role="alert"] button').trigger('click')
+  await flushPromises()
+  expect(network).toHaveBeenCalledTimes(2)
+  expect(view.text()).toContain('301')
+  expect(view.text()).not.toContain('10:15')
+  expect(view.text()).not.toContain('公开统计暂不可用')
 })
 
 it('supports partner namespaces but rejects inconsistent counters and drops unsafe homepage URLs', async () => {
@@ -140,7 +205,7 @@ it('uses an anonymous body-bound receipt for a retry and withdrawal, never sendi
     .mockResolvedValueOnce(Response.json({ id, state: 'withdrawn' }))
   const view = mount(ReportIssue, {
     props: { noticeId: 'abc', version: 4 },
-    global: { plugins: [createVuetify()], stubs: { transition: false, 'transition-group': false } },
+    global: { plugins: [createVuetify()], stubs: controls },
   })
   await view.get('input[name="note"]').setValue('场次有误')
   await view.get('form').trigger('submit')
@@ -171,22 +236,11 @@ it('uses an anonymous body-bound receipt for a retry and withdrawal, never sendi
 })
 
 it('keeps directory filters after a timeout and sends a suggestion only for human review', async () => {
-  const router = createRouter({
-    history: createMemoryHistory(),
-    routes: [{ path: '/discover', component: {} }],
-  })
-  await router.push('/discover?mode=source')
   network
     .mockRejectedValueOnce(new Error('timeout'))
     .mockResolvedValueOnce(response())
     .mockResolvedValueOnce(Response.json({ id: '2'.repeat(32), state: 'pending' }, { status: 201 }))
-  const view = mount(SourceHealth, {
-    global: {
-      plugins: [router, createVuetify()],
-      stubs: { transition: false, 'transition-group': false },
-    },
-  })
-  await flushPromises()
+  const view = await mountHealth()
   expect(view.text()).toContain('本地来源目录')
   await view.get('input[type="search"]').setValue('教务')
   await view.get('button').trigger('click')

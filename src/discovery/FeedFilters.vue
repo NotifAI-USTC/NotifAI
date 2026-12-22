@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import { useCampusPreferences } from '../composables/useCampusPreferences'
 import { dates, labels, type FeedMode, type Filters } from './campus'
+import { weekRange } from './rules'
 
 const props = defineProps<{ mode: FeedMode; sources: { id: string; name: string }[] }>()
 const filters = defineModel<Filters>({ required: true })
@@ -25,6 +26,12 @@ const noticeFields = { channel: ['官网', '公众号', '主办方供稿'], stag
 const toggles = ['followed', 'starred', 'unread'] as const
 const clocks = ['after', 'before'] as const
 const dateFields = computed(() => (props.mode === 'activities' ? dates.slice(0, 3) : dates))
+const ranges = ['本周', '下周', '周末'] as const
+function setRange(range: (typeof ranges)[number], due: boolean) {
+  const [start, end] = weekRange(range)
+  if (due) Object.assign(filters.value, { deadlineFrom: start, deadlineTo: end })
+  else Object.assign(filters.value, { date: '', year: '', from: start, to: end })
+}
 </script>
 
 <template>
@@ -88,6 +95,7 @@ const dateFields = computed(() => (props.mode === 'activities' ? dates.slice(0, 
         :key="key"
         v-model="filters[key]"
         :label="`开场${labels[key]}`"
+        :type="key === 'before' ? 'text' : 'time'"
         placeholder="HH:mm"
         maxlength="5"
         hide-details
@@ -110,6 +118,26 @@ const dateFields = computed(() => (props.mode === 'activities' ? dates.slice(0, 
     </div>
   </template>
   <h2>日期范围</h2>
+  <div class="shortcuts mb-2" role="group" aria-label="快速填写日期范围">
+    <v-btn
+      v-for="range in ranges"
+      :key="range"
+      type="button"
+      variant="tonal"
+      @click="setRange(range, false)"
+      >{{ range }}</v-btn
+    >
+    <template v-if="mode !== 'activities'">
+      <v-btn
+        v-for="range in ranges"
+        :key="`${range}截止`"
+        type="button"
+        variant="text"
+        @click="setRange(range, true)"
+        >{{ range }}截止</v-btn
+      >
+    </template>
+  </div>
   <div class="fields">
     <v-text-field
       v-for="key in dateFields"
@@ -166,6 +194,9 @@ const dateFields = computed(() => (props.mode === 'activities' ? dates.slice(0, 
     align-items: center;
     gap: 4px 20px;
     margin-block-start: 10px;
+  }
+  .shortcuts[role='group'] {
+    gap: 4px 8px;
   }
   .shortcuts .v-checkbox {
     min-height: 44px;

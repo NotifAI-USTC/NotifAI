@@ -12,6 +12,7 @@ import {
 } from './api'
 import { filterText, problem, sourceId } from './boundary'
 import { feedModes } from './campus'
+import { isPersonalQuery } from './intent'
 import { useResource } from './useResource'
 import { useSaved } from './saved'
 import { visitCache, type VisitState } from './visit'
@@ -67,6 +68,18 @@ export function useDiscovery(root: Ref<HTMLElement | null>) {
   function submit(save = false) {
     validation.value = message.value = ''
     try {
+      const text = isSearch.value ? form.value.q : term.value
+      if (isPersonalQuery(text)) {
+        const q = filterText(text, 160)
+        if (isSearch.value) form.value.q = ''
+        else term.value = ''
+        void router.push({
+          path: '/favorites',
+          query: { scope: 'personal', q },
+          replace: route.query.q !== undefined,
+        })
+        return
+      }
       if (isSearch.value) {
         const options = parseSearch(form.value)
         if (save) update(options)

@@ -28,6 +28,7 @@ import OnboardingPanel from './components/OnboardingPanel.vue'
 import AccountLoginDialog from './components/AccountLoginDialog.vue'
 import SsoSignupDialog from './components/SsoSignupDialog.vue'
 import AppBanner from './components/AppBanner.vue'
+import UpdateBanner from './pwa/UpdateBanner.vue'
 
 const icpRecordNumber = import.meta.env.VITE_ICP_RECORD_NUMBER?.trim()
 const policeRecordNumber = import.meta.env.VITE_POLICE_RECORD_NUMBER?.trim()
@@ -319,6 +320,7 @@ watch(
 
     <!-- 主内容区 -->
     <v-main class="app-main">
+      <UpdateBanner />
       <div ref="main" tabindex="-1" />
       <v-container
         v-if="

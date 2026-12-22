@@ -43,6 +43,7 @@ vi.mock('../composables/useBatchNoticeLoader', () => ({
 
 vi.mock('vue-router', () => ({
   useRouter: () => ({ push: mocks.push }),
+  useRoute: () => ({ path: '/favorites', query: {} }),
 }))
 
 import { getLocalToday, shiftLocalDays } from '../utils/date'
@@ -72,6 +73,9 @@ enableAutoUnmount(afterEach)
 
 const global = {
   stubs: {
+    VAppBarTitle: { template: '<h1><slot/></h1>' },
+    VIcon: true,
+    VProgressCircular: true,
     AppBanner: { template: '<div><slot/><slot name="append"/></div>' },
     VBtn: { template: '<button><slot/></button>' },
     VChip: { template: '<button><slot/></button>' },
@@ -399,7 +403,7 @@ describe('Favorites', () => {
       failedCount: 0,
     })
 
-    const wrapper = shallowMount(Favorites)
+    const wrapper = shallowMount(Favorites, { global })
     await flushPromises()
 
     const renderedIds = wrapper

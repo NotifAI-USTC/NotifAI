@@ -825,26 +825,19 @@ export function parseCategoryListResponse(value: unknown): NoticeCategoryItem[] 
 /** 解析聚合统计响应（GET /stats）。 */
 export function parseStatsResponse(value: unknown): StatsResponse {
   const record = expectRecord(value, 'stats')
-  const nonNegativeInt = (field: string, fallback: number): number => {
+  const nonNegativeInt = (field: string): number => {
     const raw = record[field]
-    if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 0) return fallback
+    if (typeof raw !== 'number' || !Number.isSafeInteger(raw) || raw < 0) {
+      throw new DataValidationError(`stats.${field} 必须是非负安全整数`)
+    }
     return raw
   }
 
-  const total = nonNegativeInt('total', 0)
-  const sourceCount = nonNegativeInt('sourceCount', 0)
-  const last7DaysDdl = nonNegativeInt('last7DaysDdl', 0)
-  const last24hNew = nonNegativeInt('last24hNew', 0)
-
-  let lastCrawlAt: string | null = null
-  if (record.lastCrawlAt != null) {
-    if (typeof record.lastCrawlAt !== 'string' || record.lastCrawlAt.length > 100) {
-      throw new DataValidationError('stats.lastCrawlAt 必须是字符串')
-    }
-    if (isValidIsoTimestamp(record.lastCrawlAt)) {
-      lastCrawlAt = record.lastCrawlAt
-    }
+  return {
+    total: nonNegativeInt('total'),
+    sourceCount: nonNegativeInt('sourceCount'),
+    last7DaysDdl: nonNegativeInt('last7DaysDdl'),
+    last24hNew: nonNegativeInt('last24hNew'),
+    lastCrawlAt: optionalIsoTimestamp(record.lastCrawlAt, 'stats.lastCrawlAt'),
   }
-
-  return { total, sourceCount, last7DaysDdl, last24hNew, lastCrawlAt }
 }

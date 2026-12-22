@@ -255,6 +255,51 @@ async function openApp(page: Page, width: number, theme: 'light' | 'dark', onboa
   await expect(page.locator('.v-application')).toHaveClass(new RegExp(`v-theme--${theme}`))
 }
 
+// Snapshot generation is opt-in because font rasterisation differs between hosts.
+if (process.env.NOTIFAI_VISUAL === '1') {
+  for (const [width, height, theme] of [
+    [320, 720, 'light'],
+    [390, 844, 'dark'],
+    [430, 932, 'light'],
+    [768, 1024, 'light'],
+    [1366, 768, 'light'],
+    [1920, 1080, 'dark'],
+  ] as const) {
+    test(`visual dashboard ${width} ${theme}`, async ({ page }) => {
+      await installApi(page)
+      await openApp(page, width, theme, width !== 430)
+      await page.setViewportSize({ width, height })
+      await expect(page.locator('.notice-card')).toHaveCount(8)
+      await expect(page.locator('.ddl-notice-bar a')).toHaveCount(2)
+      await expectNoOverflow(page)
+      await expect(page).toHaveScreenshot(`home-${width}-${theme}.png`, {
+        animations: 'disabled',
+        maxDiffPixelRatio: 0.001,
+      })
+      if (width !== 390 && width !== 1366) return
+      for (const [route, heading] of [
+        ['detail/migration-1', '通知详情'],
+        ['calendar', '通知日历'],
+        ['user', '个人中心'],
+        ['discover', '校园发现'],
+        ['favorites', '我的收藏'],
+        ['agenda', '我的待办'],
+      ] as const) {
+        await page.goto(`/#/${route}`)
+        await expect(page).toHaveTitle(new RegExp(heading))
+        await page.waitForLoadState('networkidle')
+        await expect(page.locator('main')).toBeVisible()
+        if (route === 'user') await expect(page.getByText('离线启动已就绪')).toBeVisible()
+        await expectNoOverflow(page)
+        await expect(page).toHaveScreenshot(`${route.replace('/', '-')}-${width}-${theme}.png`, {
+          animations: 'disabled',
+          maxDiffPixelRatio: 0.001,
+        })
+      }
+    })
+  }
+}
+
 async function expectNaturalBannerHeight(banner: Locator) {
   await expect(banner).toBeVisible()
   const dimensions = await banner.evaluate((element) => {
@@ -377,7 +422,7 @@ for (const width of [320, 390, 768, 960, 1280, 1440]) {
             return cols.filter((col) => Math.abs(col.getBoundingClientRect().top - top) < 1).length
           }),
         )
-        .toBe(width < 720 ? 1 : width < 1080 ? 2 : 3)
+        .toBe(width < 720 ? 1 : 2)
       await expect(page.locator('.v-bottom-navigation')).toHaveCount(width < 960 ? 1 : 0)
       await expect(page.getByRole('navigation', { name: '主导航' })).toHaveCount(1)
       const card = page.locator('.notice-card').first()
@@ -388,6 +433,7 @@ for (const width of [320, 390, 768, 960, 1280, 1440]) {
       await expectAlignedCardRows(page)
       if (width === 320 || width === 1280) {
         await page.screenshot({ path: testInfo.outputPath(`aligned-cards-${width}-${theme}.png`) })
+        await card.getByRole('button', { name: '更多通知操作' }).click()
         const share = card.getByRole('button', { name: '分享通知', exact: true })
         await share.focus()
         await expect(share).toBeFocused()
@@ -545,11 +591,12 @@ for (const theme of ['light', 'dark'] as const) {
     await page.goto('/#/')
     const firstCard = page.locator('.notice-card').first()
     await expect(firstCard).toBeVisible()
+    await firstCard.getByRole('button', { name: '更多通知操作' }).click()
     await firstCard.getByRole('button', { name: '分享通知', exact: true }).click()
     await expect(page.getByText('二维码分享', { exact: true })).toBeVisible()
     await page.keyboard.press('Escape')
     await expect(page.getByText('二维码分享', { exact: true })).toHaveCount(0)
-    await expect(firstCard.getByRole('button', { name: '分享通知', exact: true })).toBeFocused()
+    await expect(firstCard.getByRole('button', { name: '更多通知操作', exact: true })).toBeFocused()
     await page.getByRole('button', { name: '打开高级搜索' }).click()
     const sourceSelect = page.getByRole('combobox', { name: '来源', exact: true })
     await sourceSelect.focus()

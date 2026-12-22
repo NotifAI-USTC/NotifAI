@@ -1,11 +1,53 @@
 <script setup lang="ts">
-import { computed, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
+import type { NoticeItem } from '../types/notice'
+import { fetchNoticeById } from '../utils/request'
+import { calculateRemainingDays, parseLocalDate } from '../utils/date'
+import { missingMaterials, noticeMaterials } from '../utils/agenda'
 import { relatedNotices, type Related } from '../discovery/api'
 import { EvidenceCard } from '../discovery/EvidenceCard'
 import { useResource } from '../discovery/useResource'
 
-const props = defineProps<{ noticeId: string }>()
+const props = defineProps<{ noticeId: string; currentNotice?: NoticeItem }>()
+const comparison = useResource<NoticeItem>()
+const comparisonId = ref('')
+function compare(id: string) {
+  if (id !== comparisonId.value) comparison.clear()
+  comparisonId.value = id
+  void comparison.load((signal) => fetchNoticeById(id, signal))
+}
+function interval(notice: { publishDate: string | null; deadline: string | null }) {
+  const published = notice.publishDate && parseLocalDate(notice.publishDate)
+  if (!published) return '未知'
+  const days = calculateRemainingDays(notice.deadline, published)
+  if (days === null) return '未知'
+  return days < 0 ? '早于发布，待核对' : days === 0 ? '发布当天' : `${days} 天`
+}
+function requirements(notice: NoticeItem) {
+  const raw = notice.analysisDetails?.requirements
+  return Array.isArray(raw) &&
+    raw.length <= 100 &&
+    raw.every((item) => typeof item === 'string' && item.length <= 2000)
+    ? raw.join('；')
+    : ''
+}
+const materialDiff = computed(() => {
+  if (!props.currentNotice || !comparison.data.value) return null
+  const current = noticeMaterials(props.currentNotice)
+  const prior = noticeMaterials(comparison.data.value)
+  if (!current.complete || !prior.complete) return null
+  return {
+    added: missingMaterials(current.names, prior.names),
+    removed: missingMaterials(prior.names, current.names),
+  }
+})
 const { data, load, error, pending, clear, retry } = useResource<Related>()
+watch(data, (result) => {
+  if (comparisonId.value && !result?.history.some((entry) => entry.id === comparisonId.value)) {
+    comparison.clear()
+    comparisonId.value = ''
+  }
+})
 // Nothing related is the common case: leave the page free of an empty section.
 const shown = computed(
   () =>
@@ -18,6 +60,8 @@ watch(
   () => props.noticeId,
   (id) => {
     clear()
+    comparison.clear()
+    comparisonId.value = ''
     if (id) void load((signal) => relatedNotices(id, signal))
   },
   { immediate: true, flush: 'sync' },
@@ -57,7 +101,13 @@ watch(
 
       <section v-if="data.history.length" class="history">
         <h3>年度时间对比</h3>
-        <p class="note">往年样本 {{ data.history.length }} 条，按标题相似度匹配。</p>
+        <p class="note">
+          往年样本
+          {{
+            data.history.length
+          }}
+          条，按标题相似度匹配。发布到截止的间隔按日历日计算，不等同于开放时长，也不用于推算今年日期。
+        </p>
         <div class="history-table" tabindex="0" role="region" aria-label="年度时间对比">
           <table>
             <caption class="sr-only">
@@ -68,6 +118,7 @@ watch(
                 <th scope="col">通知</th>
                 <th scope="col">发布日期</th>
                 <th scope="col">截止线索（需核对）</th>
+                <th scope="col">发布到截止</th>
               </tr>
             </thead>
             <tbody>
@@ -84,12 +135,50 @@ watch(
                     :aria-label="`${row.title}的原文`"
                     >查看原文</a
                   >
+                  <v-btn
+                    v-if="currentNotice && row.id !== data.notice.id"
+                    variant="text"
+                    color="primary"
+                    min-height="44"
+                    :aria-label="`对照办理条件：${row.title}`"
+                    :aria-pressed="comparisonId === row.id"
+                    @click="compare(row.id)"
+                    >对照办理条件</v-btn
+                  >
                 </th>
                 <td>{{ row.publishDate || '未知' }}</td>
                 <td>{{ row.deadline ?? '未标注' }}</td>
+                <td>{{ interval(row) }}</td>
               </tr>
             </tbody>
           </table>
+        </div>
+        <div v-if="comparisonId && currentNotice" class="annual">
+          <p v-if="comparison.pending.value" role="status">正在读取往年通知…</p>
+          <p v-if="comparison.error.value" role="alert">
+            {{ comparison.error.value }} {{ comparison.data.value ? '仍展示上次结果。' : '' }}
+            <v-btn variant="text" min-height="44" @click="comparison.retry">重试年度对照</v-btn>
+          </p>
+          <template v-if="comparison.data.value">
+            <p class="note">条件和材料为提取线索，未列出不代表取消。请分别核对两条通知的原文。</p>
+            <div class="annual-rows">
+              <div v-for="(entry, i) in [currentNotice, comparison.data.value]" :key="entry.id">
+                <strong>{{ i ? '往年' : '本条' }} · {{ entry.title }}</strong>
+                <p>对象：{{ entry.targetAudience || '未注明' }}</p>
+                <p>条件：{{ requirements(entry) || '未提取' }}</p>
+                <p>材料：{{ noticeMaterials(entry).names.join('、') || '未列出' }}</p>
+              </div>
+            </div>
+            <template v-if="materialDiff">
+              <p v-if="materialDiff.added.length" class="observation">
+                仅本条列出：{{ materialDiff.added.join('、') }}
+              </p>
+              <p v-if="materialDiff.removed.length" class="observation">
+                仅往年列出：{{ materialDiff.removed.join('、') }}
+              </p>
+            </template>
+            <p v-else class="note">材料信息不完整，暂不比较增减。</p>
+          </template>
         </div>
         <p v-for="(pattern, i) in data.patterns" :key="i" class="observation">{{ pattern }}</p>
         <details>
@@ -168,6 +257,16 @@ watch(
   .history,
   .differences {
     margin-block-start: var(--reader-gap);
+  }
+  .annual-rows {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+    gap: 12px;
+  }
+  .annual-rows > div {
+    padding: 12px;
+    background: var(--accent-wash);
+    border-radius: 12px;
   }
   .history-table {
     max-inline-size: 100%;

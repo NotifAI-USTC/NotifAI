@@ -64,6 +64,13 @@ export interface AgendaTask {
   notes: string
   actions: string[]
   materials: { text: string; checked: boolean }[]
+  // The last reviewed extraction is independent of personal additions and removals.
+  materialBase?: string[]
+  materialProposal?: string[]
+  materialRevision?: number
+  materialAnalyzedAt?: string
+  keptDates?: boolean
+  reviewLater?: boolean
   deadlines: Milestone[]
   proposed: Milestone[] | null
   personalDate: string
@@ -133,6 +140,9 @@ function isMilestone(value: unknown): value is Milestone {
     (value.endTime === undefined || value.endTime === '' || isDeadlineTime(value.endTime))
   )
 }
+function materialList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.length <= 100 && value.every((item) => text(item))
+}
 export function isTask(value: unknown): value is AgendaTask {
   return (
     isRecord(value) &&
@@ -147,6 +157,15 @@ export function isTask(value: unknown): value is AgendaTask {
     optionalFlag(value.personalConfirm) &&
     optionalFlag(value.autoRemind) &&
     optionalFlag(value.manualOnly) &&
+    optionalFlag(value.keptDates) &&
+    optionalFlag(value.reviewLater) &&
+    (value.materialBase === undefined || materialList(value.materialBase)) &&
+    (value.materialProposal === undefined || materialList(value.materialProposal)) &&
+    (value.materialAnalyzedAt === undefined || isValidIsoTimestamp(value.materialAnalyzedAt)) &&
+    (value.materialRevision === undefined ||
+      (typeof value.materialRevision === 'number' &&
+        Number.isSafeInteger(value.materialRevision) &&
+        value.materialRevision >= 0)) &&
     (value.actionId === undefined
       ? value.actionKind === undefined &&
         value.sessionId === undefined &&
@@ -200,6 +219,134 @@ function strings(value: unknown): string[] {
   return Array.isArray(value)
     ? [...new Set(value.filter((item) => text(item)).map((item) => item.trim()))].slice(0, 100)
     : []
+}
+
+export function materialKey(name: string) {
+  return name.normalize('NFKC').trim().replace(/\s+/g, ' ')
+}
+
+export function noticeMaterials(notice: NoticeItem) {
+  const raw = notice.analysisDetails?.materials
+  const names = new Map<string, string>()
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (names.size === 100) break
+      if (!text(item)) continue
+      const key = materialKey(item)
+      if (!names.has(key)) names.set(key, item.trim())
+    }
+  }
+  return {
+    names: [...names.values()],
+    complete:
+      materialList(raw) &&
+      (notice.analysisStatus === 'completed' || (!notice.analysisStatus && raw.length > 0)),
+  }
+}
+
+export function missingMaterials(names: string[], existing: string[]) {
+  const known = new Set(existing.map(materialKey))
+  return names.filter((name) => !known.has(materialKey(name)))
+}
+
+export function appendMaterials(task: AgendaTask, names: string[]) {
+  const additions = missingMaterials(
+    names,
+    task.materials.map((item) => item.text),
+  )
+  if (task.materials.length + additions.length > 100) return null
+  return task.materials.concat(additions.map((text) => ({ text, checked: false })))
+}
+
+function materialVersion(notice: NoticeItem) {
+  return {
+    materialRevision: notice.revision ?? undefined,
+    materialAnalyzedAt: notice.analysisUpdatedAt ?? undefined,
+  }
+}
+
+function initialMaterials(notice?: NoticeItem) {
+  if (!notice) return { materials: [] }
+  const { names, complete } = noticeMaterials(notice)
+  return {
+    materials: names.map((text) => ({ text, checked: false })),
+    ...(complete && { materialBase: names, ...materialVersion(notice) }),
+  }
+}
+
+export function olderMaterials(task: AgendaTask, notice: NoticeItem) {
+  if (task.materialRevision !== undefined && notice.revision !== task.materialRevision)
+    return notice.revision == null || notice.revision < task.materialRevision
+  return (
+    !!task.materialAnalyzedAt &&
+    (!notice.analysisUpdatedAt ||
+      Date.parse(notice.analysisUpdatedAt) < Date.parse(task.materialAnalyzedAt))
+  )
+}
+
+function sameMaterials(a: string[], b: string[]) {
+  return a.length === b.length && missingMaterials(a, b).length === 0
+}
+
+/** Only complete analyses can supersede an outstanding proposal, including an explicit empty list. */
+export function reconcileMaterials(task: AgendaTask, notice: NoticeItem): AgendaTask {
+  if (task.noticeId !== notice.id || olderMaterials(task, notice)) return task
+  const { names, complete } = noticeMaterials(notice)
+  if (!complete) return task
+  // Old snapshots have no reliable history. Never label a personal item as removed.
+  let base = task.materialBase
+  if (!base) {
+    const personal = new Set(task.materials.map((item) => materialKey(item.text)))
+    base = names.filter((name) => personal.has(materialKey(name)))
+  }
+  const unchanged = sameMaterials(base, names)
+  const sameProposal = task.materialProposal
+    ? !unchanged && sameMaterials(task.materialProposal, names)
+    : unchanged
+  const version = materialVersion(notice)
+  if (
+    task.materialBase &&
+    sameProposal &&
+    task.materialRevision === version.materialRevision &&
+    task.materialAnalyzedAt === version.materialAnalyzedAt
+  )
+    return task
+  return {
+    ...task,
+    ...version,
+    materialBase: base,
+    materialProposal: unchanged ? undefined : names,
+    reviewLater: sameProposal ? task.reviewLater : undefined,
+  }
+}
+
+export function hasDateChange(task: AgendaTask) {
+  return !!(task.cancelled || task.proposed)
+}
+
+export function needsReview(task: AgendaTask) {
+  return (hasDateChange(task) && !task.keptDates) || !!task.materialProposal
+}
+
+export function canAdoptDates(task: AgendaTask) {
+  return (
+    !task.cancelled &&
+    !!task.proposed &&
+    (!task.actionId || task.proposed.length > 0) &&
+    task.proposed.every(
+      (item) => item.verification !== 'conflict' && item.verification !== 'unknown',
+    )
+  )
+}
+
+export function adoptDates(task: AgendaTask): Partial<AgendaTask> {
+  return {
+    deadlines: task.proposed!,
+    proposed: null,
+    personalConfirm: false,
+    keptDates: undefined,
+    reviewLater: undefined,
+  }
 }
 
 /** A light/legacy response may only carry the primary deadline. Never interpret missing analysis as a deletion. */
@@ -295,7 +442,7 @@ export function newTask(notice?: NoticeItem): AgendaTask {
     completedAt: null,
     notes: '',
     actions,
-    materials: strings(details?.materials).map((text) => ({ text, checked: false })),
+    ...initialMaterials(notice),
     deadlines: notice ? noticeDates(notice).dates : [],
     proposed: null,
     personalDate: '',
@@ -379,16 +526,13 @@ export function actionTask(
     cancelled: false,
     changeReason: '',
     deadlines: [actionDate(action)],
-    materials: strings(notice?.analysisDetails?.materials).map((text) => ({
-      text,
-      checked: false,
-    })),
+    ...initialMaterials(notice),
   }
 }
 
 /** Compare with the last accepted arrangement, not the intermediate version returned by a poll. */
 export function reconcileAction(task: AgendaTask, sessions: Session[]): AgendaTask {
-  const session = sessions.find((s) => s.id === task.sessionId)
+  const session = sessions.find((s) => s.id === task.sessionId && s.noticeId === task.noticeId)
   const action = session?.actions.find((a) => a.id === task.actionId)
   if (action && action.version < task.version!) return task
   const status = session?.status === 'active' ? action?.status : session?.status
@@ -427,6 +571,8 @@ export function reconcileAction(task: AgendaTask, sessions: Session[]): AgendaTa
     originUrl,
     cancelled,
     changeReason: reason,
+    keptDates: undefined,
+    reviewLater: undefined,
     personalConfirm: !!task.personalConfirm && accepted && task.version === version && !cancelled,
     updatedAt: new Date().toISOString(),
   }
@@ -463,10 +609,10 @@ export function dateSummary(dates: Milestone[]): string {
           (point.startDate !== point.date || (point.startTime && point.startTime !== point.time))
             ? `${[point.startDate, point.startTime].filter(Boolean).join(' ')} 至 `
             : ''
+        const end = point.endDate || point.date
         const until =
-          point.endDate &&
-          (point.endDate !== point.date || (point.endTime && point.endTime !== point.time))
-            ? ` 至 ${[point.endDate, point.endTime].filter(Boolean).join(' ')}`
+          end !== point.date || (point.endTime && point.endTime !== point.time)
+            ? ` 至 ${[end, point.endTime].filter(Boolean).join(' ')}`
             : ''
         return `${from}${deadlineText(point)}${until}`
       })

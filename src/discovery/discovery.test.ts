@@ -2,6 +2,7 @@ import { effectScope, nextTick, type EffectScope } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { createVuetify } from 'vuetify/dist/vuetify.js'
+import { mdiRefresh } from '@mdi/js'
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { useAccountStore } from '../stores/account'
@@ -130,7 +131,10 @@ it('renders snippets as text, compares history and clears the old timeline on a 
   network.mockResolvedValueOnce(Response.json(related))
   const wrapper = mount(RelatedNotices, {
     props: { noticeId: 'id1' },
-    global: { plugins: [router, createVuetify()], stubs: { transition: false } },
+    global: {
+      plugins: [router, createVuetify({ icons: { aliases: { refresh: mdiRefresh } } })],
+      stubs: { transition: false },
+    },
   })
   await flushPromises()
   expect(wrapper.text()).toContain(hit.matchSnippet)

@@ -22,9 +22,11 @@ import { useUserSettingsStore } from '../stores/userSettings'
 import { buildNoticeUrl } from '../utils/appUrl'
 import { copyText } from '../utils/share'
 import { hitKey, type FeedHit } from './campus'
+import MatchText from './MatchText.vue'
 
-const props = withDefaults(defineProps<{ hit: FeedHit | Hit; now?: string }>(), {
+const props = withDefaults(defineProps<{ hit: FeedHit | Hit; now?: string; query?: string }>(), {
   now: () => beijingMinute(),
+  query: '',
 })
 const emit = defineEmits<{ preview: [hit: FeedHit, anchor: HTMLElement] }>()
 const router = useRouter()
@@ -100,6 +102,23 @@ const matchLabel = computed(() =>
   Object.hasOwn(matchLabels, props.hit.matchField) ? matchLabels[props.hit.matchField] : '摘录',
 )
 
+// Only highlight aliases the server actually found in this record. Keep all
+// evidence as text, including unrecognized reason formats from older servers.
+const evidence = computed(() => {
+  const terms = []
+  const aliases = []
+  for (const reason of props.hit.reasons) {
+    const match = reason.match(
+      /^(?:标题|来源|AI 摘要|摘要|正文|适用对象|面向对象)包含：(.{1,160})$/u,
+    )
+    if (!match) continue
+    const [original, alias] = match[1]!.split(' → ')
+    if (alias) aliases.push(match[1])
+    terms.push(alias || original)
+  }
+  return { query: [props.query, ...terms].join(' ').trim(), aliases: aliases.join('、') }
+})
+
 function canAdd(action?: Action) {
   return features.dates && session.value?.status === 'active' && !!action && actionable(action)
 }
@@ -141,6 +160,7 @@ function preview(event: MouseEvent) {
 <template>
   <NoticeCard
     :notice="notice"
+    :query="evidence.query"
     :now="now"
     :is-updated="feed?.updated"
     :is-read="store.isRead(hit.id)"
@@ -221,7 +241,9 @@ function preview(event: MouseEvent) {
         </p>
       </template>
       <p
-        v-else-if="feed?.stage === '公示' || (features.dates && (feed?.stage || chosen || hit.deadline))"
+        v-else-if="
+          feed?.stage === '公示' || (features.dates && (feed?.stage || chosen || hit.deadline))
+        "
         class="fact deadline"
       >
         <v-icon :icon="feed?.stage === '公示' ? '$bullhornOutline' : '$calendarClock'" size="18" />
@@ -242,7 +264,9 @@ function preview(event: MouseEvent) {
             >
           </template>
           <template v-else-if="hit.deadline && features.dates">
-            {{ feed?.stage ? ' · ' : '' }}截止：<time :datetime="hit.deadline">{{ hit.deadline }}</time>
+            {{ feed?.stage ? ' · ' : '' }}截止：<time :datetime="hit.deadline">{{
+              hit.deadline
+            }}</time>
           </template>
         </span>
       </p>
@@ -253,6 +277,9 @@ function preview(event: MouseEvent) {
       <p v-if="feed?.missing.length" class="fact text-warning">
         <v-icon icon="$alertCircleOutline" size="18" />
         <strong>待核对：{{ feed.missing.join('、') }}</strong>
+      </p>
+      <p v-if="evidence.aliases">
+        相关词匹配 · <MatchText :text="evidence.aliases" :query="evidence.query" />
       </p>
       <div v-if="extra.length || hit.reasons.length || hit.matchSnippet || origin" class="sources">
         <details v-if="extra.length">
@@ -274,8 +301,15 @@ function preview(event: MouseEvent) {
         </details>
         <details v-if="hit.reasons.length || hit.matchSnippet">
           <summary>匹配说明</summary>
-          <p v-if="hit.reasons.length">{{ hit.reasons.join(' · ') }}</p>
-          <p v-if="hit.matchSnippet">{{ matchLabel }}：{{ hit.matchSnippet }}</p>
+          <p v-if="hit.reasons.length">
+            <MatchText :text="hit.reasons.join(' · ')" :query="evidence.query" />
+          </p>
+          <p v-if="hit.matchSnippet">
+            {{ matchLabel }}：<MatchText :text="hit.matchSnippet" :query="evidence.query" />
+          </p>
+          <p v-if="chosen?.evidence">
+            时间原句 · <MatchText :text="chosen.evidence" :query="evidence.query" />
+          </p>
         </details>
         <a v-if="origin" :href="origin" target="_blank" rel="noopener noreferrer" class="original">
           查看来源页面<v-icon :icon="mdiOpenInNew" size="15" />

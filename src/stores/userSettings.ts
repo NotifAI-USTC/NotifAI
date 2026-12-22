@@ -1169,6 +1169,7 @@ export const useUserSettingsStore = defineStore('userSettings', () => {
   function startGuestPersistence(saved: StoredSettings): void {
     if (typeof window === 'undefined') return
     window.addEventListener('beforeunload', persistImmediate)
+    window.addEventListener('pagehide', persistImmediate)
     window.addEventListener('storage', onStorage)
 
     if (!storageReadOnly) {
@@ -1199,6 +1200,7 @@ export const useUserSettingsStore = defineStore('userSettings', () => {
     mediaQuery?.removeEventListener('change', onSystemThemeChange)
     if (typeof window !== 'undefined' && scopeReady.value && !deviceKey) {
       window.removeEventListener('beforeunload', persistImmediate)
+      window.removeEventListener('pagehide', persistImmediate)
       window.removeEventListener('storage', onStorage)
     }
   })

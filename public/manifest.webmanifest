@@ -1,0 +1,28 @@
+{
+  "name": "NotifAI-USTC 校园通知",
+  "short_name": "NotifAI",
+  "description": "浏览中国科学技术大学校园通知，查看收藏、日历和个人待办。",
+  "lang": "zh-CN",
+  "id": "./",
+  "start_url": "./#/",
+  "scope": "./",
+  "display": "standalone",
+  "theme_color": "#f4f7fb",
+  "background_color": "#f4f7fb",
+  "icons": [
+    { "src": "icons/install-192.png", "type": "image/png", "sizes": "192x192" },
+    { "src": "icons/install-512.png", "type": "image/png", "sizes": "512x512" },
+    {
+      "src": "icons/install-512.png",
+      "type": "image/png",
+      "sizes": "512x512",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    { "name": "我的待办", "url": "./#/agenda" },
+    { "name": "我的收藏", "url": "./#/favorites" },
+    { "name": "通知日历", "url": "./#/calendar" },
+    { "name": "校园发现", "url": "./#/discover" }
+  ]
+}

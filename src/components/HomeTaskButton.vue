@@ -69,7 +69,9 @@ async function add() {
         snackbar.showWarning('安排已变更或待核对，请查看通知原文后再加入。')
         return
       }
-      id = agenda.addAction(session, action) ?? undefined
+      id =
+        agenda.addAction(session, action, false, 'categories' in notice ? notice : undefined) ??
+        undefined
     } catch {
       if (!request.signal.aborted) snackbar.showError('无法核对最新安排，请检查网络后重试。')
       return

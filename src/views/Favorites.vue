@@ -1,6 +1,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
+import PersonalSearch from '../discovery/PersonalSearch.vue'
+import MatchText from '../discovery/MatchText.vue'
+import { isPersonalQuery } from '../discovery/intent'
+import { useSearchShortcut } from '../discovery/useSearchShortcut'
 import { mdiArchiveOutline, mdiBookmark, mdiBookmarkOutline, mdiDragVertical } from '@mdi/js'
 import { useUserSettingsStore } from '../stores/userSettings'
 import type { NoticeItem } from '../types/notice'
@@ -17,6 +21,14 @@ import { buildMonthIcs } from '../utils/ics'
 import { downloadFile, favoritesMarkdown, noticeEvents } from '../utils/noticeExport'
 
 const router = useRouter()
+const route = useRoute()
+const workspace = ref<HTMLElement | null>(null)
+useSearchShortcut(workspace)
+const personal = computed(
+  () =>
+    route.query.scope === 'personal' ||
+    (Array.isArray(route.query.scope) && route.query.scope.includes('personal')),
+)
 const store = useUserSettingsStore()
 const { scope, archived, rank, notes, error, archive, setNote, reorder } = useFavoriteWorkspace()
 const selectedFolder = ref<string | null>(null)
@@ -73,6 +85,7 @@ const folderIds = computed(() => {
 const {
   active,
   keyword,
+  query,
   mode,
   matches,
   scanning,
@@ -87,6 +100,7 @@ const {
 const count = computed(() => (active.value ? matches.value.length : folderIds.value.length))
 const pageCount = computed(() => Math.ceil(count.value / PAGE_SIZE))
 const pageIds = computed((old?: string[]) => {
+  if (personal.value) return []
   const offset = (page.value - 1) * PAGE_SIZE
   const ids = active.value
     ? matches.value.slice(offset, offset + PAGE_SIZE).map((item) => item.id)
@@ -246,6 +260,22 @@ function exportFolder(kind: 'ics' | 'md') {
   }
 }
 
+function searchFolder() {
+  if (busy.value) return
+  if (isPersonalQuery(keyword.value)) {
+    void router.push({ path: '/favorites', query: { scope: 'personal', q: keyword.value.trim() } })
+  } else start('search')
+}
+watch(personal, (show) => {
+  if (!show) return
+  cancelPack()
+  reset()
+  keyword.value = ''
+  folderDialog.value = null
+  noteKey.value = draft.value = ''
+  organizing.value = confirmClear.value = false
+})
+
 function goToDetail(id: string) {
   void router.push({ name: 'Detail', params: { id } })
 }
@@ -305,9 +335,19 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="favorites-page">
+  <div v-if="personal" class="favorites-page">
+    <PersonalSearch :key="scope" :notes="notes" :archived="archived" :workspace-error="error" />
+  </div>
+  <div v-else ref="workspace" class="favorites-page">
     <header class="favorites-heading actions">
       <v-app-bar-title tag="h1" class="page-title">我的收藏</v-app-bar-title>
+      <v-btn
+        :to="{ path: '/favorites', query: { scope: 'personal' } }"
+        variant="text"
+        prepend-icon="$magnify"
+        :disabled="busy"
+        >个人搜索</v-btn
+      >
       <v-btn
         class="folder-action"
         variant="text"
@@ -380,13 +420,16 @@ onBeforeUnmount(() => {
               class="actions"
               role="search"
               aria-label="收藏夹内搜索"
-              @submit.prevent="!busy && start('search')"
+              autocomplete="off"
+              @submit.prevent="searchFolder"
             >
               <v-text-field
                 v-model="keyword"
                 label="收藏夹内搜索"
                 type="search"
                 name="keyword"
+                enterkeyhint="search"
+                aria-keyshortcuts="Control+K Meta+K"
                 prepend-inner-icon="$magnify"
                 placeholder="标题、来源、摘要、事项、标签或备注"
                 class="query"
@@ -569,6 +612,7 @@ onBeforeUnmount(() => {
           >
             <NoticeCard
               :notice="notice"
+              :query="mode === 'search' ? query : ''"
               :is-read="store.isRead(notice.id)"
               @click="goToDetail"
               @read="store.markRead"
@@ -625,7 +669,10 @@ onBeforeUnmount(() => {
                 </template>
               </div>
               <p v-if="notes[`notice:${notice.id}`]" class="note">
-                {{ notes[`notice:${notice.id}`] }}
+                <MatchText
+                  :text="notes[`notice:${notice.id}`]!"
+                  :query="mode === 'search' ? query : ''"
+                />
               </p>
             </div>
           </div>

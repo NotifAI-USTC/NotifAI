@@ -118,7 +118,7 @@ function confirm() {
         <v-btn variant="text" @click="account.dismissImport()">不导入</v-btn>
       </div>
     </AppBanner>
-    <AccountPrivacyPanel />
+    <AccountPrivacyPanel :key="account.user?.id" />
     <v-btn
       :class="{ 'mt-3': account.unsynced }"
       block

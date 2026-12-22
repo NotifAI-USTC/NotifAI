@@ -280,11 +280,20 @@ function download() {
           <span v-else-if="a.date && !a.time"> · 具体时刻未注明</span>
           <span v-if="a.capacityLimited"> · 名额有限</span>
         </p>
-        <p v-if="a.previousDate" class="action-change">
-          时间有变：原 {{ a.previousDate }} {{ a.previousTime }} → 现 {{ actionTime(a) }}（{{
-            session.source
-          }}）。请核对自定提醒。
-        </p>
+        <p v-if="a.reason" class="verification">{{ a.reason }}</p>
+        <div v-if="a.previousDate" class="action-change">
+          <strong>时间有变 · {{ session.source }} · 北京时间</strong>
+          <p>原 {{ a.previousDate }} {{ a.previousTime || '具体时刻未注明' }}</p>
+          <p>
+            现
+            {{
+              active && a.status === 'active'
+                ? actionTime(a)
+                : statusLabels[active ? a.status : session.status]
+            }}
+          </p>
+          <p v-if="active && a.status === 'active'">请核对自定提醒。</p>
+        </div>
         <p v-if="a.kind === 'window' && irreversible" class="action-change">
           原文提醒：{{ irreversible }}
         </p>
@@ -293,6 +302,7 @@ function download() {
           <v-btn
             v-if="tasks.has(a.id)"
             :to="{ path: '/agenda', query: { task: tasks.get(a.id) } }"
+            @click="agenda.addAction(session, a, false, notice)"
             variant="tonal"
             color="primary"
             >查看已有待办</v-btn

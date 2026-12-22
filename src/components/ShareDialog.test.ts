@@ -57,6 +57,10 @@ function mountDialog() {
     global: {
       stubs: {
         VDialog: { template: '<div><slot /></div>' },
+        VListItem: { template: '<button><slot /></button>' },
+        VBtn: { template: '<button><slot /></button>' },
+        VIcon: true,
+        VDivider: true,
         VCard: { template: '<div><slot /></div>' },
         VCardTitle: { template: '<div><slot /></div>' },
         VCardText: { template: '<div><slot /></div>' },

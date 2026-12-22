@@ -80,12 +80,63 @@ const examples = [
   '周五下午三点后，东区的 AI 讲座',
   '本科生还可以申请的奖学金',
   '去年大研结题是什么时候',
+  '本周末下午三点到五点的讲座',
+  '下周截止的奖学金',
+  '我收藏过但还没有办理的通知',
 ]
 const unit = computed(() => (mode.value === 'activities' ? '场' : '条'))
 const sourceName = computed(
   () => props.sources.find((item) => item.id === result.value?.filters.sourceId)?.name,
 )
-const applied = computed(() => describe(result.value?.filters ?? {}, sourceName.value))
+const words = computed(() => {
+  const data = result.value
+  if (!data?.filters.keyword || data.literal) return []
+  return [...new Set(data.filters.keyword.split(/\s+/u))]
+})
+const highlights = computed(() => {
+  const filters = result.value?.filters
+  return [filters?.keyword, filters?.subject, filters?.category, filters?.audience]
+    .filter(Boolean)
+    .join(' ')
+})
+const applied = computed(() =>
+  describe(result.value?.filters ?? {}, sourceName.value).flatMap((item) => {
+    if (item.key !== 'keyword' || words.value.length < 2) return [{ ...item, word: '' }]
+    return words.value.map((word) => ({ key: item.key, word, label: `${labels.keyword}：${word}` }))
+  }),
+)
+const explanation = computed(() => {
+  const data = result.value
+  if (!data) return ''
+  const filters = data.filters
+  const parts: string[] = []
+  if (data.literal && data.submitted.literal) parts.push('整句作为关键词，不拆分条件')
+  else if (!data.literal && filters.keyword)
+    parts.push(data.submitted.exact ? '只匹配原词' : '原词和等义词可直接命中，相关词和分类另列')
+  const hasDay = filters.date || filters.from || filters.to || filters.year
+  const hasDeadline = filters.deadlineFrom || filters.deadlineTo
+  if (hasDay) {
+    parts.push(
+      data.mode === 'activities'
+        ? '按开场日'
+        : data.mode === 'notices'
+          ? '按发布日'
+          : '活动按开场日，通知按发布日',
+    )
+  }
+  if (filters.after || filters.before) parts.push('开场时段含起点、不含终点')
+  if (hasDeadline) parts.push('按报名、提交或办理窗口的截止日')
+  if (hasDay || hasDeadline) parts.push('日期含首尾，均按北京时间')
+  else if (filters.after || filters.before) parts.push('北京时间')
+  if (filters.preferCampus) parts.push('优先校区只影响排序')
+  if (filters.audience) parts.push('对象仅供筛选，资格以原文为准')
+  return parts.join(' · ')
+})
+function removeCondition(key: keyof Filters, word: string) {
+  const value = word ? words.value.filter((term) => term !== word).join(' ') : ''
+  pageFocus = 'items'
+  amend({ [key]: value })
+}
 const scopeLabel = computed(() => {
   if (result.value?.filters.followed) return '仅看关注来源'
   if (result.value?.filters.starred) return '仅看星标来源'
@@ -239,6 +290,7 @@ watch(result, async () => {
               label="搜活动和通知"
               type="search"
               name="q"
+              aria-keyshortcuts="Control+K Meta+K"
               maxlength="160"
               enterkeyhint="search"
               autocorrect="off"
@@ -318,7 +370,10 @@ watch(result, async () => {
             :aria-label="row.title + '分类'"
           >
             <strong>
-              <v-icon :icon="row.mode === 'activities' ? '$calendar' : '$bullhornOutline'" size="18" />
+              <v-icon
+                :icon="row.mode === 'activities' ? '$calendar' : '$bullhornOutline'"
+                size="18"
+              />
               {{ row.title }}
             </strong>
             <v-btn
@@ -400,7 +455,13 @@ watch(result, async () => {
       <h2 class="text-title-large">知识检索：{{ fallback.search.q }}</h2>
       <p v-if="!fallback.items.length">暂无关键词匹配。</p>
       <div class="grid my-2">
-        <FeedCard v-for="item in fallback.items" :key="item.id" :hit="item" :now="now" />
+        <FeedCard
+          v-for="item in fallback.items"
+          :key="item.id"
+          :hit="item"
+          :query="fallback.search.q"
+          :now="now"
+        />
       </div>
     </section>
     <template v-if="result">
@@ -410,7 +471,8 @@ watch(result, async () => {
             <span v-if="result.submitted.q" class="submitted-query"
               >“{{ result.submitted.q }}” · {{ feedModes[mode] }}</span
             >
-            <span>符合条件 <strong>{{ result.total }}</strong> {{ unit }}</span
+            <span
+              >符合条件 <strong>{{ result.total }}</strong> {{ unit }}</span
             ><span v-if="result.pendingTotal" class="secondary-count"
               >，另有 {{ result.pendingTotal }} {{ unit }}待核对</span
             >
@@ -500,11 +562,12 @@ watch(result, async () => {
         <strong v-if="applied.length">已应用</strong>
         <v-btn
           v-for="item in visibleConditions"
-          :key="item.key"
+          :key="item.label"
           variant="tonal"
           append-icon="$close"
           :aria-label="`移除${item.label}`"
-          @click="amend({ [item.key]: '' })"
+          :disabled="pending"
+          @click="removeCondition(item.key, item.word)"
           >{{ item.label }}</v-btn
         >
         <v-btn
@@ -539,6 +602,7 @@ watch(result, async () => {
           >对照今年</v-btn
         >
       </div>
+      <p v-if="explanation" class="explanation">{{ explanation }}</p>
       <section
         v-for="group in results"
         :key="group.key"
@@ -624,6 +688,7 @@ watch(result, async () => {
               :key="hitKey(hit)"
               :hit="hit"
               :now="now"
+              :query="highlights"
               @preview="openPreview"
             />
           </div>
@@ -632,7 +697,9 @@ watch(result, async () => {
           <v-btn variant="text" :disabled="pending || !group.start" @click="page(group, -1)"
             >上一页</v-btn
           >
-          <span>第 {{ group.start / limit + 1 }} 页 · 共 {{ Math.ceil(group.total / limit) }} 页</span>
+          <span
+            >第 {{ group.start / limit + 1 }} 页 · 共 {{ Math.ceil(group.total / limit) }} 页</span
+          >
           <v-btn
             variant="text"
             :disabled="pending || group.start + limit >= group.total"
@@ -660,7 +727,9 @@ watch(result, async () => {
       @after-leave="closePreview"
     >
       <v-card v-if="preview" class="preview-card">
-        <v-card-title id="preview-title" tag="h2" class="preview-title">{{ preview.title }}</v-card-title>
+        <v-card-title id="preview-title" tag="h2" class="preview-title">{{
+          preview.title
+        }}</v-card-title>
         <v-divider />
         <FeedPreview :hit="preview" />
         <v-divider />
@@ -673,7 +742,9 @@ watch(result, async () => {
             >原文</v-btn
           >
           <v-spacer />
-          <v-btn variant="tonal" color="primary-darken-1" :to="`/detail/${preview.id}`">完整详情</v-btn>
+          <v-btn variant="tonal" color="primary-darken-1" :to="`/detail/${preview.id}`"
+            >完整详情</v-btn
+          >
           <v-btn @click="showing = false">关闭</v-btn>
         </v-card-actions>
       </v-card>
@@ -823,8 +894,14 @@ watch(result, async () => {
     font-size: 0.875rem;
     margin-block: 8px 16px;
   }
-  .conditions strong {
+  .conditions strong,
+  .explanation {
     color: var(--muted-ink);
+  }
+  .explanation {
+    font-size: 0.875rem;
+    line-height: 1.65;
+    margin-block: -4px 14px;
   }
   .conditions .v-btn {
     border-radius: 10px;

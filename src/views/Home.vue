@@ -7,20 +7,26 @@ import {
   onDeactivated,
   onMounted,
   ref,
+  shallowRef,
   watch,
 } from 'vue'
 import { onBeforeRouteLeave, useRouter } from 'vue-router'
-import { mdiViewGridOutline, mdiViewListOutline, mdiTuneVariant, mdiArrowUp } from '@mdi/js'
+import { mdiTuneVariant, mdiArrowUp } from '@mdi/js'
+import HomeSearch from '../components/HomeSearch.vue'
+import FeedControls from '../components/FeedControls.vue'
+import HomeBrief from '../components/HomeBrief.vue'
+import FeedStatus from '../components/FeedStatus.vue'
+import { useHomeOption } from '../composables/useHomeOption'
+import { useHomeDeadlines } from '../composables/useHomeDeadlines'
 import { useAccountStore } from '../stores/account'
 import {
   RECOMMENDATION_FEEDBACK_BATCH_SIZE,
   useRecommendationFeedbackStore,
 } from '../stores/recommendationFeedback'
 import { useUserSettingsStore } from '../stores/userSettings'
-import { ApiConfigurationError, fetchDeadlineNotices, fetchNotices } from '../utils/request'
+import { ApiConfigurationError, fetchNotices } from '../utils/request'
 import type { FetchNoticesParams } from '../utils/request'
 import type {
-  DeadlineItem,
   NoticeCategoryKey,
   NoticeContentType,
   NoticeItem,
@@ -43,17 +49,12 @@ import { useCampusPreferences } from '../composables/useCampusPreferences'
 import HomeActivityPreview from '../components/HomeActivityPreview.vue'
 import { beijingMinute } from '../schedule/api'
 import { features } from '../schedule/features'
-import { isIntentQuery } from '../discovery/intent'
-import { loadSearchHistory, recordSearchHistory } from '../utils/searchHistory'
+import { isIntentQuery, isPersonalQuery } from '../discovery/intent'
+import { recordSearchHistory } from '../utils/searchHistory'
 import { loadBatchNotices } from '../composables/useBatchNoticeLoader'
 import { orderFeed } from '../utils/feedOrder'
 import { useVirtualGrid, VIRTUAL_GRID_MIN_ITEMS } from '../composables/useVirtualGrid'
-import {
-  comparePublishDate,
-  formatLocalTimestamp,
-  parseLocalDate,
-  shiftLocalDays,
-} from '../utils/date'
+import { comparePublishDate, formatLocalTimestamp, shiftLocalDays } from '../utils/date'
 import { comparePoints, deadlinePoints } from '../utils/deadlines'
 import { readNoticeFeedCache, writeNoticeFeedCache } from '../utils/noticeFeedCache'
 import AppBanner from '../components/AppBanner.vue'
@@ -61,7 +62,6 @@ import AppBanner from '../components/AppBanner.vue'
 const PAGE_SIZE = 15
 const MAX_PAGES_PER_BATCH = 5
 const PULL_THRESHOLD = 72
-const DEADLINE_PAGE_SIZE = 100
 const MAX_SERVER_EXCLUDE_IDS = 500
 const VIRTUAL_FEED_ENABLED = import.meta.env.VITE_VIRTUAL_FEED !== 'false'
 const configuredVirtualMin = Number(import.meta.env.VITE_VIRTUAL_FEED_MIN_ITEMS)
@@ -132,53 +132,22 @@ const {
   eligible: recommendationEligible,
   result: recommendationResult,
 } = useRecommendations(recommendationUserId, () => String(account.revision))
-const { width, isMobile } = useWindowSize()
-const { starredSources, searches, toggleSource, error: preferenceError } = useCampusPreferences()
+const { width } = useWindowSize()
+const { starredSources, toggleSource, error: preferenceError } = useCampusPreferences()
 const sourceStars = computed(() => new Set(starredSources.value))
 const now = ref(beijingMinute())
 const day = computed(() => now.value.slice(0, 10))
-const dateLabel = computed(() =>
-  parseLocalDate(day.value)?.toLocaleDateString('zh-CN', {
-    month: 'long',
-    day: 'numeric',
-    weekday: 'long',
-  }),
-)
-const searchForm = ref<HTMLFormElement>()
+const searchForm = ref<InstanceType<typeof HomeSearch>>()
+const board = ref<HTMLElement | null>(null)
 const awayFromTop = ref(false)
 const previewRevision = ref(0)
-const compact = ref(false)
+const compact = useHomeOption('compact')
 const starredOnly = ref(false)
 const updatedOnly = ref(false)
 const upcomingOnly = ref(false)
 const unread = ref<boolean | null>(null)
 const draft = ref('')
-const showSuggestions = ref(false)
-const recentSearches = ref<string[]>([])
 const lastFilters = ref<SearchFilters | null>(null)
-const lastFilterLabel = computed(() => {
-  const filters = lastFilters.value
-  if (!filters) return ''
-  return [
-    filters.keyword,
-    filters.source,
-    ...filters.categories.map(getNoticeCategoryName),
-    filters.contentType && getNoticeContentTypeName(filters.contentType),
-    filters.hasDeadline !== 'any' && (filters.hasDeadline === 'yes' ? '有截止日期' : '无截止日期'),
-    filters.isRead !== 'any' && (filters.isRead === 'yes' ? '已读' : '未读'),
-    filters.isStarred !== 'any' && (filters.isStarred === 'yes' ? '已收藏' : '未收藏'),
-    filters.dateFrom,
-    filters.dateTo,
-    ...filters.tags,
-    filters.allSources && '全部来源',
-  ]
-    .filter(Boolean)
-    .join(' · ')
-})
-const examples = ['周五东区的讲座', '还可以申请的奖学金', '去年大研结题']
-const searchIntent = computed(
-  () => features.search && draft.value.trim().length <= 160 && isIntentQuery(draft.value),
-)
 const intro = ref<HTMLElement | null>(null)
 let introObserver: ResizeObserver | undefined
 let clock: number | undefined
@@ -187,7 +156,7 @@ const allSources = ref(false)
 const restoredPins = ref<NoticeItem[]>([])
 let returnFocusId: string | null = null
 
-const notices = ref<NoticeItem[]>([])
+const notices = shallowRef<NoticeItem[]>([])
 const searchQuery = ref('')
 const loading = ref(false)
 const finished = ref(false)
@@ -257,12 +226,14 @@ let refreshingQueryKey: string | null = null
 let savedScrollTop = 0
 let pageActive = true
 
-const urgentDeadlines = ref<DeadlineItem[]>([])
-let deadlinesController: AbortController | null = null
-const deadlineLoading = ref(false)
-const deadlineError = ref('')
-const moreDeadlines = ref(false)
-let deadlinePage = 1
+const {
+  visibleUrgentDeadlines,
+  deadlineLoading,
+  moreDeadlines,
+  deadlineError,
+  loadUrgentDeadlines,
+  resetDeadlines,
+} = useHomeDeadlines()
 
 function triStateBoolean(value: TriStateFilter): boolean | undefined {
   if (value === 'yes') return true
@@ -428,16 +399,6 @@ function matchesLocalFilters(notice: NoticeItem, context: QueryContext): boolean
 function applyClientFilters(items: NoticeItem[], context: QueryContext): NoticeItem[] {
   return items.filter((notice) => matchesLocalFilters(notice, context))
 }
-
-const visibleUrgentDeadlines = computed(() => {
-  if (store.blacklistKeywords.length === 0) return urgentDeadlines.value
-  const keywords = store.blacklistKeywords.map((keyword) => keyword.toLocaleLowerCase())
-  return urgentDeadlines.value.filter((notice) => {
-    const searchableText =
-      `${notice.title} ${normalizeNoticeSource(notice.source)} ${notice.aiSummary}`.toLocaleLowerCase()
-    return !keywords.some((keyword) => searchableText.includes(keyword))
-  })
-})
 
 function hasLocalFilters(context: QueryContext): boolean {
   return (
@@ -876,7 +837,7 @@ function retryRequest(): void {
 
 function returnToSearch() {
   if (noticeGrid.value) noticeGrid.value.scrollTop = 0
-  searchForm.value?.querySelector('input')?.focus({ preventScroll: true })
+  searchForm.value?.focus()
 }
 
 function searchShortcut(event: KeyboardEvent) {
@@ -896,25 +857,11 @@ function searchShortcut(event: KeyboardEvent) {
   returnToSearch()
 }
 
-function showRecent() {
-  recentSearches.value = loadSearchHistory().slice(0, 3)
-  showSuggestions.value = true
-}
-
-function leaveSearch(event: FocusEvent) {
-  if (!(event.currentTarget as HTMLElement).contains(event.relatedTarget as Node | null)) {
-    showSuggestions.value = false
-  }
-}
-
-function onSearch(value: string | null): void {
+function onSearch(value: string): void {
   if (searchTimer) clearTimeout(searchTimer)
-  draft.value = value ?? ''
-  if (!draft.value.trim()) keywordSearch()
-  else {
-    showSuggestions.value = searchIntent.value
-    searchTimer = setTimeout(keywordSearch, 300)
-  }
+  draft.value = value
+  if (!value.trim()) keywordSearch()
+  else if (!isPersonalQuery(value)) searchTimer = setTimeout(keywordSearch, 300)
 }
 
 function keywordSearch() {
@@ -925,17 +872,31 @@ function keywordSearch() {
   void refresh()
 }
 
+function openPrivateSearch(value: string) {
+  if (searchTimer) clearTimeout(searchTimer)
+  draft.value = searchQuery.value
+  void router.push({
+    path: '/favorites',
+    query: { scope: 'personal', q: value.trim() || undefined },
+  })
+}
+
 function submitSearch(value = draft.value, exact = false): void {
   if (searchTimer) clearTimeout(searchTimer)
-  showSuggestions.value = false
   draft.value = value.trim()
-  if (draft.value) recentSearches.value = recordSearchHistory(draft.value).slice(0, 3)
-  if (!exact && searchIntent.value) {
+  if (isPersonalQuery(draft.value)) return openPrivateSearch(draft.value)
+  if (draft.value) recordSearchHistory(draft.value)
+  if (!exact && features.search && draft.value.length <= 160 && isIntentQuery(draft.value)) {
     void router.push({ path: '/discover', query: { mode: 'search', q: draft.value } })
   } else keywordSearch()
 }
 
 function handleAdvancedSearch(filters: SearchFilters): void {
+  if (isPersonalQuery(filters.keyword)) {
+    showAdvancedSearch.value = false
+    openPrivateSearch(filters.keyword)
+    return
+  }
   lastFilters.value = { ...filters }
   advancedFilters.value = filters
   unread.value = null
@@ -958,11 +919,6 @@ function selectFeed(all: boolean): void {
 }
 
 const quickFilters = { starredOnly, updatedOnly, upcomingOnly }
-const quickFilterItems = [
-  { key: 'starredOnly', label: '星标来源' },
-  { key: 'updatedOnly', label: '已更新' },
-  { key: 'upcomingOnly', label: '7 天内截止' },
-] as const
 function toggleQuickFilter(key: keyof typeof quickFilters) {
   const filter = quickFilters[key]
   filter.value = !filter.value
@@ -1131,7 +1087,7 @@ watch(
 
 const virtualColumns = computed(() => {
   if (compact.value) return 1
-  if (width.value >= 1080) return 3
+  if (width.value >= 1080 && !defaultFeed.value) return 3
   if (width.value >= 720) return 2
   return 1
 })
@@ -1275,59 +1231,6 @@ watch(
   () => maybeLoadMoreVirtual(),
 )
 
-async function loadUrgentDeadlines(more = false): Promise<void> {
-  if (!features.dates) return
-  deadlinesController?.abort()
-  const sources =
-    store.subscriptionMode === 'custom' && store.subscribedDepts.length
-      ? Array.from(new Set(store.effectiveSubscribedDepts.map(normalizeNoticeSource)))
-      : undefined
-  if (sources?.length === 0) {
-    deadlineLoading.value = false
-    return
-  }
-  const sourceIds = store.effectiveSubscribedSourceIds
-  const useIds = sourceIds?.length && sourceIds.length === sources?.length
-  const page = more ? deadlinePage + 1 : 1
-  const controller = new AbortController()
-  deadlinesController = controller
-  deadlineLoading.value = true
-  try {
-    const result = await fetchDeadlineNotices(
-      {
-        days: 7,
-        sources: useIds ? undefined : sources,
-        sourceIds: useIds ? sourceIds : undefined,
-        page,
-        pageSize: DEADLINE_PAGE_SIZE,
-      },
-      controller.signal,
-    )
-    if (controller.signal.aborted) return
-    const inScope = sources
-      ? result.items.filter((item) =>
-          useIds && item.sourceId
-            ? sourceIds.includes(item.sourceId)
-            : sources.includes(normalizeNoticeSource(item.source)),
-        )
-      : result.items
-    urgentDeadlines.value = more ? urgentDeadlines.value.concat(inScope) : inScope
-    deadlinePage = page
-    deadlineError.value = ''
-    moreDeadlines.value = page * DEADLINE_PAGE_SIZE < result.total
-  } catch {
-    if (controller.signal.aborted) return
-    deadlineError.value = urgentDeadlines.value.length
-      ? '截止项更新失败，正在显示上次加载的安排。'
-      : '近期截止项暂时无法加载。'
-  } finally {
-    if (deadlinesController === controller) {
-      deadlineLoading.value = false
-      deadlinesController = null
-    }
-  }
-}
-
 // 监听订阅内容的快照而非数组引用：store.applySettings 在每次持久化时都会重建
 // subscribedDepts / blacklistKeywords 的数组引用（内容相同），若直接监听引用，
 // 收藏/置顶/加标签等无关操作也会触发 refresh 导致首页重新加载。
@@ -1340,9 +1243,7 @@ watch(
       store.effectiveSubscribedSourceIds,
     ]),
   () => {
-    urgentDeadlines.value = []
-    deadlineError.value = ''
-    moreDeadlines.value = false
+    resetDeadlines()
     void refresh()
     void loadUrgentDeadlines()
   },
@@ -1432,6 +1333,7 @@ onMounted(() => {
       if (pageActive) virtualGrid.updateScrollMargin()
     })
     introObserver.observe(intro.value)
+    if (board.value) introObserver.observe(board.value)
   }
   initialLoading.value = true
   void loadInitial({ allowCache: true })
@@ -1447,8 +1349,6 @@ onBeforeUnmount(() => {
   window.removeEventListener('focus', tick)
   window.removeEventListener('keydown', searchShortcut)
   document.removeEventListener('visibilitychange', tick)
-  deadlinesController?.abort()
-  deadlinesController = null
   if (searchTimer) clearTimeout(searchTimer)
 })
 </script>
@@ -1464,7 +1364,7 @@ onBeforeUnmount(() => {
       @touchend="onTouchEnd"
       @touchcancel="onTouchEnd"
     >
-      <div ref="intro">
+      <div ref="board">
         <div
           v-if="pullDistance > 0"
           class="pull-indicator"
@@ -1476,148 +1376,21 @@ onBeforeUnmount(() => {
             >$refresh</v-icon
           >
         </div>
-        <header class="feed-header">
-          <div class="hero-heading">
-            <h1><span>科大</span>通知看板</h1>
-            <time :datetime="day">{{ dateLabel }}</time>
-            <v-btn
-              v-if="isMobile"
-              variant="text"
-              color="primary"
-              min-height="44"
-              prepend-icon="$compass"
-              @click="router.push('/discover')"
-              >发现</v-btn
-            >
-          </div>
-          <form
-            ref="searchForm"
-            class="feed-search"
-            role="search"
-            @submit.prevent="submitSearch()"
-            @focusout="leaveSearch"
-            @keydown.esc="showSuggestions = false"
-          >
-            <v-text-field
-              :model-value="draft"
-              :placeholder="width < 480 ? '搜索通知或活动' : '搜索通知、部门，或用一句话找活动'"
-              aria-label="搜索通知或活动"
-              aria-keyshortcuts="Control+K Meta+K"
-              prepend-inner-icon="$magnify"
-              maxlength="200"
-              enterkeyhint="search"
-              hide-details
-              density="comfortable"
-              rounded="15px"
-              variant="solo"
-              bg-color="surface"
-              flat
-              clearable
-              @focus="showRecent"
-              @click="showRecent"
-              @update:model-value="onSearch"
-            >
-              <template #append-inner>
-                <kbd v-if="!isMobile && !draft" aria-hidden="true">Ctrl K</kbd>
-                <v-btn
-                  type="submit"
-                  color="primary"
-                  variant="flat"
-                  aria-label="提交搜索"
-                  min-height="44"
-                >
-                  {{ searchIntent ? '发现' : '搜索' }}
-                </v-btn>
-              </template>
-            </v-text-field>
-            <v-card
-              v-if="showSuggestions"
-              class="search-suggestions"
-              border
-              rounded="lg"
-              elevation="3"
-            >
-              <div v-if="draft.trim()" class="d-flex flex-wrap ga-1">
-                <v-btn v-if="searchIntent" type="submit" variant="tonal" color="primary"
-                  >解析时间和条件</v-btn
-                >
-                <v-btn type="button" variant="text" @click="submitSearch(draft, true)"
-                  >按原词搜通知</v-btn
-                >
-              </div>
-              <template v-else>
-                <v-btn
-                  v-if="lastFilters && lastFilterLabel"
-                  type="button"
-                  variant="text"
-                  @click="handleAdvancedSearch(lastFilters)"
-                >
-                  最近筛选：{{ lastFilterLabel }}
-                </v-btn>
-                <p v-if="features.search && searches.length" class="suggestion-label">
-                  已保存的筛选
-                </p>
-                <v-btn
-                  v-for="rule in features.search ? searches.slice(0, 3) : []"
-                  :key="rule.id"
-                  type="button"
-                  variant="text"
-                  :to="{ path: '/discover', query: { rule: rule.id } }"
-                  >{{ rule.label }}</v-btn
-                >
-                <p v-if="features.search" class="suggestion-label">按条件找</p>
-                <v-btn
-                  v-for="term in features.search ? examples : []"
-                  :key="`example:${term}`"
-                  type="button"
-                  variant="text"
-                  @click="submitSearch(term)"
-                >
-                  {{ term }}
-                </v-btn>
-                <p v-if="recentSearches.length" class="suggestion-label">最近搜索</p>
-                <v-btn
-                  v-for="term in recentSearches"
-                  :key="`recent:${term}`"
-                  type="button"
-                  variant="text"
-                  @click="submitSearch(term)"
-                  >{{ term }}</v-btn
-                >
-              </template>
-              <v-divider class="my-1" />
-              <div class="d-flex flex-wrap align-center">
-                <v-btn
-                  v-if="features.search && draft.trim().length <= 160"
-                  variant="text"
-                  prepend-icon="$filterVariant"
-                  :to="{
-                    path: '/discover',
-                    query: { mode: 'notices', q: draft.trim() || undefined },
-                  }"
-                  @click="showSuggestions = false"
-                  >按渠道与对象查找</v-btn
-                >
-                <v-spacer />
-                <v-btn
-                  type="button"
-                  variant="text"
-                  color="on-surface-variant"
-                  @click="showSuggestions = false"
-                  >收起建议</v-btn
-                >
-              </div>
-            </v-card>
-          </form>
-          <div v-if="features.search" class="quick-queries" :inert="showSuggestions">
-            <span>试试</span>
-            <button v-for="term in examples" :key="term" type="button" @click="submitSearch(term)">
-              {{ term }}
-            </button>
-          </div>
-        </header>
-        <div v-show="defaultFeed">
-          <slot name="onboarding" />
+        <HomeSearch
+          ref="searchForm"
+          :day="day"
+          :draft="draft"
+          :last-filters="lastFilters"
+          :searching="!!searchQuery || !!advancedFilters"
+          @input="onSearch"
+          @submit="submitSearch"
+          @advanced="handleAdvancedSearch"
+          @private="openPrivateSearch"
+        />
+        <div v-show="defaultFeed"><slot name="onboarding" /></div>
+      </div>
+      <div class="dashboard" :class="{ 'with-brief': defaultFeed }">
+        <aside v-show="defaultFeed" class="day-column" aria-label="我的校园简报">
           <DdlNoticeBar
             :notices="visibleUrgentDeadlines"
             :now="now"
@@ -1627,268 +1400,223 @@ onBeforeUnmount(() => {
             @more="loadUrgentDeadlines(true)"
             @retry="loadUrgentDeadlines()"
           />
-        </div>
-        <div
-          class="feed-context d-flex align-center flex-wrap justify-space-between text-body-small text-on-surface-variant"
-        >
-          <div class="scope-info d-flex flex-wrap align-center ga-1">
-            <h2>{{ searchQuery || advancedFilters ? '搜索结果' : '校园通知' }}</h2>
-            <span>{{ scopeDescription }}</span>
-            <span v-if="store.blacklistKeywords.length"
-              >· 已应用 {{ store.blacklistKeywords.length }} 个屏蔽词</span
-            >
-            <v-btn
-              variant="text"
-              to="/user/subscription"
-              :prepend-icon="mdiTuneVariant"
-              min-height="44"
-              size="small"
-              class="px-2"
-              >学院与屏蔽词</v-btn
-            >
-          </div>
-          <HomeActivityPreview
-            v-if="features.events"
-            v-show="defaultFeed"
+          <HomeBrief
             :day="day"
-            :refresh="previewRevision"
-            :blocked="store.blacklistKeywords"
-          />
-        </div>
-        <nav aria-label="信息流范围" class="feed-controls mb-3">
-          <v-btn-toggle
-            :model-value="allSources || advancedFilters?.allSources ? 'all' : 'following'"
-            variant="flat"
-            color="primary"
-            rounded="lg"
-            border
-            divided
-            mandatory
-            density="comfortable"
-            aria-label="来源范围"
-            @update:model-value="selectFeed($event === 'all')"
+            :notices="filteredNotices"
+            :loading="initialLoading"
+            :error="requestError"
+            :cached="!!cacheStatusMessage"
           >
-            <v-btn value="following" :aria-pressed="!allSources && !advancedFilters?.allSources"
-              >关注</v-btn
-            >
-            <v-btn value="all" :aria-pressed="allSources || !!advancedFilters?.allSources"
-              >全部</v-btn
-            >
-          </v-btn-toggle>
-          <div
-            class="feed-filters d-flex align-center flex-wrap ga-1"
-            role="group"
-            aria-label="快速筛选"
-          >
-            <v-btn
-              :variant="unreadOnly ? 'tonal' : 'text'"
-              :prepend-icon="unreadOnly ? '$check' : undefined"
-              :color="unreadOnly ? 'primary' : 'on-surface-variant'"
-              :aria-pressed="unreadOnly"
-              @click="toggleUnread"
-              >未读</v-btn
-            >
-            <template v-for="{ key, label } in quickFilterItems" :key="key">
-              <v-btn
-                v-if="features.dates || key !== 'upcomingOnly'"
-                :variant="quickFilters[key].value ? 'tonal' : 'text'"
-                :prepend-icon="quickFilters[key].value ? '$check' : undefined"
-                :color="quickFilters[key].value ? 'primary' : 'on-surface-variant'"
-                :aria-pressed="quickFilters[key].value"
-                :disabled="key === 'upcomingOnly' && advancedFilters?.hasDeadline === 'no'"
-                @click="toggleQuickFilter(key)"
-                >{{ label }}</v-btn
-              >
-            </template>
-            <v-btn
-              v-if="hasExtraFilters || searchQuery || advancedFilters"
-              prepend-icon="$close"
-              variant="text"
-              color="primary"
-              @click="selectFeed(allSources)"
-              >清除筛选</v-btn
-            >
-          </div>
-          <div class="feed-tools d-flex align-center flex-wrap">
-            <v-btn
-              :color="advancedFilters || showAdvancedSearch ? 'primary' : 'on-surface'"
-              :variant="advancedFilters ? 'tonal' : 'text'"
-              prepend-icon="$filterVariant"
-              aria-haspopup="dialog"
-              :aria-expanded="showAdvancedSearch"
-              aria-label="打开高级搜索"
-              title="高级搜索"
-              @click="showAdvancedSearch = true"
-              >筛选</v-btn
-            >
-            <v-btn
-              variant="text"
-              size="44"
-              icon
-              :aria-label="compact ? '摘要卡片' : '紧凑列表'"
-              @click="compact = !compact"
-            >
-              <v-icon :icon="compact ? mdiViewGridOutline : mdiViewListOutline" size="22" />
-              <v-tooltip activator="parent" location="top">{{
-                compact ? '摘要卡片' : '紧凑列表'
-              }}</v-tooltip>
-            </v-btn>
-            <v-btn
-              icon="$refresh"
-              size="44"
-              variant="text"
-              color="on-surface-variant"
-              aria-label="刷新通知"
-              title="刷新通知"
-              :loading="refreshing || backgroundRefreshing"
-              :disabled="initialLoading"
-              @click="refreshHome"
+            <HomeActivityPreview
+              v-if="features.events"
+              v-show="defaultFeed"
+              :day="day"
+              :refresh="previewRevision"
+              :blocked="store.blacklistKeywords"
             />
+          </HomeBrief>
+        </aside>
+        <section class="board-stream" aria-label="通知信息流">
+          <div ref="intro">
+            <div
+              class="feed-context d-flex align-center flex-wrap justify-space-between text-body-small text-on-surface-variant"
+            >
+              <div class="scope-info d-flex flex-wrap align-center ga-1">
+                <h2>{{ searchQuery || advancedFilters ? '搜索结果' : '校园通知' }}</h2>
+                <span>{{ scopeDescription }}</span>
+                <span v-if="store.blacklistKeywords.length"
+                  >· 已应用 {{ store.blacklistKeywords.length }} 个屏蔽词</span
+                >
+                <v-btn
+                  variant="text"
+                  to="/user/subscription"
+                  :prepend-icon="mdiTuneVariant"
+                  min-height="44"
+                  size="small"
+                  class="px-2"
+                  >学院与屏蔽词</v-btn
+                >
+              </div>
+            </div>
+            <FeedControls
+              v-model:compact="compact"
+              :all="allSources || !!advancedFilters?.allSources"
+              :filters="advancedFilters"
+              :unread="unreadOnly"
+              :active="{ starredOnly, updatedOnly, upcomingOnly }"
+              :can-clear="!!(hasExtraFilters || searchQuery || advancedFilters)"
+              :dialog-open="showAdvancedSearch"
+              :busy="refreshing || backgroundRefreshing"
+              :initial="initialLoading"
+              @source="selectFeed"
+              @unread="toggleUnread"
+              @filter="toggleQuickFilter"
+              @clear="selectFeed(allSources)"
+              @advanced="showAdvancedSearch = true"
+              @refresh="refreshHome"
+            />
+            <p v-if="preferenceError" role="alert">{{ preferenceError }}</p>
+            <p
+              v-if="searchQuery && !advancedFilters"
+              class="text-body-medium mb-2 feed-term"
+              role="status"
+            >
+              关键词：{{ searchQuery }}
+            </p>
+            <!-- 高级搜索提示 -->
+            <AppBanner
+              v-if="advancedFilters"
+              type="info"
+              variant="tonal"
+              density="compact"
+              class="mb-3 feed-term"
+              rounded="lg"
+              closable
+              close-label="清除高级搜索"
+              @click:close="clearAdvancedSearch"
+            >
+              <span class="text-body-small">
+                高级搜索已启用
+                <span v-if="advancedFilters.keyword">· 关键词: {{ advancedFilters.keyword }}</span>
+                <span v-if="advancedFilters.source"> · 来源: {{ advancedFilters.source }}</span>
+                <span v-if="advancedFilters.synonyms"> · 含同义词</span>
+                <span v-if="advancedFilters.sort === 'deadline'"> · 即将截止</span>
+                <span v-if="advancedFilters.sort === 'relevance'"> · 相关度优先</span>
+                <span v-if="advancedFilters.allSources"> · 不限订阅</span>
+                <span v-if="advancedFilters.dateFrom || advancedFilters.dateTo">
+                  · 发布: {{ advancedFilters.dateFrom || '不限' }} 至
+                  {{ advancedFilters.dateTo || '不限' }}</span
+                >
+                <span v-if="advancedFilters.hasDeadline !== 'any'">
+                  · {{ advancedFilters.hasDeadline === 'yes' ? '有截止日期' : '无截止日期' }}</span
+                >
+                <span v-if="advancedFilters.isRead !== 'any'">
+                  · {{ advancedFilters.isRead === 'yes' ? '已读' : '未读' }}</span
+                >
+                <span v-if="advancedFilters.isStarred !== 'any'">
+                  · {{ advancedFilters.isStarred === 'yes' ? '已收藏' : '未收藏' }}</span
+                >
+                <span v-if="advancedFilters.tags.length">
+                  · 标签: {{ advancedFilters.tags.join('、') }}</span
+                >
+                <span v-if="advancedFilters.contentType">
+                  · 类型: {{ getNoticeContentTypeName(advancedFilters.contentType) }}
+                </span>
+                <span v-if="advancedFilters.categories.length">
+                  · 分类:
+                  {{ advancedFilters.categories.map(getNoticeCategoryName).join('、') }}
+                </span>
+              </span>
+            </AppBanner>
+
+            <v-progress-linear
+              v-if="(refreshing || backgroundRefreshing) && !initialLoading"
+              indeterminate
+              color="primary"
+            />
+
+            <AppBanner
+              v-if="cacheStatusMessage"
+              type="info"
+              variant="tonal"
+              density="compact"
+              class="mb-4"
+              role="status"
+            >
+              {{ cacheStatusMessage }}
+            </AppBanner>
+
+            <FeedStatus
+              v-if="requestError"
+              kind="error"
+              :text="requestError"
+              @retry="retryRequest"
+            />
+
+            <AppBanner
+              v-if="invalidItemCount > 0 && !requestError"
+              type="warning"
+              variant="tonal"
+              density="compact"
+              class="mb-4"
+              role="status"
+            >
+              有 {{ invalidItemCount }} 条通知数据格式异常，已跳过；可刷新后重试。
+            </AppBanner>
+
+            <AppBanner
+              v-if="scanPaused && !requestError"
+              type="info"
+              variant="tonal"
+              density="compact"
+              class="mb-4"
+              role="status"
+            >
+              最近 {{ PAGE_SIZE * MAX_PAGES_PER_BATCH }} 条通知里没有符合条件的。
+            </AppBanner>
           </div>
-        </nav>
-        <p v-if="preferenceError" role="alert">{{ preferenceError }}</p>
-        <p
-          v-if="searchQuery && !advancedFilters"
-          class="text-body-medium mb-2 feed-term"
-          role="status"
-        >
-          关键词：{{ searchQuery }}
-        </p>
-        <!-- 高级搜索提示 -->
-        <AppBanner
-          v-if="advancedFilters"
-          type="info"
-          variant="tonal"
-          density="compact"
-          class="mb-3 feed-term"
-          rounded="lg"
-          closable
-          close-label="清除高级搜索"
-          @click:close="clearAdvancedSearch"
-        >
-          <span class="text-body-small">
-            高级搜索已启用
-            <span v-if="advancedFilters.keyword">· 关键词: {{ advancedFilters.keyword }}</span>
-            <span v-if="advancedFilters.source"> · 来源: {{ advancedFilters.source }}</span>
-            <span v-if="advancedFilters.synonyms"> · 含同义词</span>
-            <span v-if="advancedFilters.sort === 'deadline'"> · 即将截止</span>
-            <span v-if="advancedFilters.sort === 'relevance'"> · 相关度优先</span>
-            <span v-if="advancedFilters.allSources"> · 不限订阅</span>
-            <span v-if="advancedFilters.dateFrom || advancedFilters.dateTo">
-              · 发布: {{ advancedFilters.dateFrom || '不限' }} 至
-              {{ advancedFilters.dateTo || '不限' }}</span
-            >
-            <span v-if="advancedFilters.hasDeadline !== 'any'">
-              · {{ advancedFilters.hasDeadline === 'yes' ? '有截止日期' : '无截止日期' }}</span
-            >
-            <span v-if="advancedFilters.isRead !== 'any'">
-              · {{ advancedFilters.isRead === 'yes' ? '已读' : '未读' }}</span
-            >
-            <span v-if="advancedFilters.isStarred !== 'any'">
-              · {{ advancedFilters.isStarred === 'yes' ? '已收藏' : '未收藏' }}</span
-            >
-            <span v-if="advancedFilters.tags.length">
-              · 标签: {{ advancedFilters.tags.join('、') }}</span
-            >
-            <span v-if="advancedFilters.contentType">
-              · 类型: {{ getNoticeContentTypeName(advancedFilters.contentType) }}
-            </span>
-            <span v-if="advancedFilters.categories.length">
-              · 分类:
-              {{ advancedFilters.categories.map(getNoticeCategoryName).join('、') }}
-            </span>
-          </span>
-        </AppBanner>
-
-        <v-progress-linear
-          v-if="(refreshing || backgroundRefreshing) && !initialLoading"
-          indeterminate
-          color="primary"
-        />
-
-        <AppBanner
-          v-if="cacheStatusMessage"
-          type="info"
-          variant="tonal"
-          density="compact"
-          class="mb-4"
-          role="status"
-        >
-          {{ cacheStatusMessage }}
-        </AppBanner>
-
-        <AppBanner
-          v-if="requestError"
-          type="error"
-          variant="tonal"
-          density="compact"
-          class="mb-4"
-          role="alert"
-        >
-          {{ requestError }}
-          <template #append>
-            <v-btn variant="text" size="small" @click="retryRequest">重试</v-btn>
-          </template>
-        </AppBanner>
-
-        <AppBanner
-          v-if="invalidItemCount > 0 && !requestError"
-          type="warning"
-          variant="tonal"
-          density="compact"
-          class="mb-4"
-          role="status"
-        >
-          有 {{ invalidItemCount }} 条通知数据格式异常，已跳过；可刷新后重试。
-        </AppBanner>
-
-        <AppBanner
-          v-if="scanPaused && !requestError"
-          type="info"
-          variant="tonal"
-          density="compact"
-          class="mb-4"
-          role="status"
-        >
-          最近 {{ PAGE_SIZE * MAX_PAGES_PER_BATCH }} 条通知里没有符合条件的。
-        </AppBanner>
-      </div>
-      <SkeletonLoader v-if="initialLoading" type="card" />
-      <div
-        v-else-if="virtualEnabled"
-        ref="virtualContainer"
-        class="virtual-notice-list"
-        :style="{ height: `${virtualGrid.totalSize.value}px` }"
-        role="list"
-        aria-label="通知列表"
-      >
-        <div
-          v-for="virtualRow in virtualGrid.virtualRows.value"
-          :key="String(virtualRow.key)"
-          :data-index="virtualRow.index"
-          :ref="virtualGrid.measureElement"
-          class="virtual-notice-row"
-          :style="{
-            transform: `translateY(${virtualRow.start - virtualGrid.scrollMargin.value}px)`,
-          }"
-        >
+          <SkeletonLoader v-if="initialLoading" type="card" />
           <div
-            class="virtual-notice-row__grid"
-            :style="{ gridTemplateColumns: `repeat(${virtualColumns}, minmax(0, 1fr))` }"
+            v-else-if="virtualEnabled"
+            ref="virtualContainer"
+            class="virtual-notice-list"
+            :style="{ height: `${virtualGrid.totalSize.value}px` }"
+            role="list"
+            aria-label="通知列表"
           >
             <div
-              v-for="notice in virtualGrid.rows.value[virtualRow.index]"
-              :key="notice.id"
-              class="virtual-notice-cell d-flex"
-              role="listitem"
+              v-for="virtualRow in virtualGrid.virtualRows.value"
+              :key="String(virtualRow.key)"
+              :data-index="virtualRow.index"
+              :ref="virtualGrid.measureElement"
+              class="virtual-notice-row"
+              :style="{
+                transform: `translateY(${virtualRow.start - virtualGrid.scrollMargin.value}px)`,
+              }"
             >
+              <div
+                class="virtual-notice-row__grid"
+                :style="{ gridTemplateColumns: `repeat(${virtualColumns}, minmax(0, 1fr))` }"
+              >
+                <div
+                  v-for="notice in virtualGrid.rows.value[virtualRow.index]"
+                  :key="notice.id"
+                  class="virtual-notice-cell d-flex"
+                  role="listitem"
+                >
+                  <NoticeCard
+                    :notice="notice"
+                    :compact="compact"
+                    :query="searchQuery"
+                    :now="notice.deadlineOccurrences?.length ? now : day"
+                    :source-starred="sourceStars.has(notice.sourceId ?? '')"
+                    @source-star="toggleSource"
+                    :is-read="readIds.has(notice.id)"
+                    :show-read-action="false"
+                    :feedback-enabled="feedback.enabled"
+                    :interest="feedback.interests[notice.id] ?? null"
+                    @click="goToDetail"
+                    @star="handleStar"
+                    @interest="(_, value) => handleInterest(notice, value)"
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+          <div
+            v-else
+            class="feed-cards"
+            :style="{ gridTemplateColumns: `repeat(${virtualColumns}, minmax(0, 1fr))` }"
+          >
+            <div v-for="notice in displayNotices" :key="notice.id" class="notice-col d-flex">
               <NoticeCard
                 :notice="notice"
                 :compact="compact"
-                :now="now"
+                :query="searchQuery"
+                :now="notice.deadlineOccurrences?.length ? now : day"
                 :source-starred="sourceStars.has(notice.sourceId ?? '')"
                 @source-star="toggleSource"
-                :is-read="store.isRead(notice.id)"
+                :is-read="readIds.has(notice.id)"
                 :show-read-action="false"
                 :feedback-enabled="feedback.enabled"
                 :interest="feedback.interests[notice.id] ?? null"
@@ -1898,90 +1626,66 @@ onBeforeUnmount(() => {
               />
             </div>
           </div>
-        </div>
+
+          <!-- 加载状态 -->
+          <FeedStatus v-if="loading && !initialLoading" kind="loading" text="正在加载通知" />
+
+          <div
+            v-else-if="!initialLoading && !finished && !requestError"
+            class="d-flex justify-center pa-4"
+          >
+            <v-btn variant="tonal" color="primary" @click="loadMore">
+              {{ scanPaused ? '继续查找' : '加载更多' }}
+            </v-btn>
+          </div>
+
+          <p
+            v-if="finished && displayNotices.length > 0 && !requestError"
+            class="text-body-small text-on-surface-variant text-center py-4"
+            role="status"
+          >
+            没有更多通知
+          </p>
+
+          <FeedStatus
+            kind="empty"
+            text="没有符合条件的通知"
+            v-if="
+              finished &&
+              displayNotices.length === 0 &&
+              !loading &&
+              !requestError &&
+              !scanPaused &&
+              invalidItemCount === 0
+            "
+          >
+            <p v-if="starredOnly && !starredSources.length" class="text-body-medium">
+              还没有星标来源，点击通知来源旁的星标即可添加。
+            </p>
+            <p v-else class="text-body-medium">
+              当前范围：{{ buildQueryContext().subscribedSources?.length ?? '全部' }} 个来源 ·
+              {{ buildQueryContext().categories.length || '全部' }} 个分类 ·
+              {{ store.blacklistKeywords.length }} 个屏蔽词
+            </p>
+            <p v-if="defaultFeed" class="text-body-small text-on-surface-variant">
+              已读通知默认隐藏。
+            </p>
+            <v-btn
+              v-if="hasExtraFilters || advancedFilters || searchQuery"
+              variant="tonal"
+              @click="selectFeed(allSources)"
+              >取消筛选</v-btn
+            >
+            <v-btn
+              v-if="!allSources || advancedFilters || searchQuery"
+              variant="tonal"
+              @click="selectFeed(true)"
+              >清除筛选，查看全部来源</v-btn
+            >
+            <v-btn variant="text" @click="router.push('/user/subscription')">检查订阅与屏蔽</v-btn>
+          </FeedStatus>
+        </section>
       </div>
-      <div
-        v-else
-        class="feed-cards"
-        :style="{ gridTemplateColumns: `repeat(${virtualColumns}, minmax(0, 1fr))` }"
-      >
-        <div v-for="notice in displayNotices" :key="notice.id" class="notice-col d-flex">
-          <NoticeCard
-            :notice="notice"
-            :compact="compact"
-            :now="now"
-            :source-starred="sourceStars.has(notice.sourceId ?? '')"
-            @source-star="toggleSource"
-            :is-read="store.isRead(notice.id)"
-            :show-read-action="false"
-            :feedback-enabled="feedback.enabled"
-            :interest="feedback.interests[notice.id] ?? null"
-            @click="goToDetail"
-            @star="handleStar"
-            @interest="(_, value) => handleInterest(notice, value)"
-          />
-        </div>
-      </div>
-
-      <!-- 加载状态 -->
-      <v-card v-if="loading && !initialLoading" flat class="text-center pa-8 bg-transparent">
-        <v-progress-circular indeterminate color="primary" />
-        <div class="text-body-small mt-2">加载中...</div>
-      </v-card>
-
-      <div
-        v-else-if="!initialLoading && !finished && !requestError"
-        class="d-flex justify-center pa-4"
-      >
-        <v-btn variant="tonal" color="primary" @click="loadMore">
-          {{ scanPaused ? '继续查找' : '加载更多' }}
-        </v-btn>
-      </div>
-
-      <p
-        v-if="finished && displayNotices.length > 0 && !requestError"
-        class="text-body-small text-on-surface-variant text-center py-4"
-        role="status"
-      >
-        没有更多通知
-      </p>
-
-      <v-empty-state
-        v-if="
-          finished &&
-          displayNotices.length === 0 &&
-          !loading &&
-          !requestError &&
-          !scanPaused &&
-          invalidItemCount === 0
-        "
-        icon="$inboxOutline"
-        class="px-2 py-6"
-      >
-        <h2 class="text-title-large mb-2">没有符合条件的通知</h2>
-        <p v-if="starredOnly && !starredSources.length" class="text-body-medium">
-          还没有星标来源，点击通知来源旁的星标即可添加。
-        </p>
-        <p v-else class="text-body-medium">
-          当前范围：{{ buildQueryContext().subscribedSources?.length ?? '全部' }} 个来源 ·
-          {{ buildQueryContext().categories.length || '全部' }} 个分类 ·
-          {{ store.blacklistKeywords.length }} 个屏蔽词
-        </p>
-        <p v-if="defaultFeed" class="text-body-small text-on-surface-variant">已读通知默认隐藏。</p>
-        <v-btn
-          v-if="hasExtraFilters || advancedFilters || searchQuery"
-          variant="tonal"
-          @click="selectFeed(allSources)"
-          >取消筛选</v-btn
-        >
-        <v-btn
-          v-if="!allSources || advancedFilters || searchQuery"
-          variant="tonal"
-          @click="selectFeed(true)"
-          >清除筛选，查看全部来源</v-btn
-        >
-        <v-btn variant="text" @click="router.push('/user/subscription')">检查订阅与屏蔽</v-btn>
-      </v-empty-state>
     </div>
 
     <v-btn
@@ -2017,6 +1721,14 @@ onBeforeUnmount(() => {
     background: rgb(var(--v-theme-background));
   }
 
+  .dashboard {display:grid;grid-template-columns: minmax(0,1fr);gap:14px;align-items:start}
+  .day-column, .board-stream {min-width:0;}
+  .board-stream {container:stream / inline-size}
+  @media (min-width:1080px) {
+    .dashboard.with-brief {grid-template-columns:minmax(0,1fr) clamp(312px,26vw,354px);gap:22px}
+    .with-brief .day-column {grid-area:1/2; padding-top:8px}
+    .with-brief .board-stream {grid-area:1/1}
+  }
   .virtual-notice-list {
     position: relative;
     width: 100%;
@@ -2074,30 +1786,6 @@ onBeforeUnmount(() => {
     transform: rotate(180deg);
   }
 
-  .feed-controls {
-    padding: 7px 10px;
-    background: rgb(var(--v-theme-surface));
-    border: var(--panel-line);
-    border-radius: var(--panel-radius);
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    gap: 4px 16px;
-    align-items: center;
-  }
-  .feed-controls :deep(.v-btn:not(.v-btn--icon)) {
-    min-width: 44px;
-    min-height: 44px;
-    height: auto;
-    padding-inline: 0.65rem;
-    white-space: normal;
-  }
-  .feed-controls :deep(.v-btn-toggle) {
-    height: auto;
-    min-height: 46px;
-  }
-  .feed-controls :deep(.v-btn-toggle .v-btn--active) {
-    font-weight: 700;
-  }
   .feed-context {
     padding-block: 8px;
     gap: 0 12px;
@@ -2118,220 +1806,16 @@ onBeforeUnmount(() => {
   .feed-context {
     overflow-wrap: anywhere;
   }
-  .feed-header {
-    position: relative;
-    z-index: 2;
-    isolation: isolate;
-    padding: 26px clamp(18px, 3vw, 38px) 16px;
-    border-radius: 22px;
-    background:
-      linear-gradient(105deg, rgb(var(--v-theme-surface)), var(--accent-wash)),
-      linear-gradient(
-        120deg,
-        rgba(var(--v-theme-primary), 0.08),
-        rgba(var(--v-theme-secondary), 0.07)
-      );
-    border: var(--panel-line);
-    margin-bottom: 18px;
-  }
-  .feed-header::before {
-    content: '';
-    position: absolute;
-    inset: 0;
-    z-index: -1;
-    pointer-events: none;
-    background: url('../assets/campus.svg') no-repeat right bottom / auto 100%;
-    opacity: var(--campus-art-opacity, 1);
-    border-radius: inherit;
-    mask-image: linear-gradient(to left, black 0 28%, transparent 44%);
-  }
-  .hero-heading {
-    display: flex;
-    align-items: center;
-    gap: 18px;
-    margin-bottom: 16px;
-  }
-  .hero-heading h1 {
-    font-size: clamp(1.5rem, 3vw, 2.125rem);
-    line-height: 1.25;
-    letter-spacing: -0.025em;
-    font-weight: 780;
-  }
-  .hero-heading h1 span {
-    color: rgb(var(--v-theme-primary));
-  }
-  .hero-heading time {
-    color: var(--muted-ink);
-    font-size: 0.875rem;
-    font-weight: 550;
-  }
-  .hero-heading .v-btn {
-    margin-inline-start: auto;
-  }
-  .feed-search {
-    width: 60%;
-    min-width: 0;
-    position: relative;
-  }
-  .feed-search :deep(.v-field) {
-    padding: 5px 6px 5px 16px;
-    border: 1px solid rgba(var(--v-theme-primary), 0.24);
-    box-shadow: 0 5px 20px rgba(var(--v-theme-primary), 0.08);
-  }
-  .feed-search:focus-within :deep(.v-field) {
-    border-color: rgb(var(--v-theme-primary));
-  }
-  .feed-search kbd {
-    font-size: 0.75rem;
-    font-weight: 500;
-    margin-inline-end: 16px;
-    border: var(--panel-line);
-    border-radius: 5px;
-    padding: 2px 6px;
-    color: var(--muted-ink);
-    white-space: nowrap;
-  }
-  .quick-queries {
-    display: flex;
-    gap: 0 18px;
-    align-items: center;
-    font-size: 0.85rem;
-    padding-top: 4px;
-    flex-wrap: wrap;
-    color: var(--muted-ink);
-  }
-  .quick-queries button {
-    color: rgb(var(--v-theme-primary-darken-1));
-    min-height: 44px;
-    font-weight: 550;
-  }
-  .quick-queries button:is(:hover, :focus-visible) {
-    text-decoration: underline;
-    text-underline-offset: 4px;
-  }
   .top-search {
     position: absolute;
     inset-inline-end: 18px;
     bottom: 12px;
     z-index: 2;
   }
-  .search-suggestions {
-    position: absolute;
-    inset-inline: 0;
-    inset-block-start: calc(100% + 6px);
-    max-block-size: 55dvh;
-    padding: 0.75rem;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    overflow-wrap: anywhere;
-  }
-  .suggestion-label {
-    color: rgb(var(--v-theme-on-surface-variant));
-    font-size: 0.8125rem;
-    padding: 0.25rem 0.75rem;
-  }
-  .search-suggestions :deep(.v-btn) {
-    min-height: 44px;
-    white-space: normal;
-    text-align: start;
-    max-width: 100%;
-    height: auto;
-  }
-  .search-suggestions :deep(.v-btn__content) {
-    white-space: normal;
-    min-width: 0;
-  }
-  @media (max-width: 959px) {
-    .feed-search {
-      width: 74%;
-    }
-    .feed-header::before {
-      background-size: 40% auto;
-    }
-    .hero-heading .v-btn {
-      background: rgb(var(--v-theme-surface));
-    }
-  }
-  @media (max-width: 44rem) {
-    .feed-header {
-      padding: 10px 14px 4px;
-      border-radius: var(--panel-radius);
-      margin-bottom: 14px;
-    }
-    .feed-header::before {
-      background-position: right 60px top;
-      background-size: 146px auto;
-      mask-image: linear-gradient(to left, black, transparent 50%);
-    }
-    .hero-heading {
-      margin-bottom: 10px;
-      gap: 8px;
-    }
-    .hero-heading .v-btn {
-      padding-inline: 9px;
-    }
-    .hero-heading time {
-      display: none;
-    }
-    .feed-search {
-      width: 100%;
-    }
-    .feed-search :deep(.v-field) {
-      padding: 3px 4px 3px 10px;
-    }
-    .quick-queries {
-      gap: 0 10px;
-      font-size: 0.79rem;
-      padding-top: 0;
-    }
-    .quick-queries button:last-child {
-      display: none;
-    }
-    .feed-controls {
-      grid-template-columns: minmax(0, 1fr) auto;
-      column-gap: 0;
-      padding: 6px;
-    }
+  @container (max-width: 44rem) {
     .scope-info h2 {
       margin-inline-end: 4px;
       font-size: 1.1rem;
-    }
-    .feed-controls :deep(.v-btn-toggle) {
-      justify-self: start;
-    }
-    .feed-filters {
-      grid-column: 1 / -1;
-      grid-row: 2;
-    }
-    .search-suggestions {
-      inset-inline: -10px;
-    }
-    .feed-controls :deep(.v-btn:not(.v-btn--icon)) {
-      padding-inline: 8px;
-    }
-  }
-  @container (max-width: 20rem) {
-    .hero-heading h1 {
-      font-size: 1.25rem;
-    }
-    .feed-header::before {
-      background-position: right 50px top;
-      mask-image: linear-gradient(to left, black, transparent 46%);
-    }
-    .feed-search :deep(.v-field__prepend-inner) {
-      display: none;
-    }
-    .quick-queries > span {
-      display: none;
-    }
-    .feed-controls :deep(.v-btn:not(.v-btn--icon)) {
-      padding-inline: 4px;
-    }
-    .feed-controls :deep(.feed-tools .v-btn__prepend) {
-      display: none;
-    }
-    .feed-filters :deep(.v-btn) {
-      font-size: 0.8rem;
     }
   }
 }

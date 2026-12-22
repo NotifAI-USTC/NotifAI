@@ -16,6 +16,13 @@ import { features } from '../schedule/features'
 import {
   actionTask,
   activeDates,
+  appendMaterials,
+  materialKey,
+  missingMaterials,
+  newTask,
+  noticeMaterials,
+  olderMaterials,
+  reconcileMaterials,
   expired,
   isDay,
   isTask,
@@ -75,9 +82,8 @@ export const useAgenda = defineStore('agenda', () => {
       !settings.scopeReady ||
       account.transitioning ||
       account.loggingOut ||
-      account.startupUnavailable ||
       id !== settings.accountId ||
-      (account.user && !account.cloudReady)
+      (account.user && (account.startupUnavailable || !account.cloudReady))
     )
       return null
     return `notifai-agenda:v1:${id === null ? 'guest' : `account:${id}`}`
@@ -173,15 +179,71 @@ export const useAgenda = defineStore('agenda', () => {
     else tasks[index] = next
     return commit({ ...snapshot.value, tasks }, owner)
   }
+  function checkMaterials(notice: NoticeItem) {
+    if (!ready.value) return
+    const current = snapshot.value
+    if (!current.tasks.some((task) => task.noticeId === notice.id)) return
+    const tasks = current.tasks.map((task) => reconcileMaterials(task, notice))
+    if (tasks.some((task, i) => task !== current.tasks[i]))
+      commit({ ...current, tasks }, scope.value)
+  }
+
+  function importMaterials(notice: NoticeItem, selected: string[], original?: AgendaTask) {
+    if (!ready.value || !selected.length) return null
+    if (
+      original &&
+      (original.noticeId !== notice.id || original.cancelled || olderMaterials(original, notice))
+    ) {
+      error.value = '原安排已失效或材料版本过旧，请刷新后核对。'
+      return null
+    }
+    const { names } = noticeMaterials(notice)
+    const chosen = new Set(selected.map(materialKey))
+    const items = names.filter((name) => chosen.has(materialKey(name)))
+    if (chosen.size !== items.length) {
+      error.value = '材料已变化，请重新勾选。'
+      return null
+    }
+    const task = original
+      ? reconcileMaterials(original, notice)
+      : { ...newTask(notice), manualOnly: true, deadlines: [], materials: [] }
+    const materials = appendMaterials(task, items)
+    if (!materials) {
+      error.value = '每个事项最多保存 100 份材料，请先整理清单。'
+      return null
+    }
+    const saved = { ...task, materials }
+    if (task.materialProposal?.length) {
+      // A partial import must not dismiss a removal or any unreviewed addition.
+      const base = task.materialBase ?? []
+      const added = missingMaterials(items, base)
+      if (base.length + added.length <= 100) {
+        saved.materialBase = base.concat(added)
+        if (
+          saved.materialBase.length === task.materialProposal.length &&
+          !missingMaterials(task.materialProposal, saved.materialBase).length
+        )
+          saved.materialProposal = undefined
+      }
+    }
+    if (!save(saved, scope.value, original)) return null
+    return { id: task.id, count: materials.length - task.materials.length }
+  }
+
   function addAction(
     session: Session,
     action: Action,
     personalConfirm = false,
     notice?: NoticeItem,
+    selectedMaterials?: string[],
   ): string | null {
     if (!ready.value) return null
     const existing = snapshot.value.tasks.find((item) => item.actionId === action.id)
     if (existing) {
+      if (selectedMaterials) {
+        error.value = '待办已变化，请重新选择目标清单。'
+        return null
+      }
       // Opening a fresh detail may reveal a revision before the next foreground check.
       if (
         session.id !== existing.sessionId ||
@@ -209,6 +271,14 @@ export const useAgenda = defineStore('agenda', () => {
     const materialSource =
       notice?.id === session.noticeId ? notice : settings.noticeCache.get(session.noticeId)
     const task = actionTask(session, action, personalConfirm, materialSource)
+    if (selectedMaterials) {
+      const chosen = new Set(selectedMaterials.map(materialKey))
+      task.materials = task.materials.filter((item) => chosen.has(materialKey(item.text)))
+      if (!chosen.size || task.materials.length !== chosen.size) {
+        error.value = '材料已变化，请重新勾选。'
+        return null
+      }
+    }
     // A previous single-phase task has an unambiguous identity. Preserve its personal fields.
     const old = snapshot.value.tasks.find(
       (item) =>
@@ -228,7 +298,19 @@ export const useAgenda = defineStore('agenda', () => {
         version: action.version,
         autoRemind: false,
       }
-      return save(reconcileAction(migrated, [session]), scope.value, old) ? old.id : null
+      const next = reconcileAction(migrated, [session])
+      if (selectedMaterials) {
+        const materials = appendMaterials(
+          old,
+          task.materials.map((item) => item.text),
+        )
+        if (!materials) {
+          error.value = '每个事项最多保存 100 份材料，请先整理清单。'
+          return null
+        }
+        next.materials = materials
+      }
+      return save(next, scope.value, old) ? old.id : null
     }
     return save(task, scope.value) ? task.id : null
   }
@@ -324,6 +406,8 @@ export const useAgenda = defineStore('agenda', () => {
     update,
     remove,
     commit,
+    checkMaterials,
+    importMaterials,
     addAction,
     refreshActions,
     pendingActions,

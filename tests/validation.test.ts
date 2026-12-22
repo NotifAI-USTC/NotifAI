@@ -17,7 +17,23 @@ import {
   parseNoticeItem,
   parseNoticeListResponse,
   parseSourceListResponse,
+  parseStatsResponse,
 } from '../src/utils/validation.ts'
+
+it('preserves zero public stats but never presents malformed counters as zero activity', () => {
+  const stats = { total: 12, sourceCount: 2, last7DaysDdl: 1, last24hNew: 0, lastCrawlAt: null }
+  assert.deepEqual(parseStatsResponse(stats), stats)
+  for (const change of [
+    { total: undefined },
+    { sourceCount: -1 },
+    { last7DaysDdl: 1.1 },
+    { last24hNew: '0' },
+    { total: Number.MAX_SAFE_INTEGER + 1 },
+    { lastCrawlAt: '2026-02-29T00:00:00Z' },
+  ]) {
+    assert.throws(() => parseStatsResponse({ ...stats, ...change }), DataValidationError)
+  }
+})
 
 function validNotice() {
   return {

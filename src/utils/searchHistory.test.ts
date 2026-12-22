@@ -1,5 +1,10 @@
 import { beforeEach, describe, expect, it } from 'vitest'
-import { clearSearchHistory, loadSearchHistory, recordSearchHistory } from './searchHistory'
+import {
+  clearSearchHistory,
+  deleteSearch,
+  loadSearchHistory,
+  recordSearchHistory,
+} from './searchHistory'
 
 beforeEach(() => {
   window.localStorage.clear()
@@ -29,6 +34,11 @@ describe('searchHistory', () => {
     expect(loadSearchHistory()).toEqual(['ok'])
   })
 
+  it('deletes just one exact search while preserving similar terms and recency', () => {
+    for (const term of ['补考', '考试', '期末考试']) recordSearchHistory(term)
+    deleteSearch('考试')
+    expect(loadSearchHistory()).toEqual(['期末考试', '补考'])
+  })
   it('clears the history', () => {
     recordSearchHistory('选课')
     clearSearchHistory()

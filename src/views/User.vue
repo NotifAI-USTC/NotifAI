@@ -1,16 +1,12 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { mdiCellphone, mdiCloudOutline } from '@mdi/js'
 import { useAccountStore } from '../stores/account'
 import { useUserSettingsStore } from '../stores/userSettings'
-import {
-  getNotificationPermission,
-  requestNotificationPermission,
-  sendNotification,
-} from '../utils/notification'
+import InstallPanel from '../pwa/InstallPanel.vue'
+import PrivacyNotice from '../components/PrivacyNotice.vue'
 import FolderDialog from '../components/FolderDialog.vue'
-import { hapticMedium } from '../utils/haptics'
 import { useSnackbar } from '../composables/useSnackbar'
 import AccountSettingsPanel from '../components/AccountSettingsPanel.vue'
 import RecommendationPreferences from '../components/RecommendationPreferences.vue'
@@ -31,29 +27,12 @@ const FEEDBACK_EMAIL = 'cuijunxi@mail.ustc.edu.cn'
 const showFeedbackPopup = ref(false)
 const showFolderDialog = ref(false)
 const importInput = ref<HTMLInputElement | null>(null)
-const notificationPermission = ref<NotificationPermission | null>(null)
 
 const appearances = [
   { value: 'auto', label: '跟随系统', icon: '$themeAuto' },
   { value: 'light', label: '浅色', icon: '$themeLight' },
   { value: 'dark', label: '深色', icon: '$themeDark' },
 ] as const
-
-const notificationPermissionLabel = computed(() => {
-  if (notificationPermission.value === null) return '当前浏览器不支持网页通知'
-  if (notificationPermission.value === 'granted') {
-    return '仅当前设备已授权；页面打开时提醒订阅来源中即将截止的通知'
-  }
-  if (notificationPermission.value === 'denied') {
-    return '已被浏览器阻止，请在站点设置中修改'
-  }
-  return '尚未授权，不包含后台定时推送'
-})
-
-function refreshNotificationPermission() {
-  notificationPermission.value = getNotificationPermission()
-  store.setNotificationEnabled(notificationPermission.value === 'granted')
-}
 
 function handleImportFile(event: Event) {
   const input = event.target as HTMLInputElement
@@ -72,41 +51,6 @@ function handleImportFile(event: Event) {
   }
   reader.onerror = () => snackbar.showError('读取文件失败')
   reader.readAsText(file)
-}
-
-onMounted(() => {
-  refreshNotificationPermission()
-  window.addEventListener('focus', refreshNotificationPermission)
-})
-
-onBeforeUnmount(() => {
-  window.removeEventListener('focus', refreshNotificationPermission)
-})
-
-async function enableNotifications() {
-  hapticMedium()
-  const permission = await requestNotificationPermission()
-  notificationPermission.value = permission ?? getNotificationPermission()
-  store.setNotificationEnabled(permission === 'granted')
-
-  if (permission === null) {
-    snackbar.showError('无法请求浏览器通知权限')
-  }
-}
-
-function sendTestNotification() {
-  hapticMedium()
-  const notification = sendNotification('NotifAI 测试通知', {
-    body: '当前设备的浏览器通知已可用。',
-    tag: 'notifai-permission-test',
-  })
-
-  if (notification) {
-    snackbar.showSuccess('测试通知已触发')
-  } else {
-    refreshNotificationPermission()
-    snackbar.showError('测试通知发送失败，请检查浏览器权限')
-  }
 }
 
 async function copyFeedbackEmail(): Promise<void> {
@@ -248,42 +192,10 @@ async function restartOnboarding(): Promise<void> {
                 >{{ mode.label }}</v-btn
               >
             </div>
-            <h2 class="group-title">通知设置</h2>
-            <div class="permission d-flex flex-wrap align-center ga-3">
-              <div class="notification-info">
-                <div class="permission-title">
-                  <h3>浏览器通知权限</h3>
-                  <span v-if="notificationPermission === 'granted'" class="text-success">
-                    本设备已授权
-                  </span>
-                  <span v-else-if="notificationPermission === 'denied'" class="text-error">
-                    已阻止
-                  </span>
-                  <span v-else-if="notificationPermission === null">不支持</span>
-                </div>
-                <p class="text-body-medium text-on-surface-variant mt-1">
-                  {{ notificationPermissionLabel }}
-                </p>
-              </div>
-              <v-btn
-                v-if="notificationPermission === 'default'"
-                variant="tonal"
-                color="primary"
-                min-height="44"
-                prepend-icon="$bellPlusOutline"
-                @click="enableNotifications"
-                >授权</v-btn
-              >
-              <v-btn
-                v-else-if="notificationPermission === 'granted'"
-                prepend-icon="$bellRingOutline"
-                variant="tonal"
-                @click="sendTestNotification"
-                >发送测试通知</v-btn
-              >
-            </div>
           </section>
+          <InstallPanel />
           <AlertPreferences variant="flat" class="settings-panel" />
+          <PrivacyNotice />
           <RecommendationPreferences
             v-if="recommendationUserId"
             :key="recommendationUserId"
@@ -497,29 +409,6 @@ async function restartOnboarding(): Promise<void> {
     font-weight: 700;
     border-color: currentColor;
   }
-  .permission {
-    padding-inline: var(--inset);
-    margin-block-start: 8px;
-  }
-  .notification-info {
-    flex: 1 1 14rem;
-  }
-  .permission-title {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px 12px;
-    align-items: baseline;
-  }
-  .permission-title h3 {
-    font-size: 1rem;
-    font-weight: 550;
-  }
-  .permission-title span {
-    font-size: 0.875rem;
-    font-weight: 500;
-    color: var(--muted-ink);
-  }
-
   .settings :deep(.v-list-item-title),
   .settings :deep(.v-list-item-subtitle),
   .settings :deep(.v-card-title),

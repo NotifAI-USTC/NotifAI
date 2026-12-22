@@ -121,8 +121,8 @@ function confirm() {
 <template>
   <details class="text-start my-4 privacy">
     <summary class="font-weight-bold py-3">隐私与账号数据</summary>
-    <p>订阅、屏蔽词、收藏、收藏夹、标签和置顶登录后与云端同步。游客偏好、已读历史、主题和本地提醒保留在本机。搜索历史与通知缓存由此浏览器共享。</p>
-    <p class="my-2">推荐反馈授权后才存入云端。登录用会话 Cookie，不保存密码。导出的数据不含密码和本机记录。</p>
+    <p>导出文件包含云端偏好、推荐反馈、日历订阅、纠错和会话记录，不包含本机待办或搜索历史。下载后请妥善保管。</p>
+    <p class="my-2">注销其他会话会要求其他设备重新登录。如需停止后台推送，请到「通知设置」取消对应设备的订阅。</p>
     <div class="d-flex flex-wrap ga-2 my-3">
       <v-btn color="primary" variant="tonal" :disabled="busy" @click="run('export')">导出账号数据</v-btn>
       <v-btn variant="tonal" :disabled="busy" @click="run('sessions')">查看登录会话</v-btn>
@@ -134,11 +134,16 @@ function confirm() {
       </li>
     </ul>
     <v-divider />
+    <h3 class="text-title-small mt-3">清理本机数据</h3>
+    <p>已读记录按账号保存。搜索历史和通知缓存由本浏览器的所有账号及游客共用，清空后不会删除云端收藏。</p>
     <div class="d-flex flex-wrap ga-2 my-3">
       <v-btn
-        v-for="action in (['read', 'search', 'cache', 'feedback'] as const)" :key="action" variant="text"
-        :disabled="busy || (action === 'feedback' && consent.busy)" @click="pending = action">{{ actions[action][0] }}</v-btn>
+        v-for="action in (['read', 'search', 'cache'] as const)" :key="action" variant="text"
+        :disabled="busy" @click="pending = action">{{ actions[action][0] }}</v-btn>
     </div>
+    <h3 class="text-title-small">管理云端数据</h3>
+    <p>清空推荐反馈会同时关闭此账号在所有设备上的个性化推荐。</p>
+    <v-btn class="my-2" variant="text" :disabled="busy || consent.busy" @click="pending = 'feedback'">清空推荐反馈</v-btn>
     <p>删除前建议先导出数据。请在登录后五分钟内申请删除。</p>
     <p v-if="account.unsynced">请先完成云端同步，再申请删除。</p>
     <v-btn class="my-2" color="error" variant="outlined" :disabled="busy || account.unsynced" @click="run('challenge')">删除本人账号</v-btn>

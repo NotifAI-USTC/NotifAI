@@ -20,17 +20,18 @@ export interface SourceDetail {
   scope: string
   channel: string
   homepage: string
-  available: boolean
   status: string
+  failed: boolean
   generatedAt: string
   alerts: string[]
   delayed: boolean
   partialAnalysis: boolean
   latest: string
+  attempt: string
   success: string
   interval: string
   scheduled: boolean
-  onTime: boolean
+  onTime: boolean | null
   metrics: Record<string, string | number | null>
 }
 
@@ -77,8 +78,8 @@ function coverage(value: unknown) {
   return (ratio * 100).toFixed(1) + '%'
 }
 
-function cadence(seconds: number | null, partner: boolean) {
-  if (!seconds) return partner ? '按供稿更新' : '周期未公布'
+function cadence(seconds: number | null, submission: boolean) {
+  if (!seconds) return submission ? '按供稿更新' : '周期未公布'
   if (seconds % 86400 === 0) return `约每 ${seconds / 86400} 天`
   if (seconds % 3600 === 0) return `约每 ${seconds / 3600} 小时`
   return seconds % 60 === 0 ? `约每 ${seconds / 60} 分钟` : `约每 ${seconds} 秒`
@@ -94,23 +95,22 @@ function parseDetail(value: unknown, generatedAt: string): SourceDetail {
   const total = integer(row.noticeCount)
   const analyzed = integer(row.analyzedCount, 0, total)
   const partner = id.startsWith('partner:')
-  const key = text(row.channel ?? (partner ? 'submission' : 'website'))
-  const channel = channels[key]
-  check(Object.hasOwn(channels, key) && channel)
+  const key = row.channel == null ? '' : text(row.channel)
+  const channel = Object.hasOwn(channels, key) ? channels[key]! : '渠道未知'
   const seconds =
     row.expectedIntervalSeconds == null ? null : integer(row.expectedIntervalSeconds, 1)
   const changed = row.hasUpdates == null ? null : flag(row.hasUpdates)
   const alerts = list(row.alerts, 40, (item) => text(item))
   const delayed = alerts.includes('stale') || alerts.includes('consecutive_failures')
   const freshness = count(row.freshnessSeconds)
-  const checked = integer(row.postersChecked ?? 0)
-  const recognized = integer(row.postersRecognized ?? 0, 0, checked)
+  const checked = count(row.postersChecked)
+  const recognized = count(row.postersRecognized)
+  check(recognized === null || (checked !== null && recognized <= checked))
   const valid = count(row.validSessions)
   const independent = count(row.independentSessions)
   check(independent === null || (valid !== null && independent <= valid))
   const success = row.lastSuccessAt === null ? '' : timestamp(row.lastSuccessAt)
-  const noChange =
-    status === 'ok' && (changed === false || (changed === null && row.validCount === 0))
+  const update = changed === null ? '更新情况未知' : changed ? '有更新' : '暂无新发布'
   return {
     sourceId: id,
     name: text(row.name),
@@ -118,36 +118,36 @@ function parseDetail(value: unknown, generatedAt: string): SourceDetail {
     scope: text(row.scope ?? row.name),
     homepage: normalizeTrustedNoticeUrl(text(row.homepage ?? '', 4096, true)) ?? '',
     channel,
-    available,
+    failed: available && ['failed', 'partial', 'timeout'].includes(status),
     status: !available
       ? '暂无检查记录'
-      : noChange
-        ? '暂无新发布'
+      : status === 'ok'
+        ? `检查成功 · ${update}`
         : Object.hasOwn(healthMessages, status)
           ? healthMessages[status]!
-          : '采集失败',
+          : '检查结果未知',
     generatedAt,
     delayed,
     partialAnalysis: analyzed < total,
     alerts: alerts.map((v) => (Object.hasOwn(healthMessages, v) ? healthMessages[v]! : '待核对')),
     latest: row.latestArticleDate == null ? '' : day(row.latestArticleDate),
+    attempt: row.lastAttemptAt === null ? '' : timestamp(row.lastAttemptAt),
     success,
-    interval: cadence(seconds, partner),
+    interval: cadence(seconds, key === 'submission'),
     scheduled: !!seconds,
-    onTime: !!seconds && freshness !== null && freshness <= seconds && !!success,
+    onTime: seconds && freshness !== null && success ? freshness <= seconds : null,
     metrics: {
       失败类别: row.failureCategory == null ? null : text(row.failureCategory),
       待重试: count(row.retryPending),
       正文可用率: coverage(row.bodyCoverage),
-      图片识别: checked ? `${recognized} / ${checked} 张已识别` : '暂无有效检测记录',
+      图片识别:
+        checked && recognized !== null ? `${recognized} / ${checked} 张已识别` : '暂无有效检测记录',
       分析覆盖率: coverage(row.analysisCoverage),
       在库通知: total,
       已分析: analyzed,
       有效场次: valid,
       独立场次: independent,
       ...(partner && { 本批新增独立场次: count(row.addedSessions) }),
-      最近尝试: row.lastAttemptAt === null ? null : displayTime(timestamp(row.lastAttemptAt)),
-      最近成功: success ? displayTime(success) : null,
       '距上次成功（秒）': freshness,
       有效记录: count(row.validCount),
       丢弃记录: count(row.discardedCount),

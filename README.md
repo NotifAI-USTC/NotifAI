@@ -55,6 +55,14 @@ Vuetify 配置启用 `md3` blueprint 和 MDI SVG 图标。
 
 宽屏可并排核对 AI 摘要、办理事项和通知原文，窄屏依次阅读。详情页侧栏提供待办与问题反馈入口，手机上位于底部。
 
+首页可以收起横幅、切换紧凑列表，选择仅保存在当前浏览器。搜索建议支持上下键、Enter、Esc 和逐条删除。搜索「我收藏过但还没有办理的通知」进入本机收藏与待办联合查询；没有本机记录不表示还没在学校系统办理。置顶、分享可从卡片「更多通知操作」打开。
+
+「每日简报」只统计已加载的关注通知及当前本机待办，不代表全站总量。本周按北京日历的周一至周日排列；同一任务的多个时间在同一天合并展示，取消或待核对的时间不算已确认安排。材料可核对原文后选入个人清单。换设备或清除站点数据前，请注意本机待办不会自动跟随账号迁移。
+
+个人中心可查看安装、更新、隐私与提醒说明。首次联网成功缓存生产版本后可断网打开应用；从未缓存的正文、实时搜索、账号和服务器推送仍需要联网。收到更新提示后先保存编辑再刷新。部署时不要将未知的静态资源地址重写成页面 HTML。
+
+视觉回归：在 Linux、Noto Sans CJK SC、项目锁定的 Chromium 下，使用 `/api` 构建 `dist-e2e`，再执行 `NOTIFAI_VISUAL=1 PLAYWRIGHT_PREVIEW=true pnpm exec playwright test --project=md3 -g 'visual dashboard'`。首次生成或经人工确认接受设计变更时才加 `--update-snapshots`。生产离线检查：`pnpm exec playwright test --config tests/pwa/playwright.config.ts`。
+
 ## 快速开始
 
 使用 Node.js 22 和 Corepack（启用后自动使用 `package.json` 中固定的 pnpm 版本）。

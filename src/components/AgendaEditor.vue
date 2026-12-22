@@ -10,11 +10,14 @@ import {
   exportTasks,
   localMinute,
   newTask,
+  materialKey,
   taskTypes,
   type AgendaTask,
 } from '../utils/agenda'
 import { copyText } from '../utils/share'
 import AppBanner from './AppBanner.vue'
+import AgendaChanges from './AgendaChanges.vue'
+import { verificationLabels } from './detailSchedule'
 
 const emit = defineEmits<{ saved: [task: AgendaTask] }>()
 const agenda = useAgenda()
@@ -82,8 +85,26 @@ watch(
       ])
     if (personal(current) !== personal(saved)) return
     if (current.notifiedAt !== saved.notifiedAt) form.notifiedAt = current.notifiedAt
+    if (current.keptDates !== saved.keptDates) form.keptDates = current.keptDates
+    if (current.reviewLater !== saved.reviewLater) form.reviewLater = current.reviewLater
+    if (
+      current.materialRevision !== saved.materialRevision ||
+      current.materialAnalyzedAt !== saved.materialAnalyzedAt ||
+      JSON.stringify(current.materialBase) !== JSON.stringify(saved.materialBase) ||
+      JSON.stringify(current.materialProposal) !== JSON.stringify(saved.materialProposal)
+    ) {
+      Object.assign(form, {
+        materialBase: current.materialBase,
+        materialProposal: current.materialProposal,
+        materialRevision: current.materialRevision,
+        materialAnalyzedAt: current.materialAnalyzedAt,
+      })
+    }
     if (
       current.version !== saved.version ||
+      current.changeReason !== saved.changeReason ||
+      current.originUrl !== saved.originUrl ||
+      current.location !== saved.location ||
       current.cancelled !== saved.cancelled ||
       JSON.stringify(current.proposed) !== JSON.stringify(saved.proposed)
     ) {
@@ -96,6 +117,8 @@ watch(
         location: current.location,
         originUrl: current.originUrl,
         personalConfirm: current.personalConfirm,
+        keptDates: current.keptDates,
+        reviewLater: current.reviewLater,
       })
     } else if (
       current.personalConfirm !== saved.personalConfirm ||
@@ -113,7 +136,15 @@ function handleMaterialEnter(event: KeyboardEvent) {
   addMaterial()
 }
 function addMaterial() {
-  if (!draft.value || !material.value.trim() || draft.value.materials.length >= 100) return
+  if (!draft.value || !material.value.trim()) return
+  if (
+    draft.value.materials.some((item) => materialKey(item.text) === materialKey(material.value))
+  ) {
+    material.value = ''
+    feedback.value = '材料已在清单中，保留原有进度。'
+    return
+  }
+  if (draft.value.materials.length >= 100) return
   draft.value.materials.push({ text: material.value.trim(), checked: false })
   material.value = ''
 }
@@ -123,12 +154,6 @@ async function copyMaterials() {
     .map((item) => `${item.checked ? '[x]' : '[ ]'} ${item.text}`)
     .join('\n')
   feedback.value = (await copyText(content)) ? '材料清单已复制' : '复制失败，请手动选择材料文字'
-}
-function acceptDates() {
-  if (!draft.value?.proposed) return
-  draft.value.deadlines = draft.value.proposed
-  draft.value.proposed = null
-  draft.value.personalConfirm = false
 }
 function save() {
   const task = draft.value
@@ -190,29 +215,11 @@ function remove() {
         <v-btn type="button" variant="text" icon="$close" aria-label="取消编辑" @click="close" />
       </v-card-title>
       <v-card-text class="editor-body">
-        <AppBanner v-if="draft.cancelled" type="warning" role="status">
-          <strong>{{ draft.changeReason }} · 提醒已停止</strong>
-          <p>{{ draft.source }} · 原安排：{{ dateSummary(draft.deadlines) }}</p>
-          <p v-if="draft.proposed?.length">最新依据：{{ draft.proposed[0].evidence }}</p>
-          <p>个人设置、材料和备注仍保存在本机。</p>
-        </AppBanner>
-        <AppBanner v-else-if="draft.proposed" type="warning" role="status">
-          <strong>{{ draft.source }} · 安排有变</strong>
-          <p class="text-on-surface-variant">原安排：{{ dateSummary(draft.deadlines) }}</p>
-          <p class="font-weight-bold">新日期：{{ dateSummary(draft.proposed) }}</p>
-          <p v-for="point in draft.proposed" :key="point.occurrenceId ?? point.label">
-            {{ point.evidence }} {{ point.reason }}
-          </p>
-          <p>旧日期不再提醒；自动提醒按新时间计算，自定义时间不变。</p>
-          <v-btn
-            v-if="!draft.actionId || draft.proposed.length"
-            type="button"
-            variant="flat"
-            color="primary"
-            class="mt-2"
-            @click="acceptDates"
-            >采用新日期</v-btn
-          >
+        <AppBanner
+          v-if="draft.cancelled || draft.proposed || draft.materialProposal"
+          type="warning"
+        >
+          <AgendaChanges :task="draft" editing @change="Object.assign(draft!, $event)" />
         </AppBanner>
         <AppBanner v-else-if="original?.proposed" type="info" role="status">
           已采用新日期，保存到本机后生效。
@@ -284,11 +291,7 @@ function remove() {
             <p v-if="!point.time">具体时刻未注明</p>
             <p v-if="point.capacityLimited">额满即止。</p>
             <p v-if="point.reason">{{ point.reason }}</p>
-            <p v-if="!point.verification || point.verification === 'legacy'">旧版日期，待核对</p>
-            <p v-else-if="point.verification === 'inferred'">日期来自推断，尚未核验。</p>
-            <p v-else-if="point.verification === 'conflict' || point.verification === 'unknown'">
-              时间待核对，相关提醒暂停。
-            </p>
+            <p>{{ verificationLabels[point.verification ?? 'legacy'] }}</p>
             <details v-if="point.evidence">
               <summary>查看原文依据</summary>
               {{ point.evidence }}

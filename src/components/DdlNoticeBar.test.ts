@@ -110,6 +110,34 @@ describe('首页事项', () => {
     expect(wrapper.get('.ddl-notice-bar').text()).toContain('交表')
   })
 
+  it('已保留和稍后核对的变更不再置顶，仍显示当天安排和新增材料', () => {
+    const task = {
+      ...newTask(),
+      title: '已保留',
+      deadlines: [point],
+      proposed: [{ ...point, date: '2026-12-18' }],
+      keptDates: true,
+    }
+    const wrapper = bar(
+      [],
+      [
+        task,
+        {
+          ...task,
+          id: 'deferred',
+          title: '推迟核对',
+          keptDates: false,
+          reviewLater: true,
+          personalDate: '2026-12-14',
+        },
+        { ...newTask(), title: '申请奖学金', materialProposal: ['推荐信'] },
+      ],
+    )
+    expect(wrapper.text()).not.toMatch(/已保留|时间有变/)
+    expect(wrapper.text()).toContain('推迟核对')
+    expect(wrapper.text()).toContain('个人截止：今天')
+    expect(wrapper.text()).toContain('材料有变')
+  })
   it('个人日期不依赖公开结果；隐藏和完成的任务不占位', () => {
     const task = { ...newTask(), title: '仅本机', personalDate: '2026-12-14' }
     const wrapper = bar(

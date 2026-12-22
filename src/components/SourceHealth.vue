@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { SOURCE_CATALOG_FALLBACK } from '../types/notice'
+import { SOURCE_CATALOG_FALLBACK, type StatsResponse } from '../types/notice'
+import { fetchStats } from '../utils/request'
 import {
   displayTime,
   fetchSourceDetail,
@@ -12,14 +13,30 @@ import ReportIssue from './ReportIssue.vue'
 
 const props = defineProps<{ sourceId?: string }>()
 const { data, error, pending, retry, clear, load } = useResource<SourceDetail[]>()
+const {
+  data: stats,
+  pending: loadingStats,
+  error: statsError,
+  load: loadStats,
+  clear: clearStats,
+  retry: retryStats,
+} = useResource<StatsResponse>()
+
+function refresh() {
+  if (!props.sourceId && !loadingStats.value && (!error.value || statsError.value)) retryStats()
+  retry()
+}
+
 const filter = ref('')
 watch(
   () => props.sourceId,
   (id) => {
     clear()
+    clearStats()
     void load(async (signal) =>
       id ? [await fetchSourceDetail(id, signal)] : fetchSourceHealth(signal),
     )
+    if (!id) void loadStats(fetchStats)
   },
   { immediate: true },
 )
@@ -39,17 +56,21 @@ const fallback = computed(() =>
   ),
 )
 const summary = computed(() => {
-  const groups = new Map<string, { due: number; checked: number }>()
+  const groups = new Map<string, { due: number; checked: number; unknown: number }>()
   for (const row of data.value ?? []) {
     if (!row.scheduled) continue
-    const group = groups.get(row.channel) ?? { due: 0, checked: 0 }
+    const group = groups.get(row.channel) ?? { due: 0, checked: 0, unknown: 0 }
     group.due++
     if (row.onTime) group.checked++
+    if (row.onTime === null) group.unknown++
     groups.set(row.channel, group)
   }
-  return Array.from(groups, ([label, group]) => `${label} ${group.checked}/${group.due}`).join(
-    ' · ',
-  )
+  return Array.from(groups, ([label, group]) => {
+    const known = group.due - group.unknown
+    if (!known) return `${label} ${group.unknown} 个时间未知`
+    const note = group.unknown ? `（另有 ${group.unknown} 个时间未知）` : ''
+    return `${label} ${group.checked}/${known}${note}`
+  }).join(' · ')
 })
 </script>
 
@@ -60,15 +81,52 @@ const summary = computed(() => {
       <v-btn v-if="sourceId" variant="text" :to="{ path: '/discover', query: { mode: 'source' } }"
         >全部来源</v-btn
       >
-      <v-btn variant="text" :loading="pending" :disabled="pending" min-height="44" @click="retry">{{
-        error ? '重试' : '刷新状态'
-      }}</v-btn>
+      <v-btn variant="text" :loading="pending" :disabled="pending" min-height="44" @click="refresh">
+        {{ error ? '重试' : '刷新状态' }}
+      </v-btn>
     </div>
-    <p v-if="data?.length" class="text-body-small">北京时间 · 统计于 {{ data[0]?.generatedAt }}</p>
-    <template v-if="!sourceId">
-      <p v-if="summary" class="text-body-medium">
-        最近一个计划周期内检查成功：{{ summary }}（不含不定期供稿）
+    <div v-if="!sourceId" class="overview">
+      <h3 class="text-title-medium">全站运行概览</h3>
+      <p v-if="loadingStats" role="status">正在读取公开统计…</p>
+      <div v-if="statsError" role="alert">
+        公开统计暂不可用。{{ stats ? '仍展示上次加载的统计。' : '' }}{{ statsError }}
+        <v-btn variant="text" min-height="44" @click="retryStats">重试统计</v-btn>
+      </div>
+      <template v-if="stats">
+        <dl>
+          <div>
+            <dt>在库通知</dt>
+            <dd>{{ stats.total }}</dd>
+          </div>
+          <div>
+            <dt>通知来源</dt>
+            <dd>{{ stats.sourceCount }}</dd>
+          </div>
+          <div>
+            <dt>近 24 小时新增</dt>
+            <dd>{{ stats.last24hNew }}</dd>
+          </div>
+          <div>
+            <dt>未来 7 天截止</dt>
+            <dd>{{ stats.last7DaysDdl }}</dd>
+          </div>
+        </dl>
+        <p>
+          全站最近抓取（北京时间）：
+          <time v-if="stats.lastCrawlAt" :datetime="stats.lastCrawlAt">{{
+            displayTime(stats.lastCrawlAt)
+          }}</time>
+          <span v-else>未知</span>
+        </p>
+      </template>
+    </div>
+    <div v-if="data?.length" class="text-body-medium">
+      <p>来源状态统计于 {{ data[0]?.generatedAt }}（北京时间）</p>
+      <p v-if="!sourceId && summary">
+        最近一个计划周期内检查成功的来源数 / 时间已知的来源数：{{ summary }}
       </p>
+    </div>
+    <template v-if="!sourceId">
       <v-text-field
         :model-value="filter"
         type="search"
@@ -106,9 +164,14 @@ const summary = computed(() => {
           <span>{{ row.channel }} · {{ row.group }}</span>
         </header>
         <p>{{ row.scope }}</p>
+        <p :class="{ 'text-error': row.failed }">
+          <strong>{{ row.status }}</strong>{{ row.delayed ? ' · 更新可能延迟' : '' }}
+        </p>
+        <p v-if="row.failed">本次未能完整抓取，可能漏收新通知。请核对原始发布渠道。</p>
+        <p>更新周期：{{ row.interval }}</p>
         <p>
-          <strong>{{ row.delayed ? '更新可能延迟 · ' : '' }}{{ row.status }}</strong> ·
-          {{ row.interval }}
+          最近尝试：<time v-if="row.attempt" :datetime="row.attempt">{{ displayTime(row.attempt) }}</time>
+          <span v-else>暂无记录</span>
         </p>
         <p>
           最近成功：<time v-if="row.success" :datetime="row.success">{{
@@ -120,25 +183,31 @@ const summary = computed(() => {
           最近文章：<time v-if="row.latest" :datetime="row.latest">{{ row.latest }}</time
           ><span v-else>日期未知</span>
         </p>
-        <p v-if="row.partialAnalysis" class="text-body-medium">部分通知暂缺摘要。</p>
+        <p v-if="row.partialAnalysis" class="text-body-medium">部分通知尚未完成分析。</p>
         <div class="links">
-          <a v-if="row.homepage" :href="row.homepage" target="_blank" rel="noopener noreferrer"
+          <a
+            v-if="row.homepage"
+            :href="row.homepage"
+            :aria-label="`访问官网 · ${row.name}（新窗口）`"
+            target="_blank"
+            rel="noopener noreferrer"
             >访问官网</a
           >
           <span v-else>暂无可核实的官网链接</span>
           <router-link
             v-if="!sourceId"
+            :aria-label="`查看在库通知 · ${row.name}`"
             :to="{ path: '/discover', query: { mode: 'notices', sourceId: row.sourceId } }"
             >查看在库通知</router-link
           >
         </div>
         <details>
-          <summary>维护信息</summary>
+          <summary :aria-label="`维护信息 · ${row.name}`">维护信息</summary>
           <p v-if="row.alerts.length">{{ row.alerts.join(' · ') }}</p>
           <dl>
             <div v-for="(value, label) in row.metrics" :key="label">
               <dt>{{ label }}</dt>
-              <dd>{{ value ?? '—' }}</dd>
+              <dd>{{ value ?? '未知' }}</dd>
             </div>
           </dl>
           <p>
@@ -171,6 +240,21 @@ const summary = computed(() => {
 }
 .heading > :first-child {
   margin-inline-end: auto;
+}
+.overview {
+  padding: 1rem;
+  background: var(--accent-wash);
+  border-radius: var(--panel-radius);
+  line-height: 1.65;
+}
+.overview dl {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
+}
+.overview dd {
+  font-size: 1.375rem;
+}
+.overview p {
+  font-size: 0.875rem;
 }
 article {
   border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));

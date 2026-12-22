@@ -1,6 +1,7 @@
 import type { LocationQuery } from 'vue-router'
 import type { SavedRule } from '../composables/useCampusPreferences'
 import { beijingDay } from '../schedule/api'
+import { shiftLocalDays } from '../utils/date'
 import { resolveAppAssetUrl } from '../utils/appUrl'
 import { check, day, filterText } from './boundary'
 import {
@@ -27,6 +28,14 @@ export function nextWeekday(target: number, today = beijingDay()) {
   const date = calendarDate(today)
   date.setUTCDate(date.getUTCDate() + ((target - date.getUTCDay() + 7) % 7))
   return date.toISOString().slice(0, 10)
+}
+
+export function weekRange(range: string, today = beijingDay()) {
+  const monday = 1 - weekday(today) + (range.startsWith('下') ? 7 : 0)
+  return [
+    shiftLocalDays(today, monday + (range.includes('末') ? 5 : 0))!,
+    shiftLocalDays(today, monday + 6)!,
+  ] as const
 }
 
 export function describe(filters: Filters, sourceName?: string) {

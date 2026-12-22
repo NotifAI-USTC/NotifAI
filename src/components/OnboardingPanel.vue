@@ -93,7 +93,7 @@ function enter(preset?: IdentityPreset) {
   <section class="welcome" aria-labelledby="onboarding-title">
     <header class="onboarding-header">
       <h2 id="onboarding-title">选择身份</h2>
-      <p>优先看与你有关的通知。偏好仅存本机，随时可改。</p>
+      <p>按身份推荐来源和分类，仅存本机，随时可改。</p>
       <v-btn variant="text" color="primary" @click="account.loginDialogOpen = true">
         登录已有账号
       </v-btn>

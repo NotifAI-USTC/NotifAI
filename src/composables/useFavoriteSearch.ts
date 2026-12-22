@@ -1,4 +1,5 @@
-import { computed, onBeforeUnmount, ref, shallowReactive, watch, type Ref } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowReactive, shallowRef, watch, type Ref } from 'vue'
+import { readFavoriteCards, readNoticeDetailCache } from '../utils/noticeFeedCache'
 import type { NoticeItem } from '../types/notice'
 import { useUserSettingsStore } from '../stores/userSettings'
 import { isUrgent } from '../utils/date'
@@ -6,6 +7,63 @@ import { comparePoints, deadlinePoints, type DeadlinePoint } from '../utils/dead
 import { useToday } from './useToday'
 import { loadBatchNotices } from './useBatchNoticeLoader'
 import { FAVORITE_PAGE_SIZE } from './useFavoritePack'
+
+// The personal route must never post a list of IDs or any search text. Read only
+// local public card fields, falling back to offline details in small batches.
+export function useLocalFavoriteCards(ids: Ref<string[]>) {
+  const store = useUserSettingsStore()
+  const cards = shallowRef(new Map<string, NoticeItem>())
+  const loading = ref(false)
+  const revision = ref(0)
+  watch(
+    [ids, revision],
+    async ([requested], _, cleanup) => {
+      let cancelled = false
+      cleanup(() => {
+        cancelled = true
+      })
+      loading.value = true
+      const found = new Map<string, NoticeItem>()
+      for (let i = 0; i < requested.length; i += FAVORITE_PAGE_SIZE) {
+        const chunk = requested.slice(i, i + FAVORITE_PAGE_SIZE)
+        const missing = chunk.filter((id) => {
+          const card = store.getCachedNotice(id)
+          if (!card) return true
+          found.set(id, card)
+          return false
+        })
+        if (!missing.length) continue
+        const cached = await readFavoriteCards(missing)
+        if (cancelled) return
+        const absent = missing.filter((id) => {
+          const card = cached.get(id)
+          if (!card) return true
+          found.set(id, card)
+          return false
+        })
+        for (let j = 0; j < absent.length; j += 5) {
+          await Promise.all(
+            absent.slice(j, j + 5).map(async (id) => {
+              const detail = await readNoticeDetailCache(id)
+              if (detail)
+                found.set(id, {
+                  ...detail.notice,
+                  cleanContent: '',
+                  attachments: [],
+                  analysisDetails: null,
+                })
+            }),
+          )
+          if (cancelled) return
+        }
+      }
+      cards.value = found
+      loading.value = false
+    },
+    { immediate: true },
+  )
+  return { cards, loading, retry: () => revision.value++ }
+}
 
 // Never fetch the whole account on mount or on each keystroke. Explicitly scan
 // up to four pages at a time. Retain only light cards, even on offline fallback.
@@ -114,6 +172,7 @@ export function useFavoriteSearch(ids: Ref<string[]>, notes: Ref<Record<string, 
   return {
     active,
     keyword,
+    query,
     mode,
     matches,
     scanning,

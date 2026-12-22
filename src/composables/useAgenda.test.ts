@@ -14,6 +14,7 @@ import {
   localMinute,
   matchesView,
   newTask,
+  needsReview,
   reminderTime,
 } from '../utils/agenda'
 import { fetchSchedule, type Action, type Session } from '../schedule/api'
@@ -104,7 +105,11 @@ describe('local task lifecycle', () => {
         provide: { [ACCOUNT_STARTUP_READY as symbol]: startup },
         stubs: {
           AgendaEditor: true,
+          VCard: { template: '<div><slot /></div>' },
           VBtn: { template: '<button><slot /></button>' },
+          VList: true,
+          VMenu: true,
+          VListItem: true,
         },
       },
     })
@@ -134,7 +139,7 @@ describe('local task lifecycle', () => {
     })
   })
 
-  it('isolates guest and account snapshots and rejects stale drafts, startup failures and logout writes', () => {
+  it('allows offline guest work only in a resolved guest scope and rejects unverified account access', () => {
     const agenda = useAgenda()
     const account = useAccountStore()
     const settings = useUserSettingsStore()
@@ -142,14 +147,20 @@ describe('local task lifecycle', () => {
     const task = newTask(notice())
     expect(agenda.save(task, guest)).toBe(true)
     account.startupUnavailable = true
+    expect(agenda.scope).toBe(guest)
+    expect(agenda.update(agenda.snapshot.tasks[0], { important: true })).toBe(true)
+    settings.scopeReady = false
     expect(agenda.scope).toBeNull()
-    expect(agenda.save(task, guest)).toBe(false)
-    account.startupUnavailable = false
+    expect(agenda.snapshot.tasks).toEqual([])
+    settings.scopeReady = true
+    expect(agenda.snapshot.tasks[0].important).toBe(true)
     account.user = { id: 'guest', username: null, displayName: 'A' }
     expect(agenda.snapshot.tasks).toEqual([])
     settings.accountId = 'guest'
     expect(agenda.ready).toBe(false)
     account.cloudReady = true
+    expect(agenda.scope).toBeNull()
+    account.startupUnavailable = false
     expect(agenda.save(task, guest)).toBe(false)
     expect(agenda.save({ ...task, notes: '仅账号可读' }, agenda.scope)).toBe(true)
     account.loggingOut = true
@@ -169,6 +180,7 @@ describe('local task lifecycle', () => {
         provide: { [ACCOUNT_STARTUP_READY as symbol]: ref(true) },
         stubs: {
           AgendaEditor: true,
+          VCard: { template: '<div><slot /></div>' },
           VBtn: { template: '<button><slot /></button>' },
           VMenu: { template: '<div><slot /></div>' },
           VList: { template: '<div><slot /></div>' },
@@ -371,6 +383,122 @@ function reminders() {
   )
 }
 describe('personal action revisions', () => {
+  it('imports selected names into the correct task once without replacing personal work or re-opening it', () => {
+    const agenda = useAgenda()
+    const source = notice({
+      revision: 4,
+      analysisDetails: { materials: ['Ａ 表', 'A  表', '证明', '评审表'] },
+    })
+    const id = agenda.addAction(session, registration, false, source, ['证明'])
+    expect(agenda.snapshot.tasks[0].materials).toEqual([{ text: '证明', checked: false }])
+    const completedAt = new Date().toISOString()
+    const personal = {
+      notes: '双面打印',
+      completedAt,
+      hidden: true,
+      important: true,
+      personalDate: day,
+      remindAt: '2026-12-31T13:10',
+      materials: [
+        { text: '证明', checked: true },
+        { text: '手写封面', checked: false },
+      ],
+    }
+    agenda.update(agenda.snapshot.tasks[0], personal)
+    const original = agenda.snapshot.tasks[0]
+    expect(agenda.importMaterials(source, ['证明', 'Ａ 表', 'A 表'], original)).toEqual({
+      id,
+      count: 1,
+    })
+    expect(agenda.importMaterials(source, ['评审表'], original)).toBeNull()
+    expect(agenda.importMaterials(source, ['证明', 'A 表'], agenda.snapshot.tasks[0])).toEqual({
+      id,
+      count: 0,
+    })
+    agenda.reload()
+    expect(agenda.snapshot.tasks[0]).toMatchObject({
+      ...personal,
+      materials: [...personal.materials, { text: 'Ａ 表', checked: false }],
+      deadlines: [{ occurrenceId: registration.id }],
+    })
+    expect(agenda.importMaterials(source, ['证明'])).toMatchObject({ count: 1 })
+    expect(agenda.snapshot.tasks[1]).toMatchObject({
+      manualOnly: true,
+      deadlines: [],
+      materials: [{ text: '证明' }],
+    })
+    expect(agenda.importMaterials(source, ['证明'])).toBeNull()
+  })
+
+  it('does not drop checked items on a new extraction, an incomplete light record or a partial import', async () => {
+    const agenda = useAgenda()
+    const original = notice({ revision: 4, analysisDetails: { materials: ['证明', '申请表'] } })
+    const newer = notice({
+      revision: 5,
+      analysisDetails: { materials: ['申请表', '照片', '推荐信'] },
+    })
+    const task = { ...newTask(original), manualOnly: true, deadlines: [] }
+    task.materials[0].checked = true
+    task.materials.push({ text: '个人封面', checked: false })
+    agenda.save(task, agenda.scope)
+    api.batch.mockResolvedValueOnce({ items: [newer], missing: [] })
+    const wrapper = mountBrief()
+    await flushPromises()
+    expect(wrapper.vm.changed[0].materialProposal).toEqual(['申请表', '照片', '推荐信'])
+    expect(agenda.importMaterials(newer, ['照片'], agenda.snapshot.tasks[0])).toMatchObject({
+      count: 1,
+    })
+    agenda.checkMaterials(original)
+    agenda.checkMaterials(notice({ revision: 6, analysisDetails: { materials: [42] } }))
+    agenda.checkMaterials(
+      notice({ revision: 6, analysisStatus: 'pending', analysisDetails: { materials: [] } }),
+    )
+    await wrapper.vm.refresh()
+    agenda.reload()
+    expect(agenda.snapshot.tasks[0]).toMatchObject({
+      materials: [...task.materials, { text: '照片', checked: false }],
+      materialBase: ['证明', '申请表', '照片'],
+      materialProposal: ['申请表', '照片', '推荐信'],
+    })
+    agenda.checkMaterials(notice({ revision: 6, analysisDetails: { materials: [] } }))
+    expect(agenda.snapshot.tasks[0].materialProposal).toEqual([])
+    expect(agenda.snapshot.tasks[0].materials[0].checked).toBe(true)
+    api.batch.mockResolvedValueOnce({ items: [notice({ revision: 7 })], missing: [] })
+    await wrapper.vm.refresh()
+    expect(wrapper.vm.materialChecks.has(task.id)).toBe(true)
+    expect(agenda.snapshot.tasks[0].materialProposal).toEqual([])
+    agenda.checkMaterials(notice({ revision: 7, analysisDetails: { materials: ['证明'] } }))
+    expect(wrapper.vm.materialChecks.has(task.id)).toBe(false)
+    expect(isTask({ ...task, materialProposal: [false] })).toBe(false)
+    expect(isTask({ ...task, reviewLater: 'yes' })).toBe(false)
+    expect(isTask({ ...task, materialRevision: -1 })).toBe(false)
+  })
+
+  it('acknowledges only this arrangement and never revives a withdrawn alarm', async () => {
+    const agenda = useAgenda()
+    agenda.addAction(session, registration)
+    const moved = { ...registration, version: 2, date: '2027-01-02' }
+    vi.mocked(fetchSchedule).mockResolvedValue([{ ...session, actions: [moved] }])
+    await agenda.refreshActions()
+    const alarm = automaticReminder(agenda.snapshot.tasks[0])
+    agenda.update(agenda.snapshot.tasks[0], { keptDates: true, notes: '已安排' })
+    await agenda.refreshActions()
+    agenda.reload()
+    expect(needsReview(agenda.snapshot.tasks[0])).toBe(false)
+    expect(agenda.snapshot.tasks[0].deadlines[0].date).toBe(day)
+    expect(automaticReminder(agenda.snapshot.tasks[0])).toBe(alarm)
+    vi.mocked(fetchSchedule).mockResolvedValue([
+      { ...session, status: 'withdrawn', actions: [{ ...moved, status: 'withdrawn', version: 3 }] },
+    ])
+    await agenda.refreshActions()
+    expect(needsReview(agenda.snapshot.tasks[0])).toBe(true)
+    expect(agenda.snapshot.tasks[0].changeReason).toBe('原文已撤回')
+    agenda.update(agenda.snapshot.tasks[0], { keptDates: true })
+    await agenda.refreshActions()
+    expect(needsReview(agenda.snapshot.tasks[0])).toBe(false)
+    expect(reminderTime(agenda.snapshot.tasks[0])).toBe('')
+    expect(agenda.snapshot.tasks[0].notes).toBe('已安排')
+  })
   it('exports midnight registration as a deadline, not an interval ending at its own start', () => {
     const agenda = useAgenda()
     const midnight = { ...registration, time: '24:00', endTime: '24:00', endDate: day }

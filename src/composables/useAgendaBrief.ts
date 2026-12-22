@@ -5,7 +5,13 @@ import { comparePoints, deadlinePoints, deadlineUid } from '../utils/deadlines'
 import { shiftLocalDays } from '../utils/date'
 import { beijingDay } from '../schedule/api'
 import { getAgendaChanges } from '../utils/agendaChanges'
-import { activeDates, noticeDates, sameDates } from '../utils/agenda'
+import {
+  activeDates,
+  needsReview,
+  noticeDates,
+  reconcileMaterials,
+  sameDates,
+} from '../utils/agenda'
 import { fetchNotices, fetchNoticesByIds } from '../utils/request'
 import { useAgenda } from './useAgenda'
 
@@ -70,7 +76,28 @@ export function useAgendaBrief() {
           a.key.localeCompare(b.key),
       ),
   )
-  const changed = computed(() => active.value.filter((task) => task.proposed || task.cancelled))
+  const changed = computed(() => active.value.filter(needsReview))
+  // A light batch may carry a new revision but no extraction. Ask for a full
+  // detail check rather than treating absent material data as an empty list.
+  const materialChecks = computed(() => {
+    const notices = new Map(linked.value.map((notice) => [notice.id, notice]))
+    const pending = new Set<string>()
+    for (const task of active.value) {
+      if (!task.noticeId || (!task.materialBase && !task.materials.length)) continue
+      const notice = notices.get(task.noticeId)
+      if (!notice) continue
+      if (
+        (notice.revision != null &&
+          task.materialRevision !== undefined &&
+          notice.revision > task.materialRevision) ||
+        (notice.analysisUpdatedAt &&
+          task.materialAnalyzedAt &&
+          Date.parse(notice.analysisUpdatedAt) > Date.parse(task.materialAnalyzedAt))
+      )
+        pending.add(task.id)
+    }
+    return pending
+  })
   const followed = computed(() => {
     const notices = new Map<string, NoticeItem>()
     const exclusions = settings.blacklistKeywords.map((word) => word.toLocaleLowerCase())
@@ -147,7 +174,7 @@ export function useAgendaBrief() {
       if (ids.has(id)) items.set(id, notice.title)
     }
     for (const task of active.value) {
-      if (task.noticeId && (ids.has(task.noticeId) || task.proposed))
+      if (task.noticeId && (ids.has(task.noticeId) || needsReview(task)))
         items.set(task.noticeId, task.title)
     }
     return [...items].map(([id, title]) => ({ id, title }))
@@ -264,18 +291,13 @@ export function useAgendaBrief() {
       linked.value = [...merged.values()]
       // Merge into the newest snapshot: a foreground reminder or an edit can finish mid-request.
       const current = agenda.snapshot
-      const tasks = current.tasks.map((task) => {
-        if (
-          task.actionId ||
-          task.manualOnly ||
-          !task.noticeId ||
-          task.hidden ||
-          task.completedAt ||
-          !related.has(task.noticeId)
-        )
-          return task
-        const notice = latest.get(task.noticeId)
-        if (!notice) return task
+      const tasks = current.tasks.map((saved) => {
+        const id = saved.noticeId
+        if (!id || saved.hidden || saved.completedAt || !related.has(id)) return saved
+        const notice = latest.get(id)
+        if (!notice) return saved
+        const task = reconcileMaterials(saved, notice)
+        if (task.actionId || task.manualOnly) return task
         const { dates, reliable } = noticeDates(notice)
         const confirmedEmpty =
           notice.analysisStatus === 'completed' &&
@@ -292,7 +314,7 @@ export function useAgendaBrief() {
           missingStages ||
           (!dates.length && !confirmedEmpty && (task.deadlines.length || task.proposed))
         ) {
-          unverified.add(task.noticeId)
+          unverified.add(id)
           return task
         }
         const proposed = sameDates(task.deadlines, dates) ? null : dates
@@ -301,7 +323,13 @@ export function useAgendaBrief() {
           (task.proposed && proposed && sameDates(task.proposed, proposed))
         )
           return task
-        return { ...task, proposed }
+        return {
+          ...task,
+          proposed,
+          keptDates: undefined,
+          reviewLater: undefined,
+          personalConfirm: false,
+        }
       })
       if (agenda.pendingActions.size) warnings.push('部分场次未能核对，相关提醒暂停')
       pendingChecks.value = unverified
@@ -357,6 +385,7 @@ export function useAgendaBrief() {
     refresh,
     due,
     changed,
+    materialChecks,
     news,
     upcoming,
     updates,
