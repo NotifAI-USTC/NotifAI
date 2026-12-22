@@ -10,7 +10,13 @@ import {
   watch,
 } from 'vue'
 import { useTheme } from 'vuetify'
-import { mdiAccountOutline, mdiCalendarCheckOutline, mdiHomeOutline } from '@mdi/js'
+import {
+  mdiAccountOutline,
+  mdiBookmark,
+  mdiBookmarkOutline,
+  mdiCalendarCheckOutline,
+  mdiHomeOutline,
+} from '@mdi/js'
 import { useRouter } from 'vue-router'
 import { ACCOUNT_STARTUP_READY, useUserSettingsStore } from './stores/userSettings'
 import { useAccountStore } from './stores/account'
@@ -18,7 +24,7 @@ import { useWindowSize } from './composables/useWindowSize'
 import { useSnackbar } from './composables/useSnackbar'
 import { useForegroundDdlReminder } from './composables/useForegroundDdlReminder'
 import { useAgendaReminders } from './composables/useAgenda'
-import OnboardingModal from './components/OnboardingModal.vue'
+import OnboardingPanel from './components/OnboardingPanel.vue'
 import AccountLoginDialog from './components/AccountLoginDialog.vue'
 import SsoSignupDialog from './components/SsoSignupDialog.vue'
 import AppBanner from './components/AppBanner.vue'
@@ -201,10 +207,31 @@ const tabs = [
     outline: mdiCalendarCheckOutline,
     label: '待办',
   },
-  { name: 'Favorites', path: '/favorites', icon: '$star', outline: '$starOutline', label: '收藏' },
+  {
+    name: 'Favorites',
+    path: '/favorites',
+    icon: mdiBookmark,
+    outline: mdiBookmarkOutline,
+    label: '收藏',
+  },
   { name: 'User', path: '/user', icon: '$account', outline: mdiAccountOutline, label: '我的' },
 ]
 
+const desktopTabs = [
+  tabs[0]!,
+  {
+    name: 'Discovery',
+    path: '/discover',
+    icon: '$compass',
+    outline: '$compass',
+    label: '校园发现',
+  },
+  ...tabs.slice(1),
+]
+const desktopTab = computed(() =>
+  router.currentRoute.value.name === 'Discovery' ? 'Discovery' : activeTab.value,
+)
+const main = ref<HTMLElement>()
 function getActiveTab(path: string): string | undefined {
   if (path === '/discover') return 'Home'
   if (path === '/user' || path.startsWith('/user/')) return 'User'
@@ -244,44 +271,55 @@ watch(
 
 <template>
   <v-app>
-    <!-- 常驻图文导航不覆盖通知或搜索框。 -->
+    <button class="skip-nav" @click="main?.focus()">跳到主要内容</button>
+    <v-layout-item
+      v-if="!isMobile && !isDetailRoute"
+      :model-value="true"
+      position="top"
+      :order="-10"
+      :size="68"
+      class="site-header"
+    >
+      <header class="masthead-content">
+        <router-link to="/" class="brand" aria-label="NotifAI 首页">
+          <img src="/icons/icon.svg" alt="" width="52" height="52" class="app-logo" />
+          <span>Notif<span>AI</span></span>
+          <small>USTC</small>
+        </router-link>
+        <nav class="app-nav" aria-label="主导航">
+          <router-link
+            v-for="tab in desktopTabs"
+            :key="tab.name"
+            :to="tab.path"
+            :class="{ 'nav-current': desktopTab === tab.name }"
+          >
+            <v-icon :icon="desktopTab === tab.name ? tab.icon : tab.outline" size="20" />
+            {{ tab.label }}
+          </router-link>
+        </nav>
+        <v-btn
+          :icon="store.isDark ? '$themeLight' : '$themeDark'"
+          :aria-label="store.isDark ? '切换至浅色模式' : '切换至深色模式'"
+          variant="text"
+          size="44"
+          :disabled="!store.scopeReady"
+          @click="store.setDarkMode(store.isDark ? 'light' : 'dark')"
+        />
+      </header>
+    </v-layout-item>
     <v-navigation-drawer
-      v-if="!isMobile"
+      v-else-if="!isMobile"
       permanent
-      :width="isDetailRoute ? 56 : 88"
-      :aria-label="isDetailRoute ? '通知操作' : '主导航'"
+      :width="56"
+      aria-label="通知操作"
       class="app-nav"
     >
-      <template v-if="!isDetailRoute" #prepend>
-        <router-link
-          to="/"
-          class="d-flex align-center justify-center py-2"
-          aria-label="NotifAI 首页"
-        >
-          <img src="/icons/icon.svg" alt="" width="48" height="48" class="app-logo" />
-        </router-link>
-        <v-divider class="mx-2" />
-      </template>
-      <!-- 详情页：侧栏改为当前通知的操作按钮 -->
-      <div v-if="isDetailRoute" ref="detailActionTarget" class="detail-rail" />
-      <v-list v-else nav color="primary" class="text-center">
-        <v-list-item
-          v-for="tab in tabs"
-          :key="tab.name"
-          :active="activeTab === tab.name"
-          :aria-current="router.currentRoute.value.path === tab.path ? 'page' : undefined"
-          class="py-3 px-1 mb-2"
-          rounded="lg"
-          @click="router.push(tab.path)"
-        >
-          <v-icon :icon="activeTab === tab.name ? tab.icon : tab.outline" size="24" />
-          <v-list-item-title class="mt-1 text-label-medium">{{ tab.label }}</v-list-item-title>
-        </v-list-item>
-      </v-list>
+      <div ref="detailActionTarget" class="detail-rail" />
     </v-navigation-drawer>
 
     <!-- 主内容区 -->
     <v-main class="app-main">
+      <div ref="main" tabindex="-1" />
       <v-container
         v-if="
           store.scopeReady &&
@@ -326,16 +364,17 @@ watch(
           <component
             :is="Component"
             v-bind="isDetailRoute ? { actionTarget: detailActionTarget } : {}"
-          />
+          >
+            <template #onboarding>
+              <OnboardingPanel v-if="showGuestOverlays && !store.hasOnboarded" />
+            </template>
+          </component>
         </keep-alive>
       </router-view>
     </v-main>
 
     <ForegroundDdlReminder v-if="store.scopeReady && !account.transitioning" />
     <SsoSignupDialog v-if="showSsoSignup" @dismiss="dismissSsoSignup" />
-    <OnboardingModal
-      v-if="showGuestOverlays && router.currentRoute.value.name === 'Home' && !store.hasOnboarded"
-    />
     <AccountLoginDialog
       v-if="showGuestOverlays && !showSsoSignup"
       :sso-error="ssoError"
@@ -346,6 +385,7 @@ watch(
     <v-bottom-navigation
       v-if="isMobile"
       v-model="activeTab"
+      tag="nav"
       class="primary-navigation"
       :grow="!isDetailRoute"
       color="primary"
@@ -420,7 +460,93 @@ watch(
   .app-main .v-app-bar-title {
     font-weight: 650;
   }
-  .app-nav .v-list-item:not(.v-list-item--active),
+  .skip-nav {
+    position: fixed;
+    z-index: 1100;
+    top: 8px;
+    left: 12px;
+    transform: translateY(-160%);
+    color: rgb(var(--v-theme-on-primary));
+    background: rgb(var(--v-theme-primary));
+    border-radius: 10px;
+    padding: 12px 18px;
+  }
+  .skip-nav:focus-visible {
+    transform: none;
+  }
+  .site-header {
+    border-block-end: var(--panel-line);
+    background: rgb(var(--v-theme-surface));
+  }
+  .masthead-content {
+    height: 100%;
+    width: min(100%, var(--page-width));
+    padding-inline: var(--page-gutter);
+    margin-inline: auto;
+    display: flex;
+    align-items: center;
+    gap: clamp(16px, 2.5vw, 40px);
+  }
+  .brand {
+    display: inline-flex;
+    align-items: center;
+    color: inherit;
+    font:
+      800 1.55rem/1 Arial,
+      sans-serif;
+    letter-spacing: -0.055em;
+    text-decoration: none;
+  }
+  .brand img {
+    margin-inline: -10px -4px;
+  }
+  .brand span span {
+    color: rgb(var(--v-theme-primary));
+  }
+  .brand small {
+    margin-inline-start: 9px;
+    font-size: 0.69rem;
+    letter-spacing: 0.09em;
+    color: var(--muted-ink);
+    padding: 5px 7px;
+    background: rgb(var(--v-theme-background));
+    border-radius: 6px;
+  }
+  .site-header .app-nav {
+    flex: 1;
+    display: flex;
+    gap: clamp(2px, 0.5vw, 10px);
+  }
+  .site-header .app-nav a {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    border-radius: 12px;
+    min-height: 44px;
+    padding-inline: clamp(10px, 1.2vw, 19px);
+    text-decoration: none;
+    font-size: 0.94rem;
+    font-weight: 550;
+    color: var(--muted-ink);
+    white-space: nowrap;
+  }
+  .site-header .app-nav a:last-child {
+    margin-inline-start: auto;
+  }
+  .site-header .app-nav a:is(:hover, :focus-visible, .nav-current) {
+    color: rgb(var(--v-theme-primary));
+    background: var(--accent-wash);
+  }
+  .site-header .app-nav .nav-current {
+    font-weight: 750;
+  }
+  .primary-navigation {
+    border-block-start: var(--panel-line);
+    box-shadow: 0 -4px 18px rgba(var(--v-theme-on-surface), 0.035);
+  }
+  .primary-navigation .v-btn--active {
+    font-weight: 750;
+  }
   .primary-navigation .v-btn:not(.v-btn--active),
   .record-links a {
     color: rgb(var(--v-theme-on-surface-variant));

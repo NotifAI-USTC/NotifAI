@@ -97,6 +97,7 @@ function toggleDeadlines() {
 interface CalendarCell {
   dateStr: string
   dayNumber: number
+  weekday: string
   inMonth: boolean
   isToday: boolean
   isSelected: boolean
@@ -334,11 +335,12 @@ const monthGrid = computed<CalendarCell[][]>(() => {
 
   if (viewMode.value === 'week') {
     return [
-      WEEKDAY_LABELS.map((_, i) => {
+      WEEKDAY_LABELS.map((weekday, i) => {
         const dateStr = shiftLocalDays(range.start, i)!
         return {
           dateStr,
           dayNumber: Number(dateStr.slice(-2)),
+          weekday,
           inMonth: true,
           isToday: dateStr === todayStr.value,
           isSelected: dateStr === panelDay.value,
@@ -363,6 +365,7 @@ const monthGrid = computed<CalendarCell[][]>(() => {
     cells.push({
       dateStr,
       dayNumber: date.getDate(),
+      weekday: WEEKDAY_LABELS[index % 7],
       inMonth: date.getMonth() === month && date.getFullYear() === year,
       isToday: dateStr === todayStr.value,
       isSelected: dateStr === panelDay.value,
@@ -404,9 +407,14 @@ const mobileDays = computed(() =>
     ),
 )
 
-function dayAriaLabel(day: CalendarCell): string {
-  return `${formatPublishDate(day.dateStr)}，${day.events.length} 项日程`
+function hasImportantTask(day: CalendarCell) {
+  return day.events.some((event) => event.task?.important)
 }
+function dayAriaLabel(day: CalendarCell): string {
+  const priority = hasImportantTask(day) ? '，含重要事项' : ''
+  return `${formatPublishDate(day.dateStr)}，周${day.weekday}，${day.events.length} 项日程${priority}`
+}
+const calendarHeading = ref<HTMLElement>()
 function moveFocus(e: KeyboardEvent) {
   if (e.altKey || e.metaKey || e.ctrlKey || e.shiftKey || !(e.target instanceof HTMLElement)) return
   const day = e.target.dataset.date
@@ -624,7 +632,8 @@ watch(
 function eventAriaLabel(event: CalendarEvent): string {
   const status = event.cancelled ? '已取消 · ' : event.conflict ? '时间冲突 · ' : ''
   const slot = event.type === 'event' ? `${eventSlot(event)} · ` : ''
-  return `${formatPublishDate(event.start)}${eventLabel(event)}：${status}${slot}${event.name}`
+  const priority = event.task?.important ? '重要 · ' : ''
+  return `${formatPublishDate(event.start)}${eventLabel(event)}：${priority}${status}${slot}${event.name}`
 }
 
 async function loadVisibleRange() {
@@ -757,12 +766,17 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="calendar-page">
-    <v-app-bar color="surface" elevation="0" border="b">
-      <v-app-bar-title><h1 class="calendar-bar-title">通知日历</h1></v-app-bar-title>
-      <v-btn class="me-3" variant="tonal" prepend-icon="$calendarToday" @click="goToToday">
+    <header class="page-heading">
+      <v-app-bar-title class="calendar-title">
+        <h1 class="calendar-bar-title">通知日历</h1>
+      </v-app-bar-title>
+      <span v-if="!loading && !eventsLoading && !loadError && !eventsError" class="range-count">
+        已加载 {{ calendarEvents.length }} 项日程
+      </span>
+      <v-btn color="primary" variant="flat" prepend-icon="$calendarToday" @click="goToToday">
         回到今天
       </v-btn>
-    </v-app-bar>
+    </header>
     <AppBanner v-if="layers.personal && agenda.error" role="alert" type="warning" class="ma-3">
       {{ agenda.error
       }}<template #append><v-btn variant="text" @click="agenda.reload">重新读取</v-btn></template>
@@ -814,9 +828,7 @@ onBeforeUnmount(() => {
       v-if="loadedVisibleRange && lastLoadedRange?.nextCursor"
       class="d-flex ga-2 align-center flex-wrap px-3 py-2"
     >
-      <span role="status"
-        >已加载 {{ notices.length }} / {{ lastLoadedRange.total }} 条通知。</span
-      >
+      <span role="status">已加载 {{ notices.length }} / {{ lastLoadedRange.total }} 条通知。</span>
       <v-btn
         variant="tonal"
         :loading="paging"
@@ -833,8 +845,6 @@ onBeforeUnmount(() => {
     <v-card
       tag="section"
       variant="flat"
-      border
-      rounded="lg"
       class="calendar-wrapper"
       :aria-busy="loading || eventsLoading"
     >
@@ -847,7 +857,9 @@ onBeforeUnmount(() => {
             :title="viewMode === 'week' ? '上一周' : '上一个月'"
             @click="navigate(-1)"
           />
-          <h2 class="header-title" aria-live="polite">{{ visibleLabel }}</h2>
+          <h2 ref="calendarHeading" tabindex="-1" class="header-title" aria-live="polite">
+            {{ visibleLabel }}
+          </h2>
           <v-btn
             icon="$chevronRight"
             variant="text"
@@ -860,11 +872,9 @@ onBeforeUnmount(() => {
           <v-btn-toggle
             :model-value="viewMode"
             mandatory
-            border
-            divided
             rounded="lg"
-            variant="tonal"
-            color="primary"
+            variant="text"
+            color="primary-darken-1"
             role="group"
             aria-label="日历视图切换"
             @update:model-value="switchView($event as 'month' | 'week')"
@@ -890,17 +900,21 @@ onBeforeUnmount(() => {
               v-for="name in visibleLayers"
               :key="name"
               :aria-pressed="layers[name]"
-              :prepend-icon="layers[name] ? '$check' : undefined"
-              :variant="layers[name] ? 'tonal' : 'outlined'"
-              color="on-surface"
+              :class="name"
+              variant="text"
               rounded="lg"
               @click="layers[name] = !layers[name]"
-              >{{ layerLabels[name] }}</v-btn
             >
+              <span class="layer-mark" aria-hidden="true">
+                <v-icon v-if="layers[name]" icon="$check" size="14" />
+              </span>
+              {{ layerLabels[name] }}
+            </v-btn>
           </div>
           <div class="filter-options">
             <v-btn
               :aria-pressed="deadlineOnly"
+              :prepend-icon="deadlineOnly ? '$check' : undefined"
               :variant="deadlineOnly ? 'tonal' : 'text'"
               :color="deadlineOnly ? 'primary-darken-1' : undefined"
               @click="toggleDeadlines"
@@ -908,6 +922,7 @@ onBeforeUnmount(() => {
             >
             <v-btn
               :aria-pressed="subscribedOnly"
+              :prepend-icon="subscribedOnly ? '$check' : undefined"
               :variant="subscribedOnly ? 'tonal' : 'text'"
               :color="subscribedOnly ? 'primary-darken-1' : undefined"
               @click="subscribedOnly = !subscribedOnly"
@@ -933,7 +948,7 @@ onBeforeUnmount(() => {
         <span v-else-if="!showFilters">
           {{ selectedLayers }}{{ layers.deadline && role ? ` · ${role}` : '' }}
         </span>
-        <span v-else-if="layers.personal">公开筛选不会隐藏个人安排。</span>
+        <span v-else-if="layers.personal">公开筛选不影响我的安排</span>
       </div>
       <div
         v-if="!isMobile"
@@ -970,8 +985,15 @@ onBeforeUnmount(() => {
             @keydown.space.self.prevent
             @keyup.space.self.prevent="handleDayClick(cell.dateStr)"
           >
-            <div class="d-flex flex-wrap align-center ga-1 day-label">
-              <span class="day-number">{{ cell.dayNumber }}</span>
+            <div class="day-label">
+              <time :datetime="cell.dateStr" class="day-number">{{ cell.dayNumber }}</time>
+              <v-icon
+                v-if="hasImportantTask(cell)"
+                icon="$star"
+                color="primary"
+                size="16"
+                aria-hidden="true"
+              />
               <small v-if="cell.events.length">{{ cell.events.length }} 项</small>
             </div>
             <button
@@ -979,20 +1001,21 @@ onBeforeUnmount(() => {
               :key="event.uid"
               type="button"
               class="event-chip"
-              :class="[event.type, { mine: event.task }]"
+              :class="[event.type, { mine: event.task, important: event.task?.important }]"
               :aria-label="eventAriaLabel(event)"
-              :title="event.name"
+              :title="`${eventLabel(event)} · ${event.name}`"
               :tabindex="cell.dateStr === focusDay ? 0 : -1"
               @click.stop="openEvent(event)"
             >
               <span v-if="event.cancelled">已取消 · </span
-              ><span v-else-if="event.conflict">冲突 · </span><span v-if="event.task">我的 · </span
+              ><span v-else-if="event.conflict">冲突 · </span
+              ><span v-if="event.task">{{ event.task.important ? '重要' : '我的' }} · </span
               ><span v-if="event.type === 'event'">{{ event.time || '时段待定' }} · </span
               >{{ event.name }}
             </button>
-            <small v-if="cell.events.length > MAX_EVENTS_PER_CELL"
-              >另有 {{ cell.events.length - MAX_EVENTS_PER_CELL }} 项</small
-            >
+            <small v-if="cell.events.length > MAX_EVENTS_PER_CELL" class="more-events">
+              另有 {{ cell.events.length - MAX_EVENTS_PER_CELL }} 项
+            </small>
           </div>
         </div>
       </div>
@@ -1003,14 +1026,17 @@ onBeforeUnmount(() => {
             :variant="day.isSelected ? 'tonal' : 'text'"
             :color="day.isSelected ? 'primary-darken-1' : undefined"
             :aria-current="day.isToday ? 'date' : undefined"
+            :aria-label="`${dayAriaLabel(day)}${day.isToday ? '，今天' : ''}`"
             :aria-pressed="day.isSelected"
             append-icon="$chevronRight"
             rounded="0"
             block
             @click="handleDayClick(day.dateStr)"
           >
-            <time :datetime="day.dateStr">
-              {{ formatPublishDate(day.dateStr) }}{{ day.isToday ? ' · 今天' : '' }}
+            <time :datetime="day.dateStr" class="mobile-date">
+              <span>{{ Number(day.dateStr.slice(5, 7)) }}月</span>
+              <span class="day-number">{{ day.dayNumber }}</span>
+              <span>日 · 周{{ day.weekday }}{{ day.isToday ? ' · 今天' : '' }}</span>
             </time>
             <span class="text-body-small">{{ day.events.length }} 项</span>
           </v-btn>
@@ -1025,11 +1051,12 @@ onBeforeUnmount(() => {
             @click="openEvent(event)"
           >
             <span class="d-block text-body-small text-on-surface-variant">
+              <strong v-if="event.task?.important" class="text-primary">重要 · </strong>
               <strong v-if="event.cancelled" class="text-warning">已取消 · </strong>
               <strong v-else-if="event.conflict" class="text-warning">冲突 · </strong>
               {{ eventLabel(event) }}{{ event.type === 'event' ? ` · ${eventSlot(event)}` : '' }}
             </span>
-            <span class="text-body-medium">{{ event.name }}</span>
+            <span class="mobile-event-title">{{ event.name }}</span>
           </v-list-item>
           <v-btn
             v-if="day.events.length > MAX_EVENTS_PER_CELL"
@@ -1064,23 +1091,25 @@ onBeforeUnmount(() => {
         </div>
       </footer>
     </v-card>
-    <v-progress-linear v-if="dayLoading" indeterminate aria-label="加载当日通知" />
-    <AppBanner v-if="dayError" role="alert" type="warning" class="ma-3">
-      {{ dayError }}
-      <template #append><v-btn variant="text" @click="loadSelectedDay">重试</v-btn></template>
-    </AppBanner>
-    <AppBanner v-if="dayPages?.warning" role="status" type="warning" class="ma-3">{{
-      dayPages.warning
-    }}</AppBanner>
-    <v-card tag="section" variant="flat" border rounded="lg" class="selected-panel">
-      <div class="d-flex flex-wrap align-center justify-space-between ga-2 px-4 py-3">
+    <v-card tag="section" variant="flat" class="selected-panel" :aria-busy="dayLoading">
+      <header class="timeline-header">
         <h2 ref="panel" tabindex="-1" class="panel-title">
+          <v-icon icon="$calendarClock" size="22" color="primary" aria-hidden="true" />
           {{ panelDay ? '当日时间轴' : '本周时间轴' }}
         </h2>
         <v-btn v-if="viewMode === 'week' && panelDay" variant="tonal" @click="selectedDate = null"
           >查看整周</v-btn
         >
-      </div>
+        <v-btn v-if="isMobile" variant="text" @click="calendarHeading?.focus()">返回日历</v-btn>
+      </header>
+      <v-progress-linear v-if="dayLoading" indeterminate aria-label="加载当日通知" />
+      <AppBanner v-if="dayError" role="alert" type="warning" class="ma-3">
+        {{ dayError }}
+        <template #append><v-btn variant="text" @click="loadSelectedDay">重试</v-btn></template>
+      </AppBanner>
+      <AppBanner v-if="dayPages?.warning" role="status" type="warning" class="ma-3">{{
+        dayPages.warning
+      }}</AppBanner>
       <AppBanner v-if="addError" role="alert" type="warning" class="ma-3">{{ addError }}</AppBanner>
       <p
         v-if="!timeline.length && !loading && !eventsLoading && !loadError && !eventsError"
@@ -1114,12 +1143,20 @@ onBeforeUnmount(() => {
         <div v-for="group in day.groups" :key="group.title" class="timeline-group">
           <h4 class="text-label-large text-on-surface-variant">{{ group.title }}</h4>
           <ol class="timeline" role="list">
-            <li v-for="event in group.items" :key="event.uid" class="timeline-item">
+            <li
+              v-for="event in group.items"
+              :key="event.uid"
+              class="timeline-item"
+              :class="[event.type, { mine: event.task }]"
+            >
               <div class="time-slot">
                 <strong v-if="event.time"
                   >{{ eventSlot(event) }}{{ event.point?.before ? '前' : '' }}</strong
                 >
-                <v-chip size="small" label>{{ eventLabel(event) }}</v-chip>
+                <span>{{ eventLabel(event) }}</span>
+                <strong v-if="event.task?.important" class="text-primary">
+                  <v-icon icon="$star" size="16" aria-hidden="true" /> 重要
+                </strong>
               </div>
               <div class="entry">
                 <p v-if="event.cancelled" class="text-warning font-weight-bold">已取消</p>
@@ -1150,9 +1187,7 @@ onBeforeUnmount(() => {
                 <p v-if="event.point?.before && !event.time">
                   {{ event.start }} 前，具体时刻未注明。
                 </p>
-                <p v-else-if="event.type === 'deadline' && !event.time">
-                  具体时刻未注明。
-                </p>
+                <p v-else-if="event.type === 'deadline' && !event.time">具体时刻未注明。</p>
                 <p v-if="event.task" class="font-weight-medium">
                   我的安排{{ event.personalDate ? ' · 个人截止' : ''
                   }}{{ event.reminder ? ' · 个人提醒' : ''
@@ -1238,26 +1273,68 @@ onBeforeUnmount(() => {
 <style scoped>
 @layer notifai-components {
   .calendar-page {
-    max-width: 90rem;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-items: start;
+    gap: 16px;
+    max-width: var(--page-width);
     margin-inline: auto;
-    padding-bottom: 16px;
+    padding: clamp(18px, 3vw, 32px) var(--page-gutter) 32px;
     overflow-wrap: anywhere;
-    --calendar-line: 1px solid rgba(var(--v-theme-on-surface), 0.13);
+    font-variant-numeric: tabular-nums;
+    --calendar-pad: clamp(12px, 1.6vw, 20px);
   }
-  .calendar-bar-title,
-  .header-title,
-  .panel-title {
-    font-size: 1.25rem;
-    font-weight: 600;
-    line-height: 1.35;
+  .calendar-page > * {
+    grid-column: 1 / -1;
+    min-width: 0;
+  }
+  .page-heading,
+  .calendar-header,
+  .timeline-header,
+  .timeline-date,
+  .range-nav,
+  .view-tools,
+  #calendar-filters,
+  .layer-options,
+  .filter-options,
+  .calendar-context,
+  .calendar-export,
+  .time-slot {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .page-heading,
+  .calendar-header,
+  .timeline-header,
+  .calendar-context,
+  .calendar-export,
+  #calendar-filters {
+    justify-content: space-between;
+  }
+  .page-heading .calendar-title {
+    flex: 0 1 auto;
+    margin: 0;
   }
   .calendar-bar-title {
-    font-size: min(1.25rem, 6vw);
+    font-size: var(--page-heading);
+    font-weight: 700;
+    line-height: 1.35;
+    white-space: normal;
+  }
+  .range-count {
+    margin-inline: 8px auto;
+    color: var(--muted-ink);
+    font-size: 0.875rem;
   }
   .calendar-wrapper,
   .selected-panel {
-    margin: 16px;
     container-type: inline-size;
+    border: var(--panel-line);
+    border-radius: var(--panel-radius);
+    box-shadow: var(--panel-shadow);
+    overflow: hidden;
   }
   .calendar-page :deep(.v-btn:not(.v-btn--icon)) {
     min-height: 44px;
@@ -1275,147 +1352,194 @@ onBeforeUnmount(() => {
     min-height: 44px;
   }
   .calendar-header,
-  .range-nav,
-  .view-tools,
-  #calendar-filters,
-  .layer-options,
-  .filter-options,
-  .calendar-context,
-  .calendar-export,
-  .timeline-date {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-  }
-  .calendar-header,
-  #calendar-filters,
-  .calendar-context,
+  .timeline-header,
   .calendar-export {
-    justify-content: space-between;
-    padding: 12px 16px;
+    padding: 12px var(--calendar-pad);
+  }
+  .header-title,
+  .panel-title {
+    font-size: 1.1875rem;
+    font-weight: 650;
+    line-height: 1.4;
+  }
+  .header-title {
+    text-wrap: balance;
+    text-align: center;
   }
   .range-nav {
     flex-wrap: nowrap;
     justify-content: space-between;
     gap: 4px;
   }
-  .header-title {
-    text-align: center;
-    font-variant-numeric: tabular-nums;
-    text-wrap: balance;
-  }
   .view-tools :deep(.v-btn-toggle) {
     height: auto;
-    min-height: 46px;
+    background: rgb(var(--v-theme-background));
   }
   .view-tools :deep(.v-btn-toggle .v-btn) {
     min-width: 3.5rem;
     padding-inline: 8px;
   }
+  .view-tools :deep([aria-pressed='true']) {
+    background: var(--accent-wash);
+    font-weight: 700;
+  }
   #calendar-filters {
-    padding-block: 4px 12px;
-    gap: 12px;
+    padding: 0 var(--calendar-pad) 12px;
+    gap: 4px 12px;
+  }
+  .layer-options,
+  .filter-options {
+    gap: 4px;
+  }
+  .layer-options :deep(.v-btn),
+  .filter-options :deep(.v-btn),
+  .entry :deep(.v-btn) {
+    padding-inline: 10px;
+  }
+  .layer-mark {
+    display: inline-grid;
+    place-items: center;
+    width: 17px;
+    height: 17px;
+    margin-inline-end: 7px;
+    border: 1px solid currentColor;
+    border-radius: 5px;
+  }
+  .layer-options [aria-pressed='true'] .layer-mark {
+    background: var(--marker);
+    color: rgb(var(--v-theme-surface));
+    border-color: var(--marker);
+  }
+  .event {
+    --marker: rgb(var(--v-theme-primary));
+  }
+  .deadline {
+    --marker: rgb(var(--v-theme-warning));
+  }
+  .publish {
+    --marker: rgb(var(--v-theme-on-surface-variant));
+  }
+  .personal,
+  .mine {
+    --marker: rgb(var(--v-theme-secondary));
   }
   .filter-options {
-    flex: 1 1 24rem;
+    flex: 1 1 21rem;
     justify-content: end;
   }
   .role-filter {
-    flex: 0 1 13rem;
+    flex: 1 1 10rem;
+    max-width: 15rem;
     min-width: 0;
   }
   .calendar-context {
-    padding-top: 0;
+    padding: 0 var(--calendar-pad) 12px;
     gap: 4px 12px;
   }
   .grid-row {
     display: grid;
     grid-template-columns: repeat(7, minmax(0, 1fr));
-  }
-  .grid-head,
-  .timeline-date {
-    background: rgba(var(--v-theme-on-surface), 0.045);
-    border-block-start: var(--calendar-line);
-    padding-block: 8px;
+    border-block-start: var(--panel-line);
   }
   .grid-head {
-    color: rgb(var(--v-theme-on-surface-variant));
-    font-size: 0.875rem;
+    padding-block: 9px;
+    background: rgb(var(--v-theme-background));
+    color: var(--muted-ink);
+    font-size: 0.8125rem;
+    font-weight: 600;
     text-align: center;
   }
   .grid-day {
-    min-height: 76px;
-    border-block-start: var(--calendar-line);
-    padding: 5px;
+    min-height: 5.25rem;
+    padding: 6px;
     cursor: pointer;
-    font-variant-numeric: tabular-nums;
   }
   .grid-day + .grid-day {
-    border-inline-start: var(--calendar-line);
+    border-inline-start: var(--panel-line);
   }
   .grid-day.outside {
-    background: rgba(var(--v-theme-on-surface), 0.035);
-    color: rgb(var(--v-theme-on-surface-variant));
+    color: var(--muted-ink);
+    background: rgba(var(--v-theme-on-surface), 0.025);
   }
   .grid-day.selected {
-    background: rgba(var(--v-theme-primary), 0.06);
+    background: var(--accent-wash);
     box-shadow: inset 0 0 0 2px rgb(var(--v-theme-primary));
   }
   .grid-day small {
     font-size: 0.75rem;
-    color: rgb(var(--v-theme-on-surface-variant));
-    padding-inline: 4px;
+    color: var(--muted-ink);
   }
-  .day-label {
-    justify-content: space-between;
+  .day-label,
+  .mobile-date {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+  .day-label small {
+    margin-inline-start: auto;
   }
   .day-number {
     display: grid;
     place-content: center;
-    min-width: 1.875rem;
-    min-height: 1.875rem;
-    width: fit-content;
+    min-width: 2rem;
+    min-height: 2rem;
+    font-size: 1.125rem;
+    font-weight: 650;
+  }
+  .outside .day-number {
     font-size: 0.9375rem;
-    font-weight: 500;
+    font-weight: 400;
   }
   [aria-current='date'] .day-number {
     background: rgb(var(--v-theme-primary));
     color: rgb(var(--v-theme-on-primary));
-    border-radius: 999px;
+    border-radius: 50%;
   }
   .grid-day .event-chip {
+    display: block;
+    position: relative;
     width: 100%;
-    min-height: 44px;
+    min-height: 28px;
+    padding: 3px 3px 3px 10px;
     text-align: start;
-    border: 0;
-    padding: 4px 8px;
-    margin-top: 4px;
-    font-size: 0.875rem;
-    border-radius: 6px;
-    background: rgba(var(--v-theme-on-surface), 0.06);
+    font-size: 0.8125rem;
+    line-height: 1.5;
+    border-radius: 4px;
     color: rgb(var(--v-theme-on-surface));
     white-space: nowrap;
     text-overflow: ellipsis;
     overflow: hidden;
     cursor: pointer;
   }
-  .grid-day .event-chip.deadline {
-    font-weight: 600;
-    border-inline-start: 3px solid rgb(var(--v-theme-on-surface-variant));
+  .grid-day .event-chip::before {
+    content: '';
+    position: absolute;
+    inset: 25% auto 25% 1px;
+    width: 3px;
+    border-radius: 2px;
+    background: var(--marker);
   }
-  .grid-day .event-chip.mine,
-  .week-agenda__day .event-chip.mine {
-    border-inline-start: 3px solid rgb(var(--v-theme-primary));
+  .grid-day .event-chip.publish {
+    color: var(--muted-ink);
   }
-  .week-agenda__day,
-  .week-agenda__day .event-chip + .event-chip {
-    border-block-start: var(--calendar-line);
+  .grid-day .event-chip.important {
+    font-weight: 700;
+    color: rgb(var(--v-theme-primary-darken-1));
+  }
+  .more-events {
+    display: block;
+    padding: 3px 6px;
+  }
+  .week-agenda__day {
+    border-block-start: var(--panel-line);
+    padding-block-end: 4px;
   }
   .day-heading {
-    font-size: 1rem;
+    font-size: 0.9375rem;
     font-weight: 600;
     text-align: start;
+    background: rgba(var(--v-theme-on-surface), 0.025);
   }
   .day-heading :deep(.v-btn__content) {
     display: flex;
@@ -1424,10 +1548,23 @@ onBeforeUnmount(() => {
     gap: 4px 8px;
     width: 100%;
   }
+  .mobile-date {
+    gap: 2px;
+  }
   .week-agenda__day .event-chip {
     min-height: 44px;
     color: rgb(var(--v-theme-on-surface));
     white-space: normal;
+    padding-inline: var(--calendar-pad);
+  }
+  .week-agenda__day .event-chip :deep(.v-list-item__content) {
+    border-inline-start: 3px solid var(--marker);
+    padding-inline-start: 12px;
+  }
+  .mobile-event-title {
+    font-size: 0.9375rem;
+    line-height: 1.55;
+    font-weight: 550;
   }
   .grid-day:focus-visible,
   .calendar-page button:focus-visible {
@@ -1437,59 +1574,54 @@ onBeforeUnmount(() => {
   .calendar-page :is(button, a, [tabindex]) {
     scroll-margin-block: 96px;
   }
+  .timeline-header {
+    min-height: 68px;
+  }
   .timeline-date {
-    padding-inline: 16px;
+    padding: 12px var(--calendar-pad);
+    background: var(--accent-wash);
+    color: rgb(var(--v-theme-primary-darken-1));
     gap: 4px 12px;
+    justify-content: space-between;
   }
   .empty-day {
-    padding: 20px 16px;
+    padding: 28px var(--calendar-pad);
     font-size: 0.875rem;
-    color: rgb(var(--v-theme-on-surface-variant));
+    color: var(--muted-ink);
   }
   .timeline-group {
-    padding: 16px;
+    padding: 16px var(--calendar-pad) 4px;
   }
-  .timeline-group + .timeline-group {
-    border-top: var(--calendar-line);
+  .timeline-group + .timeline-group,
+  .timeline-item + .timeline-item {
+    border-block-start: var(--panel-line);
   }
   .timeline {
     list-style: none;
     padding: 0;
   }
   .timeline-item {
-    position: relative;
-    display: grid;
-    grid-template-columns: 10rem minmax(0, 1fr);
-    gap: 4px 16px;
-    padding: 12px 0 12px 20px;
-    margin-inline-start: 4px;
-    border-inline-start: var(--calendar-line);
-  }
-  .timeline-item::before {
-    content: '';
-    position: absolute;
-    top: 22px;
-    inset-inline-start: -5px;
-    width: 9px;
-    height: 9px;
-    background: rgb(var(--v-theme-on-surface-variant));
-    border-radius: 50%;
+    padding-block: 12px 16px;
   }
   .time-slot {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px 8px;
-    align-content: flex-start;
-    align-items: center;
-    font-variant-numeric: tabular-nums;
-    padding-block-start: 2px;
+    color: var(--marker);
+    font-size: 0.875rem;
+    font-weight: 600;
+  }
+  .time-slot::before {
+    content: '';
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: currentColor;
   }
   .time-slot strong {
-    flex-basis: 100%;
+    font-size: 1rem;
   }
   .entry-title {
     font-size: 1rem;
-    font-weight: 600;
+    line-height: 1.55;
+    font-weight: 650;
     text-align: start;
     justify-content: start;
   }
@@ -1498,23 +1630,42 @@ onBeforeUnmount(() => {
     overflow-wrap: anywhere;
   }
   .entry p {
-    color: rgb(var(--v-theme-on-surface-variant));
+    color: var(--muted-ink);
     font-size: 0.875rem;
+    line-height: 1.6;
     margin-block-start: 4px;
   }
   @media (hover: hover) {
     .grid-day:not(.selected):hover,
     .grid-day .event-chip:hover {
-      background: rgba(var(--v-theme-on-surface), 0.1);
+      background: rgba(var(--v-theme-primary), 0.08);
     }
     .entry-title:hover {
       text-decoration: underline;
     }
   }
-  @media (max-width: 600px) {
-    .calendar-wrapper,
+  @media (any-pointer: coarse) {
+    .grid-day .event-chip {
+      min-height: 44px;
+    }
+  }
+  @media (min-width: 960px) {
+    .calendar-page {
+      grid-template-columns: minmax(0, 1fr) minmax(19rem, 31%);
+      gap: 20px;
+    }
+    .calendar-wrapper {
+      grid-column: 1;
+    }
     .selected-panel {
-      margin: 12px 8px;
+      grid-column: 2;
+      position: sticky;
+      top: 84px;
+    }
+  }
+  @media (max-width: 520px) {
+    .range-count {
+      display: none;
     }
   }
   @container (max-width: 42rem) {
@@ -1528,22 +1679,22 @@ onBeforeUnmount(() => {
       justify-content: start;
     }
     .role-filter {
-      flex: 1 1 11rem;
+      max-width: none;
     }
   }
   @container (max-width: 30rem) {
     .layer-options {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .layer-options :deep(.v-btn) {
+      justify-content: start;
     }
     .view-tools :deep(.v-btn-toggle .v-btn) {
       min-width: max(44px, 2rem);
     }
-    .timeline-item {
-      grid-template-columns: minmax(0, 1fr);
-    }
-    .time-slot strong {
-      flex-basis: auto;
+    .header-title {
+      font-size: 1.0625rem;
     }
   }
 }

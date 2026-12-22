@@ -162,12 +162,7 @@ test('persists a favorite and supports calendar and theme workflows', async ({ p
 })
 
 test('reopens onboarding from the user center', async ({ page }) => {
-  const desktopNavigation = page.locator('.v-navigation-drawer')
-  if (await desktopNavigation.isVisible()) {
-    await desktopNavigation.getByRole('listitem').filter({ hasText: '我的' }).click()
-  } else {
-    await page.getByText('我的', { exact: true }).click()
-  }
+  await page.getByRole('navigation', { name: '主导航' }).getByRole('link', { name: '我的' }).click()
   await expect(page.locator('.v-app-bar-title', { hasText: '个人中心' })).toBeVisible()
 
   await page.getByText('重新进行入门引导', { exact: true }).click()

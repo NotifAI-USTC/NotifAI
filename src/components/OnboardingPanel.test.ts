@@ -6,18 +6,15 @@ import { useUserSettingsStore } from '../stores/userSettings'
 import { useCampusPreferences } from '../composables/useCampusPreferences'
 import { resetSourceCatalogStateForTests } from '../composables/useSourceCatalog'
 import { clearSourceCatalogCache } from '../utils/sourceCatalogCache'
-import OnboardingModal from './OnboardingModal.vue'
+import OnboardingPanel from './OnboardingPanel.vue'
 
 const fetchSources = vi.hoisted(() => vi.fn())
 vi.mock('../utils/request', () => ({ fetchSources }))
 const slot = { template: '<div><slot /></div>' }
-function modal() {
-  return shallowMount(OnboardingModal, {
+function panel() {
+  return shallowMount(OnboardingPanel, {
     global: {
       stubs: {
-        VDialog: { name: 'VDialog', ...slot },
-        VCard: slot,
-        VCardText: slot,
         AppBanner: slot,
         VBtn: { template: '<button><slot /></button>' },
       },
@@ -28,7 +25,7 @@ function button(wrapper: VueWrapper, text: string) {
   return wrapper.findAll('button').find((item) => item.text().includes(text))!
 }
 
-describe('OnboardingModal', () => {
+describe('OnboardingPanel', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     fetchSources.mockReset().mockResolvedValue([
@@ -42,7 +39,7 @@ describe('OnboardingModal', () => {
     window.localStorage.clear()
   })
   it('一次选择后进入首页，按稳定来源 ID 采用新名称，保留分类和新旧身份', async () => {
-    const wrapper = modal()
+    const wrapper = panel()
     await flushPromises()
     await button(wrapper, '本科生').trigger('click')
     const store = useUserSettingsStore()
@@ -57,7 +54,7 @@ describe('OnboardingModal', () => {
     fetchSources.mockRejectedValueOnce(new Error('来源请求超时'))
     const store = useUserSettingsStore()
     store.addKeyword('宣讲会')
-    const wrapper = modal()
+    const wrapper = panel()
     await flushPromises()
     expect(wrapper.text()).toContain('已展示内置来源')
     await button(wrapper, '重试加载来源列表').trigger('click')
@@ -73,7 +70,7 @@ describe('OnboardingModal', () => {
   it('目录仍在请求中时可立即使用内置来源，后台请求不会覆盖手选结果', async () => {
     const { promise, resolve: finish } = Promise.withResolvers<unknown[]>()
     fetchSources.mockReturnValue(promise)
-    const wrapper = modal()
+    const wrapper = panel()
     await flushPromises()
     await button(wrapper, '研究生').trigger('click')
     const store = useUserSettingsStore()

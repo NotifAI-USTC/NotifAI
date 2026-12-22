@@ -44,10 +44,7 @@ function pausedResponse() {
 const switchControl = (page: Page) => page.getByRole('switch', { name: '个性化通知推荐' })
 
 function tab(page: Page, name: '首页' | '我的') {
-  return page
-    .locator('.app-nav .v-list-item')
-    .filter({ hasText: name })
-    .or(page.locator('.v-bottom-navigation').getByRole('link', { name, exact: true }))
+  return page.getByRole('navigation', { name: '主导航' }).getByRole('link', { name, exact: true })
 }
 
 async function installAccount(
@@ -674,7 +671,7 @@ test('replaces the page navigation with notice actions on the detail page', asyn
   const share = actions.getByRole('button', { name: '分享通知', exact: true })
   await expect(positive).toBeVisible()
   await expect(actions.getByRole('button')).toHaveCount(7)
-  await expect(page.locator('.app-nav .v-list-item, .v-bottom-navigation a')).toHaveCount(0)
+  await expect(page.getByRole('navigation', { name: '主导航' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: '分享通知', exact: true })).toHaveCount(1)
 
   const [up, down, pinned, starred, shared] = await Promise.all(

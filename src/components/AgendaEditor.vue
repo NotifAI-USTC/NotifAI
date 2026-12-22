@@ -26,6 +26,9 @@ const draft = ref<AgendaTask>()
 const material = ref('')
 const feedback = ref('')
 const confirmDelete = ref(false)
+const titleField = ref<{ focus: () => void }>()
+const reminderField = ref<{ focus: () => void }>()
+const autoTime = computed(() => (draft.value ? automaticReminder(draft.value) : ''))
 const canConfirm = computed(() => {
   const task = draft.value
   if (!task || task.cancelled || task.proposed || !task.deadlines.length) return false
@@ -104,6 +107,11 @@ watch(
 )
 defineExpose({ edit, close })
 
+function handleMaterialEnter(event: KeyboardEvent) {
+  if (event.isComposing) return
+  event.preventDefault()
+  addMaterial()
+}
 function addMaterial() {
   if (!draft.value || !material.value.trim() || draft.value.materials.length >= 100) return
   draft.value.materials.push({ text: material.value.trim(), checked: false })
@@ -127,6 +135,7 @@ function save() {
   if (!task || !agenda.ready || owner !== agenda.scope) return
   if (!task.title.trim()) {
     feedback.value = '请填写事项名称'
+    titleField.value?.focus()
     return
   }
   if (material.value.trim()) {
@@ -142,6 +151,7 @@ function save() {
     task.remindAt < localMinute(new Date())
   ) {
     feedback.value = '请选择当前或未来的提醒时间'
+    reminderField.value?.focus()
     return
   }
   if (agenda.save(task, owner, original.value)) {
@@ -163,17 +173,23 @@ function remove() {
   <v-dialog
     v-model="open"
     scrollable
-    max-width="640"
+    max-width="680"
     :aria-labelledby="dialogId"
     @after-leave="!open && close()"
   >
-    <v-card v-if="draft" class="task-form" tag="form" autocomplete="off" @submit.prevent="save">
-      <v-card-title class="d-flex align-center">
-        <h2 :id="dialogId" class="text-title-large">{{ original ? '编辑事项' : '新建事项' }}</h2>
-        <v-spacer />
+    <v-card
+      v-if="draft"
+      class="task-form"
+      tag="form"
+      :aria-labelledby="dialogId"
+      autocomplete="off"
+      @submit.prevent="save"
+    >
+      <v-card-title class="editor-header">
+        <h2 :id="dialogId">{{ original ? '编辑事项' : '新建事项' }}</h2>
         <v-btn type="button" variant="text" icon="$close" aria-label="取消编辑" @click="close" />
       </v-card-title>
-      <v-card-text class="d-flex flex-column ga-4">
+      <v-card-text class="editor-body">
         <AppBanner v-if="draft.cancelled" type="warning" role="status">
           <strong>{{ draft.changeReason }} · 提醒已停止</strong>
           <p>{{ draft.source }} · 原安排：{{ dateSummary(draft.deadlines) }}</p>
@@ -182,8 +198,8 @@ function remove() {
         </AppBanner>
         <AppBanner v-else-if="draft.proposed" type="warning" role="status">
           <strong>{{ draft.source }} · 安排有变</strong>
-          <p>原安排：{{ dateSummary(draft.deadlines) }}</p>
-          <p>新日期：{{ dateSummary(draft.proposed) }}</p>
+          <p class="text-on-surface-variant">原安排：{{ dateSummary(draft.deadlines) }}</p>
+          <p class="font-weight-bold">新日期：{{ dateSummary(draft.proposed) }}</p>
           <p v-for="point in draft.proposed" :key="point.occurrenceId ?? point.label">
             {{ point.evidence }} {{ point.reason }}
           </p>
@@ -191,38 +207,55 @@ function remove() {
           <v-btn
             v-if="!draft.actionId || draft.proposed.length"
             type="button"
-            variant="tonal"
+            variant="flat"
+            color="primary"
+            class="mt-2"
             @click="acceptDates"
             >采用新日期</v-btn
           >
         </AppBanner>
-        <v-text-field
-          v-model="draft.title"
-          required
-          label="事项名称"
-          maxlength="800"
-          hide-details="auto"
-        />
-        <div class="d-flex flex-wrap align-center ga-3">
-          <v-select
-            v-model="draft.type"
-            class="task-type"
-            label="事项类型"
-            :items="taskTypes"
-            hide-details
+        <AppBanner v-else-if="original?.proposed" type="info" role="status">
+          已采用新日期，保存到本机后生效。
+        </AppBanner>
+        <div class="identity-fields">
+          <v-text-field
+            ref="titleField"
+            v-model="draft.title"
+            required
+            label="事项名称"
+            variant="outlined"
+            maxlength="800"
+            hide-details="auto"
           />
-          <v-checkbox v-model="draft.important" label="重要" hide-details />
-          <v-checkbox
-            :model-value="!!draft.completedAt"
-            label="已完成"
-            hide-details
-            @update:model-value="draft.completedAt = $event ? new Date().toISOString() : null"
-          />
+          <div class="task-options">
+            <v-select
+              v-model="draft.type"
+              class="task-type"
+              label="事项类型"
+              :items="taskTypes"
+              variant="outlined"
+              density="comfortable"
+              hide-details
+            />
+            <v-checkbox v-model="draft.important" label="重要" hide-details />
+            <v-checkbox
+              :model-value="!!draft.completedAt"
+              label="已完成"
+              hide-details
+              @update:model-value="draft.completedAt = $event ? new Date().toISOString() : null"
+            />
+          </div>
         </div>
-        <section v-if="draft.noticeId" aria-label="通知信息">
-          <h3 class="text-title-medium">{{ draft.source }} · 通知安排</h3>
+        <section v-if="draft.noticeId" class="notice-info" aria-label="通知信息">
+          <h3>
+            <v-icon icon="$fileDocumentOutline" size="20" aria-hidden="true" />
+            {{ draft.source }} · 通知安排
+          </h3>
           <p v-if="draft.location">{{ draft.location }}</p>
-          <p v-if="draft.version">原文版本 {{ draft.version }} · 时间均为北京时间</p>
+          <p class="field-note">
+            <template v-if="draft.version">原文版本 {{ draft.version }} · </template
+            >时间均为北京时间
+          </p>
           <v-btn
             v-if="draft.originUrl"
             :href="draft.originUrl"
@@ -268,59 +301,97 @@ function remove() {
             label="我已核对原文，确认以上日期（仅用于本机，不开启自动提醒）"
           />
         </section>
-        <v-text-field
-          v-model="draft.personalDate"
-          type="date"
-          label="个人截止（可选）"
-          min="2000-01-01"
-          max="2100-12-31"
-          hide-details="auto"
-        />
-        <section v-if="draft.actionId && !draft.cancelled" aria-label="自动提醒">
-          <template v-if="activeDates(draft).length && !draft.personalConfirm">
-            <v-checkbox v-model="draft.autoRemind" label="跟随原文时间自动提醒" hide-details />
-            <p v-if="automaticReminder(draft)" class="text-body-small">
-              {{
-                draft.actionKind === 'event' && activeDates(draft)[0]?.time
-                  ? '开场前 1 小时'
-                  : '提前 1 天（无时刻时按前一天北京时间 09:00 提醒）'
-              }}：
-              {{
-                automaticReminder(draft).replace('T', ' ')
-              }}（本地时间）。填写自定义时间将替代自动提醒。
+        <fieldset class="editor-group">
+          <legend>
+            <v-icon icon="$calendarToday" size="20" aria-hidden="true" />
+            个人截止
+          </legend>
+          <p class="field-note" :id="`${dialogId}-date`">
+            用于安排自己的完成日期，不会修改通知时间，也不会单独触发提醒。
+          </p>
+          <v-text-field
+            v-model="draft.personalDate"
+            type="date"
+            label="个人截止（可选）"
+            :aria-describedby="`${dialogId}-date`"
+            variant="outlined"
+            min="2000-01-01"
+            max="2100-12-31"
+            hide-details="auto"
+          />
+        </fieldset>
+        <fieldset class="editor-group">
+          <legend>
+            <v-icon icon="$bellRingOutline" size="20" aria-hidden="true" />
+            本机提醒
+          </legend>
+          <p class="field-note" :id="`${dialogId}-reminder`">
+            提醒按本地时间设置，稍后处理优先于自定义提醒。
+            <template v-if="draft.actionId && !draft.cancelled">
+              填写自定义时间将替代自动提醒。
+            </template>
+          </p>
+          <section v-if="draft.actionId && !draft.cancelled" aria-label="自动提醒">
+            <template v-if="activeDates(draft).length && !draft.personalConfirm">
+              <v-checkbox v-model="draft.autoRemind" label="跟随原文时间自动提醒" hide-details />
+              <p v-if="autoTime" class="field-note">
+                {{
+                  draft.actionKind === 'event' && activeDates(draft)[0]?.time
+                    ? '开场前 1 小时'
+                    : '提前 1 天（无时刻时按前一天北京时间 09:00 提醒）'
+                }}：<strong>{{ autoTime.replace('T', ' ') }}</strong
+                >（本地时间）
+              </p>
+            </template>
+            <p v-else-if="!activeDates(draft).length" class="text-warning">
+              日期未核实，相关提醒已暂停。
             </p>
-          </template>
-          <p v-else-if="!activeDates(draft).length">日期未核实，相关提醒已暂停。</p>
-        </section>
-        <v-text-field
-          v-model="draft.remindAt"
-          type="datetime-local"
-          label="自定义提醒（本地时间）"
-          min="2000-01-01T00:00"
-          max="2100-12-31T23:59"
-          hide-details="auto"
-          :disabled="draft.cancelled"
-        />
-        <v-text-field
-          v-model="draft.snoozedUntil"
-          type="datetime-local"
-          label="稍后处理至（优先于提醒）"
-          :disabled="draft.cancelled"
-          min="2000-01-01T00:00"
-          max="2100-12-31T23:59"
-          hide-details="auto"
-        />
-        <AppBanner v-if="lateReminder(draft)" type="warning" role="status">
-          个人提醒不早于{{
-            draft.actionKind === 'event' ? '开场' : '截止'
-          }}时间，请调整。原值会保留。
-        </AppBanner>
-        <p class="text-body-small">
-          只保存在本设备，网页打开时检查提醒，没有通知权限时仍有页内提示；完成或隐藏后暂停。
-        </p>
-        <section aria-label="材料清单">
+          </section>
+          <div class="reminder-fields">
+            <v-text-field
+              ref="reminderField"
+              v-model="draft.remindAt"
+              type="datetime-local"
+              label="自定义提醒（本地时间）"
+              :aria-describedby="`${dialogId}-reminder`"
+              variant="outlined"
+              min="2000-01-01T00:00"
+              max="2100-12-31T23:59"
+              hide-details="auto"
+              :disabled="draft.cancelled"
+            />
+            <v-text-field
+              v-model="draft.snoozedUntil"
+              type="datetime-local"
+              label="稍后处理至（优先于提醒）"
+              :aria-describedby="`${dialogId}-reminder`"
+              variant="outlined"
+              :disabled="draft.cancelled"
+              min="2000-01-01T00:00"
+              max="2100-12-31T23:59"
+              hide-details="auto"
+            />
+          </div>
+          <AppBanner v-if="lateReminder(draft)" type="warning" role="status">
+            个人提醒不早于{{
+              draft.actionKind === 'event' ? '开场' : '截止'
+            }}时间，请调整。原值会保留。
+          </AppBanner>
+          <p class="field-note">
+            只保存在本设备，网页打开时检查提醒，没有通知权限时仍有页内提示；完成或隐藏后暂停。
+          </p>
+        </fieldset>
+        <section class="materials" aria-label="材料清单">
           <div class="d-flex align-center flex-wrap">
-            <h3 class="text-title-medium">材料清单</h3>
+            <h3>
+              <v-icon icon="$attachment" size="20" aria-hidden="true" />
+              材料清单
+              <span v-if="draft.materials.length" class="field-note">
+                {{ draft.materials.filter((item) => item.checked).length }}/{{
+                  draft.materials.length
+                }}
+              </span>
+            </h3>
             <v-spacer />
             <v-btn
               v-if="draft.materials.length"
@@ -345,9 +416,10 @@ function remove() {
             <v-text-field
               v-model="material"
               label="添加材料"
+              variant="outlined"
               maxlength="2000"
               hide-details
-              @keydown.enter.prevent="addMaterial"
+              @keydown.enter="handleMaterialEnter"
             />
             <v-btn
               type="button"
@@ -362,30 +434,38 @@ function remove() {
         <v-textarea
           v-model="draft.notes"
           label="个人备注"
+          variant="outlined"
           rows="3"
           maxlength="10000"
           hide-details
         />
-        <v-checkbox v-model="draft.hidden" label="隐藏此事项" hide-details />
-        <div v-if="original" class="d-flex ga-2 flex-wrap">
-          <v-btn
-            type="button"
-            variant="text"
-            prepend-icon="$fileDownload"
-            @click="feedback = exportTasks([draft])"
-            >导出 ICS</v-btn
-          >
-          <v-btn type="button" variant="text" color="error" @click="confirmDelete = !confirmDelete"
-            >删除事项</v-btn
-          >
+        <div class="task-options">
+          <v-checkbox v-model="draft.hidden" label="隐藏此事项" hide-details />
+          <template v-if="original">
+            <v-btn
+              type="button"
+              variant="text"
+              prepend-icon="$fileDownload"
+              @click="feedback = exportTasks([draft])"
+              >导出 ICS</v-btn
+            >
+            <v-btn
+              type="button"
+              variant="text"
+              color="error"
+              :aria-expanded="confirmDelete"
+              @click="confirmDelete = !confirmDelete"
+              >删除事项</v-btn
+            >
+          </template>
         </div>
-        <AppBanner v-if="confirmDelete" type="warning">
+        <AppBanner v-if="confirmDelete" type="warning" role="alert">
           删除后将无法恢复备注和材料进度。
           <v-btn type="button" color="error" variant="text" @click="remove">确认删除</v-btn>
         </AppBanner>
       </v-card-text>
-      <p v-if="feedback" role="status" class="px-5">{{ feedback }}</p>
-      <v-card-actions class="flex-wrap">
+      <p v-if="feedback" role="status" class="editor-feedback">{{ feedback }}</p>
+      <v-card-actions class="editor-actions">
         <v-spacer />
         <v-btn type="button" @click="close">取消</v-btn>
         <v-btn type="submit" variant="flat" color="primary" :disabled="!agenda.ready"
@@ -399,7 +479,95 @@ function remove() {
 <style scoped>
 @layer notifai-components {
   .task-form {
+    --editor-pad: clamp(14px, 4vw, 26px);
+    border-radius: var(--panel-radius);
     overflow-wrap: anywhere;
+    font-variant-numeric: tabular-nums;
+  }
+  .task-form .editor-header,
+  .task-form .editor-actions,
+  .task-options {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+  }
+  .task-form .editor-header,
+  .task-form .editor-actions {
+    padding: 12px var(--editor-pad);
+  }
+  .task-form .editor-header {
+    justify-content: space-between;
+    border-block-end: var(--panel-line);
+    white-space: normal;
+  }
+  .editor-header h2 {
+    font-size: 1.375rem;
+    line-height: 1.4;
+    font-weight: 700;
+  }
+  .task-form .editor-body {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+    padding: 20px var(--editor-pad);
+    line-height: 1.65;
+    scroll-padding-block: 16px;
+  }
+  .editor-body > * {
+    min-width: 0;
+    flex-shrink: 0;
+  }
+  .identity-fields,
+  .reminder-fields {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+  }
+  .reminder-fields {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
+  }
+  .notice-info {
+    padding: 16px;
+    background: var(--accent-wash);
+    border-radius: 12px;
+  }
+  .editor-group {
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+  .editor-group > * + * {
+    margin-block-start: 12px;
+  }
+  .editor-group legend + .field-note {
+    margin-block-start: 4px;
+  }
+  .editor-body h3,
+  .editor-group legend {
+    font-size: 1rem;
+    line-height: 1.5;
+    font-weight: 650;
+    color: rgb(var(--v-theme-primary-darken-1));
+  }
+  .field-note {
+    color: var(--muted-ink);
+    font-size: 0.875rem;
+    line-height: 1.65;
+    font-weight: 400;
+  }
+  .materials {
+    padding-block-start: 16px;
+    border-block-start: var(--panel-line);
+  }
+  .editor-feedback {
+    background: var(--accent-wash);
+    padding: 8px var(--editor-pad);
+    font-size: 0.875rem;
+    flex-shrink: 0;
+  }
+  .task-form .editor-actions {
+    border-block-start: var(--panel-line);
   }
   .task-form :deep(.v-btn:not(.v-btn--icon)) {
     max-width: 100%;
@@ -411,8 +579,10 @@ function remove() {
   .task-form :deep(.v-btn__content) {
     white-space: inherit;
   }
-  .task-form :deep(input) {
+  .task-form :deep(input),
+  .task-form :deep(textarea) {
     min-width: 0;
+    font-size: 1rem;
   }
   .task-form :deep(.v-input) {
     min-width: 0;
@@ -421,13 +591,26 @@ function remove() {
   .task-form :deep(.v-checkbox) {
     flex-shrink: 1;
   }
-  .task-type {
-    flex-basis: min(10rem, 100%);
+  .task-options .task-type {
+    flex: 1 1 min(12rem, 100%);
     max-width: 100%;
+  }
+  @media (max-width: 560px) {
+    .task-options .task-type {
+      flex-basis: 100%;
+    }
+    .task-form .editor-header,
+    .task-form .editor-actions {
+      padding-block: 8px;
+    }
+    .task-form .editor-actions {
+      column-gap: 4px;
+    }
   }
   summary {
     cursor: pointer;
     padding-block: 0.5rem;
+    min-height: 44px;
     color: rgb(var(--v-theme-primary-darken-1));
   }
 }

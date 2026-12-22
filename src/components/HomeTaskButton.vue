@@ -88,7 +88,7 @@ async function add() {
 <template>
   <v-btn
     :variant="actionId ? 'tonal' : 'text'"
-    :color="existing ? 'primary' : 'on-surface'"
+    :color="existing || actionId ? 'primary' : 'on-surface-variant'"
     :icon="!actionId"
     :size="actionId ? 'default' : 'small'"
     :rounded="actionId ? 'lg' : 'circle'"

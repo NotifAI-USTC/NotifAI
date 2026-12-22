@@ -9,6 +9,7 @@ import {
   shallowRef,
   watch,
 } from 'vue'
+import { mdiFormatListBulleted, mdiLayersSearchOutline, mdiTextSearch } from '@mdi/js'
 import { useCampusPreferences } from '../composables/useCampusPreferences'
 import { beijingMinute } from '../schedule/api'
 import { features } from '../schedule/features'
@@ -98,6 +99,15 @@ const hasConditions = computed(
     applied.value.length ||
     keys.some((key) => draft.value[key]),
 )
+const editing = computed(() => {
+  const data = result.value
+  if (!data || pending.value || error.value) return false
+  const original = data.submitted.q || data.submitted.filters.keyword || ''
+  return (
+    q.value.trim() !== original ||
+    keys.some((key) => (draft.value[key] || '') !== (data.filters[key] || ''))
+  )
+})
 const showAllConditions = ref(false)
 const visibleConditions = computed(() =>
   showAllConditions.value || applied.value.length <= 4 ? applied.value : applied.value.slice(0, 4),
@@ -116,18 +126,29 @@ function closePreview() {
 }
 function toggle(name: string) {
   if (expanded.delete(name)) return
-  if (name === 'filters') expanded.delete('saved')
-  if (name === 'saved') expanded.delete('filters')
+  if (!name.startsWith('collapse:')) {
+    expanded.delete('filters')
+    expanded.delete('saved')
+    expanded.delete('categories')
+  }
   expanded.add(name)
 }
 
 function search() {
   submit()
-  if (!validation.value && expanded.delete('filters')) pageFocus = 'items'
+  if (validation.value) return
+  if (expanded.delete('filters')) pageFocus = 'items'
+  expanded.delete('categories')
 }
 
 function sections(rows: FeedHit[], group: string) {
-  if (group !== 'items' || mode.value !== 'all' || applied.value.length || rows.length <= 3) {
+  if (
+    group !== 'items' ||
+    mode.value !== 'all' ||
+    result.value?.submitted.q ||
+    applied.value.length ||
+    rows.length <= 3
+  ) {
     return [{ category: '', rows }]
   }
   const buckets = new Map<string, FeedHit[]>()
@@ -150,6 +171,19 @@ const results = computed(() => {
     }))
     .filter((group) => group.key === 'items' || group.total || group.start)
 })
+const destinations = computed(() =>
+  results.value.flatMap((group) => {
+    if (group.key !== 'items') return [{ id: group.key, title: group.title }]
+    return group.sections.flatMap(({ category }, index) =>
+      category ? [{ id: `category-${index}`, title: category }] : [],
+    )
+  }),
+)
+function focusGroup(id: string) {
+  const heading = document.getElementById(`feed-${id}`)
+  heading?.focus()
+  heading?.scrollIntoView?.({ block: 'start' })
+}
 const maxColumns = computed(() => {
   let max = 0
   for (const { sections } of results.value) {
@@ -189,39 +223,93 @@ watch(result, async () => {
   showAllConditions.value = false
   if (!pageFocus) return
   await nextTick()
-  const heading = document.getElementById(`feed-${pageFocus}`)
-  heading?.focus()
+  focusGroup(pageFocus)
   pageFocus = ''
 })
 </script>
 
 <template>
   <div ref="root" class="campus-feed">
-    <v-card class="search-panel" border variant="flat" rounded="lg">
+    <div class="search-panel">
       <form role="search" aria-label="活动与通知" autocomplete="off" @submit.prevent="search">
-        <div class="bar">
-          <v-text-field
-            v-model="q"
-            label="搜活动和通知"
-            type="search"
-            name="q"
-            maxlength="160"
-            placeholder="例如：周五东区的讲座"
-            prepend-inner-icon="$magnify"
-            variant="outlined"
-            density="comfortable"
-            hide-details
-          />
-          <v-btn
-            type="submit"
-            color="primary-darken-1"
-            variant="flat"
-            min-height="48"
-            :loading="pending"
-            >搜索</v-btn
-          >
+        <div class="search-head">
+          <div class="search-line">
+            <v-text-field
+              v-model="q"
+              label="搜活动和通知"
+              type="search"
+              name="q"
+              maxlength="160"
+              enterkeyhint="search"
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck="false"
+              :placeholder="features.search ? '例如：周五东区的讲座' : '输入关键词'"
+              persistent-placeholder
+              prepend-inner-icon="$magnify"
+              variant="outlined"
+              hide-details
+            />
+            <v-btn type="submit" color="primary" variant="flat" :loading="pending">搜索</v-btn>
+          </div>
+          <div class="row tools">
+            <v-btn
+              type="button"
+              :variant="expanded.has('filters') ? 'tonal' : 'text'"
+              prepend-icon="$filterVariant"
+              :aria-expanded="expanded.has('filters')"
+              :aria-controls="expanded.has('filters') ? 'feed-filters' : undefined"
+              @click="toggle('filters')"
+              >更多筛选</v-btn
+            >
+            <v-btn
+              type="button"
+              class="category-toggle"
+              :variant="expanded.has('categories') ? 'tonal' : 'text'"
+              :aria-expanded="expanded.has('categories')"
+              aria-controls="feed-categories"
+              :append-icon="expanded.has('categories') ? '$collapse' : '$expand'"
+              @click="toggle('categories')"
+              >分类</v-btn
+            >
+            <v-btn
+              v-if="searches.length"
+              type="button"
+              :variant="expanded.has('saved') ? 'tonal' : 'text'"
+              :aria-expanded="expanded.has('saved')"
+              :aria-controls="expanded.has('saved') ? 'feed-saved' : undefined"
+              @click="toggle('saved')"
+              >已保存（{{ searches.length }}）</v-btn
+            >
+            <v-btn v-if="hasConditions" type="button" variant="text" @click="fresh(mode)"
+              >清空条件</v-btn
+            >
+            <v-menu v-else-if="features.search" location="bottom end" :offset="6">
+              <template #activator="{ props: activator }">
+                <v-btn v-bind="activator" type="button" variant="text" append-icon="$dropdown"
+                  >搜索示例</v-btn
+                >
+              </template>
+              <v-list aria-label="搜索示例" rounded="lg">
+                <v-list-item
+                  v-for="example in examples"
+                  :key="example"
+                  :prepend-icon="mdiTextSearch"
+                  @click="fresh('search', example)"
+                  >{{ example }}</v-list-item
+                >
+              </v-list>
+            </v-menu>
+          </div>
         </div>
-        <div class="categories my-1">
+        <p v-if="editing" role="status" class="draft-note">
+          条件已修改，点击搜索更新结果。保存和分享仍使用上次查询的条件。
+        </p>
+        <div
+          id="feed-categories"
+          class="categories"
+          :class="{ 'categories--open': expanded.has('categories') }"
+        >
           <div
             v-for="row in categories"
             :key="row.mode"
@@ -229,81 +317,107 @@ watch(result, async () => {
             role="group"
             :aria-label="row.title + '分类'"
           >
-            <strong v-if="mode === 'all'" class="text-label-large text-on-surface-variant">{{
-              row.title
-            }}</strong>
+            <strong>
+              <v-icon :icon="row.mode === 'activities' ? '$calendar' : '$bullhornOutline'" size="18" />
+              {{ row.title }}
+            </strong>
             <v-btn
               v-for="name in row.options"
               :key="name"
               :aria-pressed="result?.filters.category === name"
               :variant="result?.filters.category === name ? 'tonal' : 'text'"
               :color="result?.filters.category === name ? 'primary-darken-1' : 'on-surface'"
-              class="px-1"
-              min-width="44"
               type="button"
               @click="submit({ category: result?.filters.category === name ? '' : name }, row.mode)"
               >{{ name }}</v-btn
             >
           </div>
-        </div>
-        <v-divider />
-        <div class="row tools pt-1">
-          <v-btn
-            type="button"
-            :variant="expanded.has('filters') ? 'tonal' : 'text'"
-            prepend-icon="$filterVariant"
-            :aria-expanded="expanded.has('filters')"
-            @click="toggle('filters')"
-            >更多筛选</v-btn
-          >
-          <template v-if="mode !== 'activities'">
+          <div v-if="mode !== 'activities'" class="stages" role="group" aria-label="通知阶段">
             <v-btn
               v-for="stage in ['申请中', '公示']"
               :key="stage"
               :variant="result?.filters.stage === stage ? 'tonal' : 'text'"
-              :color="result?.filters.stage === stage ? 'primary-darken-1' : 'on-surface'"
               :aria-pressed="result?.filters.stage === stage"
               type="button"
               @click="submit({ stage: result?.filters.stage === stage ? '' : stage }, 'notices')"
               >{{ stage }}</v-btn
             >
-          </template>
+          </div>
+        </div>
+        <fieldset
+          v-if="expanded.has('filters')"
+          id="feed-filters"
+          :disabled="pending"
+          class="border-0"
+        >
+          <legend class="sr-only">编辑查询条件</legend>
+          <FeedFilters v-model="draft" :mode="mode" :sources="sources" />
+        </fieldset>
+      </form>
+      <div v-if="expanded.has('saved') && searches.length" id="feed-saved" class="saved-list">
+        <p>已保存的搜索会在打开时重新检索。</p>
+        <div v-for="rule in searches" :key="rule.id" class="row">
+          <RouterLink
+            :to="{ path: '/discover', query: { rule: rule.id } }"
+            class="saved-search text-on-surface"
+            >{{ rule.label }}</RouterLink
+          >
           <v-btn
-            v-if="searches.length"
-            type="button"
-            :variant="expanded.has('saved') ? 'tonal' : 'text'"
-            :aria-expanded="expanded.has('saved')"
-            @click="toggle('saved')"
-            >已保存（{{ searches.length }}）</v-btn
+            variant="text"
+            :aria-label="`移除保存的搜索：${rule.label}`"
+            @click="removeSearch(rule.id)"
+            >移除</v-btn
           >
-          <v-btn v-if="hasConditions" type="button" variant="text" @click="fresh(mode)"
-            >清空条件</v-btn
-          >
-          <v-menu v-else-if="features.search" location="bottom" :offset="4">
+        </div>
+      </div>
+    </div>
+    <p v-if="!features.search" class="mt-2">语句解析已暂停，可按关键词和分类查询。</p>
+    <AppBanner v-if="validation || preferenceError" type="error" role="alert" class="my-3">{{
+      validation || preferenceError
+    }}</AppBanner>
+    <p role="status" class="sr-only">{{ pending ? '正在检索…' : '' }}</p>
+    <v-progress-linear
+      v-if="pending"
+      indeterminate
+      color="primary"
+      aria-label="正在检索"
+      class="mt-2"
+    />
+    <AppBanner v-if="error" type="error" role="alert" class="my-3">
+      {{ error }} {{ result ? '下方保留上次结果。' : '' }}
+      <v-btn variant="text" @click="retry">重试</v-btn>
+      <v-btn
+        v-if="last?.q || last?.filters.keyword"
+        variant="text"
+        :loading="fallbackPending"
+        @click="keywordFallback"
+        >改用知识检索</v-btn
+      >
+      <p v-if="last?.q || last?.filters.keyword">知识检索只保留关键词、来源和对象。</p>
+    </AppBanner>
+    <p v-if="fallbackError" role="alert">{{ fallbackError }}</p>
+    <section v-if="fallback">
+      <h2 class="text-title-large">知识检索：{{ fallback.search.q }}</h2>
+      <p v-if="!fallback.items.length">暂无关键词匹配。</p>
+      <div class="grid my-2">
+        <FeedCard v-for="item in fallback.items" :key="item.id" :hit="item" :now="now" />
+      </div>
+    </section>
+    <template v-if="result">
+      <header class="row result-tools">
+        <div class="row result-summary">
+          <h2 id="feed-items" tabindex="-1" aria-live="polite" aria-atomic="true">
+            <span v-if="result.submitted.q" class="submitted-query"
+              >“{{ result.submitted.q }}” · {{ feedModes[mode] }}</span
+            >
+            <span>符合条件 <strong>{{ result.total }}</strong> {{ unit }}</span
+            ><span v-if="result.pendingTotal" class="secondary-count"
+              >，另有 {{ result.pendingTotal }} {{ unit }}待核对</span
+            >
+          </h2>
+          <v-menu location="bottom start" :offset="6">
             <template #activator="{ props: activator }">
-              <v-btn v-bind="activator" type="button" variant="text" append-icon="$dropdown"
-                >搜索示例</v-btn
-              >
-            </template>
-            <v-list aria-label="搜索示例" rounded="lg">
-              <v-list-item
-                v-for="example in examples"
-                :key="example"
-                @click="fresh('search', example)"
-                >{{ example }}</v-list-item
-              >
-            </v-list>
-          </v-menu>
-          <v-menu location="bottom end" :offset="4">
-            <template #activator="{ props: activator }">
-              <v-btn
-                v-bind="activator"
-                type="button"
-                variant="text"
-                class="ms-auto"
-                color="on-surface-variant"
-                append-icon="$dropdown"
-              >
+              <v-btn v-bind="activator" variant="text" append-icon="$dropdown">
                 {{ scopeLabel }}
                 <span v-if="scope.blocked.length"> · {{ scope.blocked.length }} 个屏蔽词</span>
               </v-btn>
@@ -327,65 +441,22 @@ watch(result, async () => {
               >
             </v-list>
           </v-menu>
+          <v-menu v-if="destinations.length" location="bottom start" :offset="6">
+            <template #activator="{ props: activator }">
+              <v-btn v-bind="activator" variant="text" :prepend-icon="mdiFormatListBulleted"
+                >跳到分组</v-btn
+              >
+            </template>
+            <v-list rounded="lg" aria-label="本页结果分组">
+              <v-list-item
+                v-for="item in destinations"
+                :key="item.id"
+                :title="item.title"
+                @click="focusGroup(item.id)"
+              />
+            </v-list>
+          </v-menu>
         </div>
-        <fieldset v-if="expanded.has('filters')" :disabled="pending" class="border-0">
-          <legend class="sr-only">编辑查询条件</legend>
-          <FeedFilters v-model="draft" :mode="mode" :sources="sources" />
-        </fieldset>
-      </form>
-      <div v-if="expanded.has('saved') && searches.length" class="py-2">
-        <p class="text-body-small text-on-surface-variant">打开时重新检索。</p>
-        <div v-for="rule in searches" :key="rule.id" class="row">
-          <RouterLink
-            :to="{ path: '/discover', query: { rule: rule.id } }"
-            class="saved-search text-on-surface"
-            >{{ rule.label }}</RouterLink
-          >
-          <v-btn
-            variant="text"
-            :aria-label="`移除保存的搜索：${rule.label}`"
-            @click="removeSearch(rule.id)"
-            >移除</v-btn
-          >
-        </div>
-      </div>
-    </v-card>
-    <p v-if="!features.search" class="mt-2">语句解析已暂停，可按关键词和分类查询。</p>
-    <AppBanner v-if="validation || preferenceError" type="error" role="alert" class="my-3">{{
-      validation || preferenceError
-    }}</AppBanner>
-    <v-progress-linear v-if="pending" indeterminate aria-label="正在检索" class="mt-2" />
-    <AppBanner v-if="error" type="error" role="alert" class="my-3">
-      {{ error }} {{ result ? '下方保留上次结果。' : '' }}
-      <v-btn variant="text" @click="retry">重试</v-btn>
-      <v-btn
-        v-if="last?.q || last?.filters.keyword"
-        variant="text"
-        :loading="fallbackPending"
-        @click="keywordFallback"
-        >改用知识检索</v-btn
-      >
-      <p>知识检索只保留关键词、来源和对象。</p>
-    </AppBanner>
-    <p v-if="fallbackError" role="alert">{{ fallbackError }}</p>
-    <section v-if="fallback">
-      <h2 class="text-title-large">知识检索：{{ fallback.search.q }}</h2>
-      <p v-if="!fallback.items.length">暂无关键词匹配。</p>
-      <div class="grid my-2">
-        <FeedCard v-for="item in fallback.items" :key="item.id" :hit="item" :now="now" />
-      </div>
-    </section>
-    <template v-if="result">
-      <header class="row result-tools mt-2">
-        <h2 id="feed-items" tabindex="-1" aria-live="polite" aria-atomic="true">
-          <span v-if="result.submitted.q" class="d-block text-body-medium text-on-surface-variant"
-            >“{{ result.submitted.q }}” · {{ feedModes[mode] }}</span
-          >
-          <span>符合条件 {{ result.total }} {{ unit }}</span
-          ><span v-if="result.pendingTotal" class="text-body-medium text-on-surface-variant"
-            >，另有 {{ result.pendingTotal }} {{ unit }}待核对</span
-          >
-        </h2>
         <RuleControls
           :result="result"
           :owner="owner"
@@ -420,7 +491,13 @@ watch(result, async () => {
         仅统计已检索的候选，缩小范围可看到更多。
       </p>
       <p v-if="result.literal && !result.submitted.literal">未能解析这句话，已按原句检索。</p>
-      <div class="row conditions" role="group" aria-label="本次检索条件">
+      <div
+        v-if="applied.length || (features.search && result.submitted.q)"
+        class="row conditions"
+        role="group"
+        aria-label="本次检索条件"
+      >
+        <strong v-if="applied.length">已应用</strong>
         <v-btn
           v-for="item in visibleConditions"
           :key="item.key"
@@ -465,25 +542,43 @@ watch(result, async () => {
       <section
         v-for="group in results"
         :key="group.key"
-        class="mt-2"
+        class="result-group"
         :aria-labelledby="`feed-${group.key}`"
       >
-        <h2 v-if="group.key !== 'items'" :id="`feed-${group.key}`" class="mb-2" tabindex="-1">
-          {{ group.title }} · {{ group.total }} {{ unit }}
-        </h2>
-        <v-card
-          v-if="group.key === 'items' && !group.total"
-          class="pa-4"
-          variant="flat"
-          border
-          rounded="lg"
-        >
+        <header v-if="group.key !== 'items'" class="row secondary-heading">
+          <h2 :id="`feed-${group.key}`" tabindex="-1">
+            {{ group.title }} · {{ group.total }} {{ unit }}
+          </h2>
+          <span>{{
+            group.key === 'pending'
+              ? '有信息待核实，未计入符合条件的结果。'
+              : '按相关词匹配，未计入符合条件的结果。'
+          }}</span>
+          <v-btn variant="text" @click="focusGroup('items')">回到主要结果</v-btn>
+        </header>
+        <div v-if="group.key === 'items' && !group.total" class="empty-result">
+          <v-icon :icon="mdiLayersSearchOutline" color="primary" size="28" />
           <p>
             暂未找到完全符合条件的结果。{{
               suggestions.size ? '可逐项放宽条件后再查：' : '请更换关键词或稍后再试。'
             }}
           </p>
           <div class="row">
+            <v-btn
+              v-if="hasConditions"
+              color="primary-darken-1"
+              variant="tonal"
+              @click="fresh(mode)"
+              >清空条件并重查</v-btn
+            >
+            <v-btn
+              v-else
+              variant="tonal"
+              color="primary-darken-1"
+              prepend-icon="$domain"
+              :to="{ path: '/discover', query: { mode: 'services' } }"
+              >去服务目录找来源</v-btn
+            >
             <v-btn
               v-for="[name, filters] in suggestions"
               :key="name"
@@ -493,10 +588,10 @@ watch(result, async () => {
               >{{ name }}</v-btn
             >
           </div>
-        </v-card>
-        <div v-for="bucket in group.sections" :key="bucket.category" class="mb-3">
-          <div v-if="bucket.category" class="row">
-            <h3 class="text-title-small">{{ bucket.category }}</h3>
+        </div>
+        <div v-for="(bucket, index) in group.sections" :key="bucket.category" class="bucket">
+          <div v-if="bucket.category" class="row bucket-heading">
+            <h3 :id="`feed-category-${index}`" tabindex="-1">{{ bucket.category }}</h3>
             <v-btn
               variant="text"
               size="small"
@@ -509,6 +604,7 @@ watch(result, async () => {
               variant="text"
               color="primary-darken-1"
               :aria-label="`查看全部${bucket.category}`"
+              append-icon="$chevronRight"
               @click="
                 amend(
                   { category: bucket.category },
@@ -532,11 +628,11 @@ watch(result, async () => {
             />
           </div>
         </div>
-        <div v-if="group.start || group.total > limit" class="row justify-center">
+        <div v-if="group.start || group.total > limit" class="row pagination">
           <v-btn variant="text" :disabled="pending || !group.start" @click="page(group, -1)"
             >上一页</v-btn
           >
-          <span>第 {{ group.start / limit + 1 }} 页</span>
+          <span>第 {{ group.start / limit + 1 }} 页 · 共 {{ Math.ceil(group.total / limit) }} 页</span>
           <v-btn
             variant="text"
             :disabled="pending || group.start + limit >= group.total"
@@ -547,6 +643,7 @@ watch(result, async () => {
       </section>
       <v-btn
         v-if="current"
+        class="refresh"
         variant="text"
         prepend-icon="$refresh"
         :disabled="pending"
@@ -562,10 +659,8 @@ watch(result, async () => {
       scrollable
       @after-leave="closePreview"
     >
-      <v-card v-if="preview" class="preview-card" rounded="lg">
-        <v-card-title id="preview-title" class="text-wrap text-title-medium py-4">{{
-          preview.title
-        }}</v-card-title>
+      <v-card v-if="preview" class="preview-card">
+        <v-card-title id="preview-title" tag="h2" class="preview-title">{{ preview.title }}</v-card-title>
         <v-divider />
         <FeedPreview :hit="preview" />
         <v-divider />
@@ -577,7 +672,8 @@ watch(result, async () => {
             rel="noopener noreferrer"
             >原文</v-btn
           >
-          <v-btn :to="`/detail/${preview.id}`">完整详情</v-btn>
+          <v-spacer />
+          <v-btn variant="tonal" color="primary-darken-1" :to="`/detail/${preview.id}`">完整详情</v-btn>
           <v-btn @click="showing = false">关闭</v-btn>
         </v-card-actions>
       </v-card>
@@ -586,103 +682,266 @@ watch(result, async () => {
 </template>
 
 <style scoped>
-.campus-feed {
-  container: feed / inline-size;
-}
-.campus-feed :deep(.v-btn:not(.v-btn--icon)),
-.preview-card :deep(.v-btn:not(.v-btn--icon)) {
-  min-height: 44px;
-  max-width: 100%;
-  height: auto;
-}
-.campus-feed :deep(.v-btn__content),
-.preview-card :deep(.v-btn__content) {
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-.preview-card {
-  overflow-wrap: anywhere;
-}
-.search-panel {
-  padding: 16px 12px 6px;
-}
-.bar,
-.row,
-.categories,
-.category-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 8px;
-}
-.bar > :first-child {
-  flex: 1 1 9rem;
-  min-width: 0;
-}
-.category-row {
-  flex: 1 1 24rem;
-  gap: 0;
-}
-.category-row .v-btn {
-  flex: 1 0 auto;
-  max-width: 6rem;
-}
-.category-row strong {
-  margin-inline-end: 4px;
-}
-@container feed (max-width: 24rem) {
-  .category-row {
+@layer notifai-components {
+  .campus-feed {
+    container: feed / inline-size;
+  }
+  .campus-feed :deep(.v-btn:not(.v-btn--icon)),
+  .preview-card :deep(.v-btn:not(.v-btn--icon)) {
+    min-height: 44px;
+    max-width: 100%;
+    height: auto;
+  }
+  .campus-feed :deep(.v-btn__content),
+  .preview-card :deep(.v-btn__content) {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .search-head {
     display: grid;
-    grid-template-columns: repeat(6, minmax(0, 1fr));
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 12px;
+  }
+  .row,
+  .categories,
+  .category-row,
+  .category-row strong,
+  .stages {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
+  }
+  .row .v-btn {
+    padding-inline: 10px;
+  }
+  .tools,
+  .categories,
+  .saved-list,
+  .result-summary,
+  .secondary-heading,
+  .bucket-heading,
+  .pagination,
+  .refresh {
+    color: var(--muted-ink);
+  }
+  .tools {
+    gap: 4px;
+  }
+  .tools .category-toggle {
+    display: none;
+  }
+  .categories {
+    margin-block-start: 12px;
+    padding-block-start: 8px;
+    margin-block-end: -8px;
+    border-block-start: var(--panel-line);
+    gap: 4px 16px;
+    font-size: 0.875rem;
+  }
+  .category-row {
+    flex: 1 1 auto;
+    gap: 0;
   }
   .category-row strong {
-    grid-column: 1 / -1;
-    margin-block-start: 6px;
+    color: rgb(var(--v-theme-primary-darken-1));
+    gap: 6px;
+    margin-inline-end: 8px;
   }
-  .category-row .v-btn {
-    width: 100%;
-    max-width: none;
+  .category-row .v-btn,
+  .stages .v-btn {
+    min-width: 44px;
+    max-width: 5rem;
+    flex: 1 0 auto;
+    padding-inline: 8px;
   }
-}
-@container feed (max-width: 18rem) {
-  .category-row {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+  .stages {
+    gap: 0;
   }
-}
-.tools .v-btn,
-.conditions .v-btn {
-  padding-inline: 10px;
-}
-.saved-search {
-  display: flex;
-  align-items: center;
-  min-height: 44px;
-  flex: 1 1 12rem;
-  min-width: 0;
-}
-.result-tools h2 {
-  margin-inline-end: auto;
-}
-.columns {
-  display: none;
-  height: auto;
-}
-@container feed (min-width: calc(45rem + 24px)) {
-  .columns:not(.four) {
-    display: inline-flex;
+  .stages .v-btn {
+    color: rgb(var(--v-theme-primary-darken-1));
   }
-}
-@container feed (min-width: calc(60rem + 36px)) {
-  .columns.four {
-    display: inline-flex;
+  .categories [aria-pressed='true'],
+  .tools [aria-expanded='true'] {
+    font-weight: 700;
+    color: rgb(var(--v-theme-primary-darken-1));
   }
-}
-fieldset {
-  min-inline-size: 0;
-}
-h2 {
-  scroll-margin-block: 6rem;
-  font-size: 1.125rem;
-  line-height: 1.5;
+  fieldset {
+    min-inline-size: 0;
+  }
+  .saved-list {
+    margin-block-start: 16px;
+    padding-block-start: 12px;
+    border-block-start: var(--panel-line);
+    font-size: 0.875rem;
+  }
+  .saved-search {
+    display: flex;
+    align-items: center;
+    min-height: 44px;
+    flex: 1 1 12rem;
+    min-width: 0;
+    text-underline-offset: 4px;
+  }
+  .result-tools {
+    margin-block: 20px 10px;
+    justify-content: space-between;
+  }
+  .result-summary {
+    gap: 0 4px;
+  }
+  h2,
+  h3 {
+    scroll-margin-block: 6rem;
+    color: rgb(var(--v-theme-on-surface));
+    line-height: 1.5;
+  }
+  h2 {
+    font-size: 1.25rem;
+    font-variant-numeric: tabular-nums;
+  }
+  h2 strong {
+    color: rgb(var(--v-theme-primary-darken-1));
+  }
+  .submitted-query,
+  .secondary-count,
+  .secondary-heading span {
+    color: var(--muted-ink);
+    font-size: 0.875rem;
+    font-weight: 400;
+  }
+  .submitted-query {
+    display: block;
+    margin-block-end: 4px;
+  }
+  .columns {
+    display: none;
+    height: auto;
+  }
+  .conditions {
+    font-size: 0.875rem;
+    margin-block: 8px 16px;
+  }
+  .conditions strong {
+    color: var(--muted-ink);
+  }
+  .conditions .v-btn {
+    border-radius: 10px;
+    color: rgb(var(--v-theme-primary-darken-1));
+  }
+  .result-group {
+    margin-block-start: 12px;
+  }
+  .secondary-heading {
+    margin-block: 24px 12px;
+    padding-block-start: 16px;
+    border-block-start: var(--panel-line);
+  }
+  .secondary-heading .v-btn {
+    margin-inline-start: auto;
+  }
+  .empty-result {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 8px;
+    padding: clamp(20px, 3vw, 36px) 16px;
+    border: var(--panel-line);
+    border-radius: var(--panel-radius);
+    background: rgb(var(--v-theme-surface));
+  }
+  .empty-result .row,
+  .pagination {
+    justify-content: center;
+  }
+  .bucket + .bucket {
+    margin-block-start: 18px;
+  }
+  .bucket-heading {
+    margin-block-end: 6px;
+  }
+  .bucket-heading h3 {
+    font-size: 1.125rem;
+    border-inline-start: 3px solid rgb(var(--v-theme-primary));
+    padding-inline-start: 10px;
+  }
+  .pagination {
+    margin-block-start: 16px;
+    font-size: 0.875rem;
+    font-variant-numeric: tabular-nums;
+  }
+  .refresh {
+    display: flex;
+    margin: 16px auto 0;
+  }
+  .preview-card {
+    overflow-wrap: anywhere;
+    border-radius: var(--panel-radius);
+  }
+  .preview-title {
+    white-space: normal;
+    overflow-y: auto;
+    max-height: 25vh;
+    padding: 20px 24px;
+    font-size: 1.125rem;
+    font-weight: 700;
+  }
+  @container feed (min-width: calc(48rem + 32px)) {
+    .columns:not(.four) {
+      display: inline-flex;
+    }
+  }
+  @container feed (min-width: calc(64rem + 48px)) {
+    .columns.four {
+      display: inline-flex;
+    }
+  }
+  @container feed (max-width: 60rem) {
+    .search-head {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 6px;
+    }
+    .tools .category-toggle {
+      display: inline-grid;
+    }
+    .categories:not(.categories--open) {
+      display: none;
+    }
+    .category-row {
+      flex-basis: 100%;
+    }
+    .tools {
+      margin-block-end: -6px;
+    }
+    .result-tools {
+      margin-block: 12px 4px;
+      gap: 0 8px;
+    }
+  }
+  @container feed (max-width: 28rem) {
+    .tools .v-btn,
+    .result-summary .v-btn {
+      padding-inline: 6px;
+    }
+    .category-row {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(44px, 1fr));
+    }
+    .category-row strong {
+      grid-column: 1 / -1;
+      margin-block-start: 6px;
+    }
+    .category-row .v-btn {
+      padding-inline: 4px;
+    }
+    h2 {
+      font-size: 1.125rem;
+    }
+    .pagination {
+      gap: 4px;
+    }
+  }
 }
 </style>

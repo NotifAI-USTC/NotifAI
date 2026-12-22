@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { mdiBookmark, mdiBookmarkOutline } from '@mdi/js'
 import { useUserSettingsStore } from '../stores/userSettings'
 import { useAccountStore } from '../stores/account'
 import { useRecommendationFeedbackStore } from '../stores/recommendationFeedback'
@@ -42,6 +43,9 @@ const snackbar = useSnackbar()
 
 const notice = ref<NoticeItem | null>(null)
 const article = ref<HTMLElement | null>(null)
+const overview = ref<HTMLElement>()
+const timetable = ref<HTMLElement>()
+const original = ref<HTMLElement>()
 const attachments = ref<HTMLElement>()
 const showIssue = ref(false)
 function jumpTo(section?: HTMLElement) {
@@ -129,7 +133,10 @@ watch(hasActions, (enabled, _, cleanup) => {
 
 function locateEvidence(text: string) {
   const root = article.value
-  if (!root) return
+  if (!root) {
+    jumpTo(original.value)
+    return
+  }
   // A single quoted sentence can span emphasis, links and table cells.
   const body = root.textContent?.replace(/\s/g, '') || ''
   let quote = text.replace(/\s/g, '')
@@ -149,8 +156,18 @@ function locateEvidence(text: string) {
         if (offset === start) range.setStart(node, i)
         if (++offset !== start + quote.length) continue
         range.setEnd(node, i + 1)
+        const target = range.startContainer.parentElement
+        for (let parent = target; parent && parent !== root; parent = parent.parentElement) {
+          if (parent instanceof HTMLDetailsElement) parent.open = true
+        }
         root.focus({ preventScroll: true })
-        range.startContainer.parentElement?.scrollIntoView({ block: 'center' })
+        target?.scrollIntoView({ block: 'center', inline: 'nearest' })
+        // A single paragraph with line breaks can span several screens.
+        const bounds = range.getBoundingClientRect?.()
+        if (bounds && bounds.height > 0) {
+          const center = bounds.top + Math.min(bounds.height, window.innerHeight / 2) / 2
+          window.scrollBy({ top: center - window.innerHeight / 2 })
+        }
         const selection = window.getSelection()
         selection?.removeAllRanges()
         selection?.addRange(range)
@@ -158,8 +175,8 @@ function locateEvidence(text: string) {
       }
     }
   }
-  snackbar.showInfo('原文排版与摘录不同，请在下方核对原文。')
-  root.focus()
+  snackbar.showInfo('原文排版与摘录不同，请在通知原文中核对。')
+  jumpTo(original.value)
 }
 const loading = ref(true)
 const refreshing = ref(false)
@@ -213,9 +230,7 @@ function getLoadErrorMessage(error: unknown): string {
   return '加载通知详情失败，请检查网络后重试'
 }
 
-function formatCrawlTime(value: string | null | undefined): string {
-  return formatLocalTimestamp(value)
-}
+const crawlTime = computed(() => formatLocalTimestamp(notice.value?.lastCrawl))
 
 async function loadNotice(): Promise<void> {
   const sequence = ++loadSequence
@@ -357,45 +372,42 @@ function handleContentKeydown(event: KeyboardEvent): void {
 <template>
   <div class="detail-page">
     <h1 v-if="!notice" class="sr-only">通知详情</h1>
-    <!-- 顶部导航 -->
-    <v-app-bar class="detail-toolbar" color="surface" elevation="0" border="b">
-      <v-btn icon aria-label="返回上一页" @click="goBack">
-        <v-icon>$arrowLeft</v-icon>
-      </v-btn>
-      <v-app-bar-title>通知详情</v-app-bar-title>
-      <v-btn
-        v-if="notice?.attachments.length"
-        prepend-icon="$attachment"
-        variant="text"
-        min-height="44"
-        class="me-2"
-        @click="jumpTo(attachments)"
-        >附件 {{ notice.attachments.length }}</v-btn
-      >
+    <v-app-bar class="detail-toolbar" color="surface" elevation="0" height="56">
+      <div class="reader-bar">
+        <v-btn icon="$arrowLeft" variant="text" aria-label="返回上一页" @click="goBack" />
+        <v-app-bar-title>通知详情</v-app-bar-title>
+        <nav v-if="notice" aria-label="通知内跳转">
+          <v-btn variant="text" class="overview-link" @click="jumpTo(overview)">摘要</v-btn>
+          <v-btn v-if="ordered.length" variant="text" @click="jumpTo(timetable)">事项</v-btn>
+          <v-btn variant="text" @click="jumpTo(original)">正文</v-btn>
+          <v-btn
+            v-if="notice.attachments.length"
+            prepend-icon="$attachment"
+            color="primary"
+            variant="tonal"
+            @click="jumpTo(attachments)"
+          >
+            附件 {{ notice.attachments.length }}
+          </v-btn>
+        </nav>
+      </div>
     </v-app-bar>
 
-    <!-- 加载状态 -->
     <SkeletonLoader v-if="loading && !notice" type="detail" />
+    <section v-else-if="loadError && !notice" class="load-failure" role="alert">
+      <v-icon size="40" color="error" icon="$alertCircleOutline" />
+      <h2>无法加载通知</h2>
+      <p>{{ loadError }}</p>
+      <v-btn color="primary" variant="flat" prepend-icon="$refresh" @click="loadNotice">重试</v-btn>
+    </section>
 
-    <!-- 错误状态 -->
-    <v-container v-else-if="loadError && !notice" fluid>
-      <v-row class="justify-center">
-        <v-col :cols="12" :md="8" :lg="8">
-          <v-card class="pa-4 text-center">
-            <v-icon size="48" color="error" class="mb-2">$alertCircleOutline</v-icon>
-            <v-card-title>无法加载通知</v-card-title>
-            <v-card-text>{{ loadError }}</v-card-text>
-            <v-card-actions class="justify-center">
-              <v-btn color="primary" prepend-icon="$refresh" @click="loadNotice"> 重试 </v-btn>
-            </v-card-actions>
-          </v-card>
-        </v-col>
-      </v-row>
-    </v-container>
-
-    <!-- 内容区 -->
-    <v-container v-else-if="notice" fluid class="detail-container">
-      <v-progress-linear v-if="refreshing" indeterminate color="primary" class="mb-4" />
+    <div v-else-if="notice" class="detail-container">
+      <v-progress-linear
+        v-if="refreshing"
+        indeterminate
+        color="primary"
+        aria-label="正在更新通知"
+      />
 
       <AppBanner
         v-if="loadError"
@@ -407,7 +419,7 @@ function handleContentKeydown(event: KeyboardEvent): void {
       >
         {{ loadError }}
         <template #append>
-          <v-btn variant="text" size="small" prepend-icon="$refresh" @click="loadNotice">
+          <v-btn variant="text" min-height="44" prepend-icon="$refresh" @click="loadNotice">
             重试
           </v-btn>
         </template>
@@ -424,197 +436,205 @@ function handleContentKeydown(event: KeyboardEvent): void {
         当前显示较旧的本地详情，正在同步最新内容。
       </AppBanner>
 
-      <v-card class="mb-4 py-2" flat border rounded="lg">
-        <h1 class="detail-title text-headline-small font-weight-bold px-4 py-2">
-          <span v-if="current && current.status !== 'active'"
-            >【{{ statusLabels[current.status] }}】</span
-          >{{ notice.title }}
-        </h1>
-        <v-card-subtitle class="pb-2 text-wrap text-on-surface-variant opacity-100">
-          <RouterLink
-            v-if="notice.sourceId"
-            :to="{ path: '/discover', query: { sourceId: notice.sourceId } }"
-            class="text-primary"
-            >{{ notice.source }}</RouterLink
-          ><span v-else>{{ notice.source }}</span> · {{ notice.publishDate || '未知' }}
-          <span v-if="formatCrawlTime(notice.lastCrawl)" class="text-medium-emphasis">
-            · 最近抓取于 {{ formatCrawlTime(notice.lastCrawl) }}
-          </span>
-        </v-card-subtitle>
-        <v-card-text
-          v-if="notice.contentType !== null || notice.categories.length"
-          class="d-flex flex-wrap ga-2 pt-2"
-        >
-          <v-chip
+      <header class="masthead">
+        <ul v-if="notice.contentType !== null || notice.categories.length" class="classification">
+          <li
             v-if="notice.contentType !== null"
-            color="on-surface-variant"
-            variant="tonal"
-            size="small"
             :aria-label="`内容类型：${getNoticeContentTypeName(notice.contentType)}`"
           >
             {{ getNoticeContentTypeName(notice.contentType) }}
-          </v-chip>
-          <v-chip
-            v-for="category in notice.categories"
-            :key="category"
-            color="on-surface-variant"
-            variant="tonal"
-            size="small"
-          >
+          </li>
+          <li v-for="category in notice.categories" :key="category">
             {{ getNoticeCategoryName(category) }}
-          </v-chip>
-        </v-card-text>
-      </v-card>
+          </li>
+        </ul>
+        <h1 class="detail-title">
+          <span v-if="current && current.status !== 'active'" class="text-error"
+            >【{{ statusLabels[current.status] }}】</span
+          >{{ notice.title }}
+        </h1>
+        <p class="byline">
+          <v-icon icon="$domain" size="18" />
+          <RouterLink
+            v-if="notice.sourceId"
+            :to="{ path: '/discover', query: { sourceId: notice.sourceId } }"
+            >{{ notice.source }}</RouterLink
+          ><strong v-else>{{ notice.source }}</strong> ·
+          <time v-if="notice.publishDate" :datetime="notice.publishDate">{{
+            notice.publishDate
+          }}</time>
+          <span v-else>未知</span>
+          <span v-if="crawlTime"> · 最近抓取于 {{ crawlTime }}</span>
+        </p>
+      </header>
 
-      <AnalysisPanel :notice="notice" :has-schedule="hasSchedule" @locate="locateEvidence" />
-      <AppBanner v-if="schedule.error.value" type="warning" role="alert" class="mb-4">
-        暂时无法核对办理时间。{{ schedule.error.value }}
-        <v-btn variant="text" @click="schedule.retry">重新核对</v-btn>
-      </AppBanner>
-      <p
-        v-else-if="schedule.data.value && (route.query.session || route.query.action) && !selected"
-        class="mb-3"
-        role="status"
-      >
-          未找到该场次，以下为最新记录。
-      </p>
-      <SessionActions
-        v-for="{ session, ordinal } in ordered"
-        :key="session.id"
-        :session="session"
-        :notice="notice"
-        :ordinal="ordinal"
-        :now="now"
-        :selected="
-          session.id === selected?.id && typeof route.query.action === 'string'
-            ? route.query.action
-            : ''
-        "
-      />
-
-      <!-- 原文渲染区 -->
-      <section aria-label="通知原文">
-        <v-card class="mb-4" variant="flat" border rounded="lg">
-          <v-card-title class="d-flex align-center flex-wrap text-wrap text-title-medium py-3">
-            <v-icon class="mr-2">$fileDocumentOutline</v-icon>
-            通知原文
-            <v-spacer />
-            <v-btn
-              v-if="notice.originUrl"
-              :href="notice.originUrl"
-              target="_blank"
-              rel="noopener noreferrer"
-              size="small"
-              variant="text"
-            >
-              查看来源页面
-            </v-btn>
-          </v-card-title>
-          <v-divider />
-          <v-card-text>
-            <div
-              v-if="safeContent"
-              class="clean-content"
-              ref="article"
-              tabindex="-1"
-              @click="handleContentClick"
-              @keydown="handleContentKeydown"
-              v-html="safeContent"
+      <div class="reader-layout">
+        <div ref="overview" class="detail-section reading-notes" tabindex="-1">
+          <AnalysisPanel
+            :key="notice.id"
+            :notice="notice"
+            :has-schedule="hasSchedule"
+            @locate="locateEvidence"
+          />
+          <AppBanner v-if="schedule.error.value" type="warning" role="alert" class="ma-3">
+            暂时无法核对办理时间。{{ schedule.error.value }}
+            <v-btn variant="text" min-height="44" @click="schedule.retry">重新核对</v-btn>
+          </AppBanner>
+          <p
+            v-else-if="
+              schedule.data.value && (route.query.session || route.query.action) && !selected
+            "
+            class="pa-4"
+            role="status"
+          >
+            {{
+              ordered.length ? '未找到该场次，以下为最新记录。' : '未找到该场次，请核对通知原文。'
+            }}
+          </p>
+          <div v-if="ordered.length" ref="timetable" class="detail-section" tabindex="-1">
+            <SessionActions
+              v-for="{ session, ordinal } in ordered"
+              :key="session.id"
+              :session="session"
+              :notice="notice"
+              :ordinal="ordinal"
+              :now="now"
+              :selected="
+                session.id === selected?.id && typeof route.query.action === 'string'
+                  ? route.query.action
+                  : ''
+              "
+              @locate="locateEvidence"
             />
-            <div v-else class="text-center text-medium-emphasis pa-4">
-              <v-icon size="32" color="grey" class="mb-2">$fileDocumentOutline</v-icon>
-              <div>暂无原文内容，可前往官网查看</div>
-            </div>
-          </v-card-text>
-        </v-card>
-      </section>
-      <section
-        v-if="notice.attachments.length"
-        ref="attachments"
-        tabindex="-1"
-        class="detail-section"
-        aria-label="附件列表"
-      >
-        <v-card class="mb-4" variant="flat" border rounded="lg">
-          <v-card-title class="text-title-medium py-3">
-            <v-icon class="mr-2">$attachment</v-icon>
-            附件列表
-          </v-card-title>
-          <v-divider />
-          <v-list>
-            <v-list-item
-              v-for="(att, idx) in notice.attachments"
-              :key="idx"
-              :title="att.name"
-              :prepend-icon="getAttachmentIcon(att.name, att.url)"
-            >
-              <template #title
-                ><span class="text-wrap">{{ att.name }}</span></template
-              >
-              <a
-                v-if="normalizeHttpUrl(att.url)"
-                :href="att.url"
-                target="_blank"
-                rel="noopener noreferrer"
-                class="text-primary"
-                :aria-label="`打开附件：${att.name}`"
-                >打开附件</a
-              >
-              <span v-else>链接不可用，请到官网查看</span>
-              <template v-if="normalizeHttpUrl(att.url)" #append>
+          </div>
+        </div>
+
+        <div class="reader-column">
+          <div class="paper">
+            <section ref="original" tabindex="-1" class="detail-section" aria-label="通知原文">
+              <div class="section-heading">
+                <h2>通知原文</h2>
                 <v-btn
-                  icon
+                  v-if="notice.originUrl"
+                  :href="notice.originUrl"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  min-height="44"
                   variant="text"
-                  size="small"
-                  :aria-label="`复制附件链接：${att.name}`"
-                  @click.stop="copyAttachmentUrl(att.url)"
+                  color="primary"
+                  append-icon="$link"
                 >
-                  <v-icon>$contentCopy</v-icon>
-                  <v-tooltip activator="parent" location="top">复制链接</v-tooltip>
+                  查看来源页面
                 </v-btn>
-              </template>
-            </v-list-item>
-          </v-list>
-        </v-card>
-      </section>
-      <RelatedNotices :notice-id="notice.id" />
-      <NoticeCorrection :key="'correction-' + notice.id" :notice="notice" />
-    </v-container>
+              </div>
+              <div
+                v-if="safeContent"
+                ref="article"
+                class="clean-content"
+                tabindex="-1"
+                @click="handleContentClick"
+                @keydown="handleContentKeydown"
+                v-html="safeContent"
+              />
+              <p v-else class="empty-article" role="status">
+                <template v-if="refreshing">正在加载原文…</template>
+                <template v-else-if="notice.originUrl">暂无原文内容，可前往官网查看。</template>
+                <template v-else-if="notice.attachments.length"
+                  >暂无原文内容，请查看下方附件。</template
+                >
+                <template v-else>暂无原文内容，也没有可用的来源链接。</template>
+              </p>
+            </section>
+            <section
+              v-if="notice.attachments.length"
+              ref="attachments"
+              tabindex="-1"
+              class="detail-section attachments"
+              aria-label="附件列表"
+            >
+              <div class="section-heading">
+                <h2>附件列表</h2>
+                <span>{{ notice.attachments.length }} 个文件</span>
+              </div>
+              <v-list class="attachment-list">
+                <v-list-item
+                  v-for="(att, idx) in notice.attachments"
+                  :key="idx"
+                  :title="att.name"
+                  :prepend-icon="getAttachmentIcon(att.name, att.url)"
+                >
+                  <template #title
+                    ><span class="attachment-name">{{ att.name }}</span></template
+                  >
+                  <a
+                    v-if="normalizeHttpUrl(att.url)"
+                    :href="att.url"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="attachment-link"
+                    :aria-label="`打开附件：${att.name}`"
+                    >打开附件</a
+                  >
+                  <span v-else>链接不可用，请到官网查看</span>
+                  <template v-if="normalizeHttpUrl(att.url)" #append>
+                    <v-btn
+                      icon
+                      variant="text"
+                      size="44"
+                      :aria-label="`复制附件链接：${att.name}`"
+                      @click.stop="copyAttachmentUrl(att.url)"
+                    >
+                      <v-icon>$contentCopy</v-icon>
+                      <v-tooltip activator="parent" location="top">复制链接</v-tooltip>
+                    </v-btn>
+                  </template>
+                </v-list-item>
+              </v-list>
+            </section>
+          </div>
+          <RelatedNotices :notice-id="notice.id" />
+          <NoticeCorrection :key="'correction-' + notice.id" :notice="notice" />
+        </div>
+      </div>
+    </div>
 
     <Teleport v-if="notice && actionTarget" :to="actionTarget">
       <div class="detail-actions">
-        <div class="detail-actions__group">
-          <template v-if="feedbackUserId && feedback.enabled">
-            <v-btn
-              icon
-              size="44"
-              variant="text"
-              :color="interest === 'interested' ? 'primary' : 'default'"
-              :aria-pressed="interest === 'interested'"
-              aria-label="感兴趣"
-              title="感兴趣"
-              @click="toggleInterest"
-            >
-              <v-icon aria-hidden="true">{{
-                interest === 'interested' ? '$thumbUp' : '$thumbUpOutline'
-              }}</v-icon>
-            </v-btn>
-            <v-btn
-              icon
-              size="44"
-              variant="text"
-              :color="interest === 'not_interested' ? 'error' : 'default'"
-              :aria-pressed="interest === 'not_interested'"
-              aria-label="不感兴趣"
-              aria-haspopup="dialog"
-              title="不感兴趣"
-              @click="dismissalDialog?.open(notice)"
-            >
-              <v-icon aria-hidden="true">{{
-                interest === 'not_interested' ? '$thumbDown' : '$thumbDownOutline'
-              }}</v-icon>
-            </v-btn>
-          </template>
+        <div
+          v-if="feedbackUserId && feedback.enabled"
+          class="detail-actions__group"
+          role="group"
+          aria-label="推荐反馈"
+        >
+          <v-btn
+            icon
+            size="44"
+            variant="text"
+            :color="interest === 'interested' ? 'primary' : 'default'"
+            :aria-pressed="interest === 'interested'"
+            aria-label="感兴趣"
+            title="感兴趣"
+            @click="toggleInterest"
+          >
+            <v-icon aria-hidden="true">{{
+              interest === 'interested' ? '$thumbUp' : '$thumbUpOutline'
+            }}</v-icon>
+          </v-btn>
+          <v-btn
+            icon
+            size="44"
+            variant="text"
+            :color="interest === 'not_interested' ? 'error' : 'default'"
+            :aria-pressed="interest === 'not_interested'"
+            aria-label="不感兴趣"
+            aria-haspopup="dialog"
+            title="不感兴趣"
+            @click="dismissalDialog?.open(notice)"
+          >
+            <v-icon aria-hidden="true">{{
+              interest === 'not_interested' ? '$thumbDown' : '$thumbDownOutline'
+            }}</v-icon>
+          </v-btn>
         </div>
         <div class="detail-actions__group" role="group" aria-label="通知操作">
           <TaskEditor :key="'task-' + notice.id" :notice="notice" icon-only />
@@ -660,6 +680,7 @@ function handleContentKeydown(event: KeyboardEvent): void {
             size="44"
             variant="text"
             :color="isPinned ? 'primary' : 'default'"
+            :aria-pressed="isPinned"
             :aria-label="isPinned ? '取消置顶通知' : '置顶通知'"
             :title="isPinned ? '取消置顶' : '置顶'"
             @click="togglePin"
@@ -670,18 +691,20 @@ function handleContentKeydown(event: KeyboardEvent): void {
             icon
             size="44"
             variant="text"
-            :color="isStarred ? 'amber' : 'default'"
+            :color="isStarred ? 'primary' : 'default'"
+            aria-haspopup="dialog"
             :aria-label="isStarred ? '管理通知收藏' : '收藏通知'"
             :title="isStarred ? '管理收藏' : '收藏'"
             @click="showFolder = true"
           >
-            <v-icon aria-hidden="true">{{ isStarred ? '$star' : '$starOutline' }}</v-icon>
+            <v-icon aria-hidden="true" :icon="isStarred ? mdiBookmark : mdiBookmarkOutline" />
           </v-btn>
           <v-btn
             icon
             size="44"
             variant="text"
             aria-label="分享通知"
+            aria-haspopup="dialog"
             title="分享"
             @click="showShare = true"
           >
@@ -722,55 +745,212 @@ function handleContentKeydown(event: KeyboardEvent): void {
 
 <style scoped>
 @layer notifai-components {
-  .detail-toolbar :deep(.v-toolbar__content) {
-    container-type: inline-size;
+  .reader-bar,
+  .detail-container {
+    inline-size: 100%;
+    max-inline-size: var(--page-width);
+    margin-inline: auto;
+    padding-inline: var(--page-gutter);
   }
-  @container (max-width: 23rem) {
-    .detail-toolbar :deep(.v-app-bar-title) {
-      margin-inline-start: 0;
-      font-size: min(1.125rem, 5.5cqi);
-    }
-    .detail-toolbar :deep(.v-btn:not(.v-btn--icon)) {
-      padding-inline: 8px;
-      min-width: 44px;
-      font-size: min(0.875rem, 5cqi);
-    }
+  .reader-bar,
+  .reader-bar nav,
+  .section-heading {
+    display: flex;
+    align-items: center;
+  }
+  .reader-bar :deep(.v-app-bar-title) {
+    margin-inline-start: 6px;
+    font-size: 1.125rem;
+  }
+  .reader-bar nav :deep(.v-btn) {
+    min-inline-size: 44px;
+    min-block-size: 44px;
+    padding-inline: 12px;
+  }
+  .load-failure {
+    max-inline-size: 32rem;
+    margin: 12svh auto;
+    padding: var(--page-gutter);
+    display: grid;
+    justify-items: center;
+    gap: 16px;
+    text-align: center;
+    overflow-wrap: anywhere;
   }
   .detail-container {
-    max-inline-size: 56rem;
+    --reader-gap: clamp(16px, 2vw, 28px);
+    padding-block-end: var(--reader-gap);
     overflow-wrap: anywhere;
   }
+  .detail-container :deep(:focus-visible),
   .detail-section {
-    scroll-margin-block-start: calc(var(--v-layout-top, 64px) + 12px);
+    scroll-margin-block: calc(var(--v-layout-top, 56px) + 12px)
+      calc(var(--v-layout-bottom, 0px) + 12px);
+  }
+  .masthead {
+    padding-block: clamp(20px, 3vw, 40px) var(--reader-gap);
+  }
+  .classification {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    align-items: center;
+    list-style: none;
+    font-size: 0.875rem;
+    font-weight: 650;
+    color: rgb(var(--v-theme-primary));
+    margin-block-end: 10px;
+  }
+  .classification li:first-child {
+    padding-inline-start: 10px;
+    border-inline-start: 3px solid;
+  }
+  .classification li + li {
+    padding-inline-start: 12px;
+    border-inline-start: var(--panel-line);
   }
   .detail-title {
-    line-height: 1.45;
+    font-size: var(--page-heading);
+    line-height: 1.4;
+    font-weight: 750;
+    text-wrap: pretty;
+  }
+  .byline {
+    margin-block-start: 12px;
+    line-height: 1.8;
+    font-size: 0.9375rem;
+    font-variant-numeric: tabular-nums;
+    color: var(--muted-ink);
+  }
+  .byline .v-icon {
+    margin-inline-end: 6px;
+  }
+  .byline a,
+  .attachment-link,
+  .clean-content :deep(a[href]) {
+    color: rgb(var(--v-theme-primary));
+    text-underline-offset: 0.2em;
+  }
+  .byline a {
+    font-weight: 650;
+    text-decoration: none;
+  }
+  .byline a:hover {
+    text-decoration: underline;
+  }
+  .reader-layout {
+    display: grid;
+    align-items: start;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--reader-gap);
+  }
+  .reading-notes,
+  .paper {
+    background: rgb(var(--v-theme-surface));
+    border: var(--panel-line);
+    border-radius: var(--panel-radius);
+    box-shadow: var(--panel-shadow);
+  }
+  .paper {
+    padding: 0 clamp(16px, 3vw, 40px) var(--reader-gap);
+  }
+  .section-heading {
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 4px;
+    padding-block: 10px;
+    min-block-size: 64px;
+    border-block-end: var(--panel-line);
+    font-size: 0.875rem;
+    color: var(--muted-ink);
+  }
+  .section-heading h2 {
+    font-size: 1.125rem;
+    color: rgb(var(--v-theme-on-surface));
+  }
+  .section-heading .v-btn {
+    padding-inline: 8px;
+  }
+  .empty-article {
+    padding-block: var(--reader-gap);
+    color: var(--muted-ink);
+  }
+  .attachments {
+    margin-block-start: var(--reader-gap);
+    border-block-start: var(--panel-line);
+  }
+  .attachment-list :deep(.v-list-item) {
+    padding: 10px 4px;
+  }
+  .attachment-list :deep(.v-list-item + .v-list-item) {
+    border-block-start: var(--panel-line);
+  }
+  .attachment-list :deep(.v-list-item__prepend .v-icon) {
+    opacity: 1;
+    color: rgb(var(--v-theme-primary));
+  }
+  .attachment-name {
+    white-space: normal;
     overflow-wrap: anywhere;
+    font-weight: 600;
   }
-
-  .detail-page {
-    min-height: 100vh;
-    background: rgb(var(--v-theme-background));
+  .attachment-link {
+    display: inline-block;
+    padding-block: 6px;
+    font-size: 0.875rem;
   }
-
   .detail-actions,
   .detail-actions__group {
     display: flex;
     flex-direction: var(--detail-action-direction, column);
     align-items: center;
   }
-
   .detail-actions {
-    justify-content: space-between;
+    justify-content: center;
     flex: 1;
-    min-height: 100%;
-    gap: 8px;
+    min-block-size: 100%;
+    gap: 12px;
   }
-
   .detail-actions__group {
     gap: 4px;
   }
+  .detail-actions :deep(.v-btn[aria-pressed='true']) {
+    background: var(--accent-wash);
+  }
+  @media (min-width: 960px) {
+    .reader-layout {
+      grid-template-columns: minmax(20rem, 34%) minmax(0, 1fr);
+    }
+    .detail-actions {
+      justify-content: start;
+    }
+    .detail-actions__group + .detail-actions__group {
+      padding-block-start: 12px;
+      border-block-start: var(--panel-line);
+    }
+  }
+  @media (max-width: 599px) {
+    .reader-bar {
+      padding-inline: 4px 8px;
+    }
+    .reader-bar :deep(.v-app-bar-title) {
+      margin-inline-start: 0;
+      font-size: 1rem;
+    }
+    .reader-bar nav :deep(.v-btn) {
+      padding-inline: 6px;
+    }
+    .reader-bar nav :deep(.v-btn__prepend) {
+      display: none;
+    }
+    .byline {
+      font-size: 0.875rem;
+    }
+  }
   @media (max-width: 359px) {
+    .overview-link {
+      display: none;
+    }
     .detail-actions,
     .detail-actions__group {
       gap: 0;
@@ -780,51 +960,38 @@ function handleContentKeydown(event: KeyboardEvent): void {
       min-width: 0;
     }
   }
-
   .clean-content {
-    font-size: 1rem;
-    line-height: 1.8;
+    margin-block-start: var(--reader-gap);
+    font-size: clamp(1rem, 0.9rem + 0.22vw, 1.0625rem);
+    line-height: 1.9;
     color: rgb(var(--v-theme-on-surface));
-    overflow-wrap: break-word;
+    overflow-wrap: anywhere;
   }
-
   .clean-content :deep(img) {
-    max-width: 100%;
-    height: auto;
+    max-inline-size: 100%;
+    block-size: auto;
     border-radius: 8px;
-    margin: 8px 0;
-    cursor: pointer;
-    transition: transform 0.2s;
+    margin-block: 8px;
+    cursor: zoom-in;
   }
-
-  .clean-content :deep(img:hover) {
-    transform: scale(1.02);
-  }
-
   .clean-content :deep(table) {
-    max-width: 100%;
+    max-inline-size: 100%;
     display: block;
     overflow-x: auto;
     border-collapse: collapse;
-    margin: 16px 0;
+    margin-block: 16px;
+    font-size: 0.9375rem;
+    line-height: 1.6;
   }
-
   .clean-content :deep(td),
   .clean-content :deep(th) {
-    border: 1px solid rgb(var(--v-border-color));
+    border: var(--panel-line);
     padding: 8px 12px;
+    min-inline-size: 5em;
   }
-
-  .clean-content :deep(a) {
-    color: rgb(var(--v-theme-primary));
-    text-decoration: none;
+  .clean-content :deep(th) {
+    background: var(--accent-wash);
   }
-
-  .clean-content :deep(a:hover) {
-    text-decoration: underline;
-  }
-
-  /* ---- Markdown 渲染样式 ---- */
   .clean-content :deep(h1),
   .clean-content :deep(h2),
   .clean-content :deep(h3),
@@ -851,7 +1018,7 @@ function handleContentKeydown(event: KeyboardEvent): void {
   }
 
   .clean-content :deep(p) {
-    margin: 10px 0;
+    margin-block: 0.85em;
   }
 
   .clean-content :deep(ul),
@@ -867,9 +1034,9 @@ function handleContentKeydown(event: KeyboardEvent): void {
   .clean-content :deep(blockquote) {
     margin: 12px 0;
     padding: 4px 16px;
-    border-left: 4px solid rgb(var(--v-theme-on-surface-variant));
-    background: rgb(var(--v-theme-background));
-    color: rgb(var(--v-theme-on-surface-variant));
+    border-inline-start: 3px solid rgb(var(--v-theme-primary));
+    background: var(--accent-wash);
+    color: var(--muted-ink);
   }
 
   .clean-content :deep(pre) {

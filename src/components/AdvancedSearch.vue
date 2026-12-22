@@ -191,7 +191,7 @@ function resetFilters() {
   >
     <v-card rounded="xl">
       <v-card-title class="d-flex align-center justify-space-between">
-        <span>高级搜索</span>
+        <span><v-icon icon="$filterVariant" color="primary" class="me-2" />高级搜索</span>
         <v-btn icon variant="text" size="small" aria-label="关闭高级搜索" @click="emit('close')">
           <v-icon>$close</v-icon>
         </v-btn>
@@ -199,7 +199,7 @@ function resetFilters() {
       <v-divider />
 
       <v-card-text class="search-form px-4 px-sm-6">
-        <!-- 关键词 -->
+        <h3 class="text-title-small mb-3">检索范围</h3>
         <v-text-field
           v-model="filters.keyword"
           label="关键词"
@@ -293,7 +293,7 @@ function resetFilters() {
           />
         </div>
 
-        <!-- 筛选条件 -->
+        <h3 class="text-title-small mb-3">通知状态</h3>
         <div class="tri-state-filters mb-4">
           <div class="tri-state-filter">
             <span class="text-body-small text-medium-emphasis">截止日期</span>
@@ -399,6 +399,17 @@ function resetFilters() {
 
 <style scoped>
 @layer notifai-components {
+  .search-form h3 {
+    color: rgb(var(--v-theme-primary));
+    font-weight: 700;
+  }
+  .tri-state-filter {
+    display: grid;
+    gap: 6px;
+    padding: 10px;
+    border-radius: 12px;
+    background: rgb(var(--v-theme-background));
+  }
   .search-fields {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 215px), 1fr));
@@ -409,11 +420,6 @@ function resetFilters() {
     display: grid;
     gap: 12px;
     grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-
-  .tri-state-filter {
-    display: grid;
-    gap: 6px;
   }
 
   .tri-state-filter :deep(.v-btn-toggle) {

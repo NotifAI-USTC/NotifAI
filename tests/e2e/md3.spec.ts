@@ -377,9 +377,9 @@ for (const width of [320, 390, 768, 960, 1280, 1440]) {
             return cols.filter((col) => Math.abs(col.getBoundingClientRect().top - top) < 1).length
           }),
         )
-        .toBe(width < 960 ? 1 : width < 1145 ? 3 : 4)
+        .toBe(width < 720 ? 1 : width < 1080 ? 2 : 3)
       await expect(page.locator('.v-bottom-navigation')).toHaveCount(width < 960 ? 1 : 0)
-      await expect(page.locator('.v-navigation-drawer')).toHaveCount(width < 960 ? 0 : 1)
+      await expect(page.getByRole('navigation', { name: '主导航' })).toHaveCount(1)
       const card = page.locator('.notice-card').first()
       expect(
         await card.evaluate((element) => parseFloat(getComputedStyle(element).borderRadius)),
@@ -909,9 +909,7 @@ test('keeps notices with an empty publication date and marks the date unknown', 
     .getByRole('link', { name: /^打开通知：/ })
     .click()
   await expect(page).toHaveURL(/#\/detail\/migration-8$/)
-  await expect(page.locator('.v-card-subtitle').filter({ hasText: '计算机学院' })).toContainText(
-    '未知',
-  )
+  await expect(page.getByRole('main')).toContainText(/计算机学院\s*·\s*未知/)
   await expect(page.locator('.clean-content')).toContainText('通知正文')
   await expect(page.getByText(/通知数据格式异常/)).toHaveCount(0)
   expect(state.nativeErrors).toEqual([])

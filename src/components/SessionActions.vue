@@ -27,6 +27,7 @@ const props = defineProps<{
   now: string
   ordinal: number
 }>()
+const emit = defineEmits<{ locate: [text: string] }>()
 const router = useRouter()
 const agenda = useAgenda()
 const snackbar = useSnackbar()
@@ -152,10 +153,10 @@ function download() {
 </script>
 
 <template>
-  <v-card tag="section" flat border rounded="lg" class="session pa-4 mb-4">
-    <h2 class="text-title-medium font-weight-bold">
-      <v-icon icon="$calendarClock" size="21" class="me-1" />
-      <span v-if="!active">【{{ statusLabels[session.status] }}】</span>
+  <section class="session">
+    <h2>
+      <v-icon icon="$calendarClock" color="primary" size="22" class="me-1" />
+      <span v-if="!active" class="text-error">【{{ statusLabels[session.status] }}】</span>
       <span v-if="ordinal">场次 {{ ordinal }} · </span
       >{{
         ordinal || session.category
@@ -165,16 +166,19 @@ function download() {
             : '办理时间'
       }}
     </h2>
-    <p v-if="!active" class="mt-1">此场次已失效，已停止提醒。</p>
-    <p v-else-if="lead && !single" class="my-3 bg-background rounded-lg pa-3 font-weight-medium">
-      <template v-if="lead.audience !== UNKNOWN_AUDIENCE">{{ lead.audience }} · </template
-      >{{ lead.action.label }} · {{ actionTime(lead.action) }}
-      <span v-if="lead.action.status !== 'active'">（{{ statusLabels[lead.action.status] }}）</span>
-      <span v-else-if="!actionable(lead.action)"
-        >（{{ verificationLabels[lead.action.verification] }}）</span
-      >
+    <p v-if="!active" class="text-error">此场次已失效，已停止提醒。</p>
+    <p v-else-if="lead && !single" class="lead">
+      <template v-if="lead.audience !== UNKNOWN_AUDIENCE">{{ lead.audience }} · </template>
+      {{ lead.action.label }}
+      <strong>{{ actionTime(lead.action) }}</strong>
+      <span v-if="lead.action.status !== 'active'" class="text-error">{{
+        statusLabels[lead.action.status]
+      }}</span>
+      <span v-else-if="!actionable(lead.action)" class="text-warning">{{
+        verificationLabels[lead.action.verification]
+      }}</span>
     </p>
-    <p v-if="session.category" class="mt-1">
+    <p v-if="session.category" class="location">
       {{
         [
           session.category,
@@ -188,17 +192,37 @@ function download() {
           .join(' · ')
       }}
     </p>
-    <p v-if="session.organizer">主办方：{{ session.organizer }}</p>
-    <p v-if="session.speaker">报告人：{{ session.speaker }}</p>
-    <p v-if="session.category">资格范围：{{ session.audience || '未注明' }}</p>
-    <p v-if="active && (registration || session.category)">
-      报名：{{ registration || '待核对' }}
-      <span v-if="session.actions.some((a) => a.capacityLimited)"> · 名额有限</span>
-    </p>
+    <dl class="session-facts">
+      <div v-if="session.organizer">
+        <dt>主办方</dt>
+        <dd>{{ session.organizer }}</dd>
+      </div>
+      <div v-if="session.speaker">
+        <dt>报告人</dt>
+        <dd>{{ session.speaker }}</dd>
+      </div>
+      <div v-if="session.category">
+        <dt>资格范围</dt>
+        <dd>{{ session.audience || '未注明' }}</dd>
+      </div>
+      <div v-if="active && (registration || session.category)">
+        <dt>报名</dt>
+        <dd>
+          {{ registration || '待核对' }}
+          <span v-if="session.actions.some((a) => a.capacityLimited)"> · 名额有限</span>
+        </dd>
+      </div>
+      <div v-if="active && session.category && !event">
+        <dt>开场时间</dt>
+        <dd>待核对</dd>
+      </div>
+      <div v-else-if="event && event.id !== lead?.action.id">
+        <dt>开场</dt>
+        <dd>{{ actionTime(event) }}</dd>
+      </div>
+    </dl>
     <p v-if="attendance">旁听规则（原文）：{{ attendance }}</p>
-    <p v-if="active && session.category && !event">开场时间待核对。</p>
-    <p v-else-if="event && event.id !== lead?.action.id">开场：{{ actionTime(event) }}</p>
-    <div class="d-flex align-center flex-wrap ga-2 mt-2">
+    <div class="source-links">
       <v-btn
         v-if="active && registration && registration !== '无需报名' && official"
         :href="official"
@@ -225,27 +249,28 @@ function download() {
       :is="bare ? 'div' : 'details'"
       v-for="group in groups"
       :key="group.audience"
-      :open="!group.other || group.priority === 0"
-      class="mt-2"
+      :open="bare ? undefined : !group.other || group.priority === 0"
+      class="role-group"
     >
-      <summary v-if="!bare" class="font-weight-bold">
-        {{ group.other ? '其他角色 · ' : '' }}{{ group.audience }}
-        <v-chip size="small" variant="tonal" class="ms-1">{{ group.actions.length }} 项</v-chip>
+      <summary v-if="!bare">
+        <span>{{ group.other ? '其他角色 · ' : '' }}{{ group.audience }}</span>
+        <span class="role-count">{{ group.actions.length }} 项</span>
+        <v-icon icon="$chevronRight" size="20" />
       </summary>
       <article
         v-for="a in group.actions"
         :key="a.id"
-        class="action py-3"
+        class="action"
         :aria-current="a.id === selected ? 'true' : undefined"
       >
-        <h3 class="text-title-medium">
-          <span v-if="a.status !== 'active'">【{{ statusLabels[a.status] }}】</span>
-          {{ a.label }} · {{ actionTime(a) }}
+        <h3>
+          <span v-if="a.status !== 'active'" class="text-error"
+            >【{{ statusLabels[a.status] }}】</span
+          >
+          {{ a.label }}
+          <span class="action-date">{{ actionTime(a) }}</span>
         </h3>
-        <p
-          class="text-body-medium my-1"
-          :class="active && actionable(a) ? 'text-on-surface-variant' : 'text-warning'"
-        >
+        <p class="verification" :class="{ 'text-warning': !active || !actionable(a) }">
           <v-icon
             :icon="active && actionable(a) ? '$checkCircleOutline' : '$alertCircleOutline'"
             size="16"
@@ -255,16 +280,16 @@ function download() {
           <span v-else-if="a.date && !a.time"> · 具体时刻未注明</span>
           <span v-if="a.capacityLimited"> · 名额有限</span>
         </p>
-        <p v-if="a.previousDate" class="font-weight-bold my-1">
+        <p v-if="a.previousDate" class="action-change">
           时间有变：原 {{ a.previousDate }} {{ a.previousTime }} → 现 {{ actionTime(a) }}（{{
             session.source
           }}）。请核对自定提醒。
         </p>
-        <p v-if="a.kind === 'window' && irreversible" class="my-1 font-weight-bold">
+        <p v-if="a.kind === 'window' && irreversible" class="action-change">
           原文提醒：{{ irreversible }}
         </p>
-        <p v-if="!actionable(a) || !active">不用于自动提醒。</p>
-        <div v-if="a.kind !== 'publication'" class="d-flex flex-wrap ga-2 mt-2">
+        <p v-if="!actionable(a) || !active" class="verification">不用于自动提醒。</p>
+        <div v-if="a.kind !== 'publication'" class="action-buttons">
           <v-btn
             v-if="tasks.has(a.id)"
             :to="{ path: '/agenda', query: { task: tasks.get(a.id) } }"
@@ -275,7 +300,8 @@ function download() {
           <v-btn
             v-else-if="active && actionable(a)"
             color="primary"
-            variant="tonal"
+            :variant="a.id === selected ? 'flat' : 'tonal'"
+            prepend-icon="$plus"
             :disabled="!agenda.ready"
             @click="add(a)"
           >
@@ -299,13 +325,17 @@ function download() {
               >已核对，加入个人待办</v-btn
             >
           </details>
+          <v-btn
+            v-if="a.noticeId === notice.id && notice.cleanContent && a.evidence"
+            color="primary"
+            variant="text"
+            @click="emit('locate', a.evidence)"
+            >核对原句</v-btn
+          >
         </div>
       </article>
     </component>
-    <div
-      v-if="(ordinal || session.category) && features.events"
-      class="d-flex flex-wrap align-center ga-2 mt-1"
-    >
+    <div v-if="(ordinal || session.category) && features.events" class="session-export">
       <v-btn variant="text" prepend-icon="$link" @click="copyLink()">复制单场链接</v-btn>
       <details v-if="active && event && session.category && features.calendar">
         <summary>订阅本场活动</summary>
@@ -320,50 +350,163 @@ function download() {
         </div>
       </details>
     </div>
-  </v-card>
+  </section>
 </template>
 
 <style scoped>
-.session {
-  overflow-wrap: anywhere;
-  line-height: 1.65;
-  font-variant-numeric: tabular-nums;
-}
-summary {
-  cursor: pointer;
-  min-height: 44px;
-  padding-block: 0.6rem;
-}
-summary:hover,
-a:not(.v-btn) {
-  color: rgb(var(--v-theme-primary));
-  text-decoration: underline;
-}
-.session > details,
-.action + .action {
-  border-top: thin solid rgba(var(--v-border-color), var(--v-border-opacity));
-}
-.action {
-  padding-inline-start: 12px;
-  border-inline-start: 3px solid rgb(var(--v-theme-surface-variant));
-}
-.action[aria-current] {
-  border-inline-start: 3px solid rgb(var(--v-theme-primary));
-  padding-inline-start: 0.8rem;
-}
-.session :deep(.v-btn) {
-  height: auto;
-  min-height: 44px;
-  max-width: 100%;
-  white-space: normal;
-}
-.confirmation {
-  flex-basis: 100%;
-  min-inline-size: 0;
-}
-.session :deep(.v-btn__content) {
-  white-space: normal;
-  min-width: 0;
-  padding-block: 0.4rem;
+@layer notifai-components {
+  .session {
+    border-block-start: var(--panel-line);
+    padding: var(--reader-gap);
+    overflow-wrap: anywhere;
+    font-size: 0.9375rem;
+    line-height: 1.65;
+    font-variant-numeric: tabular-nums;
+  }
+  h2 {
+    font-size: 1.125rem;
+    line-height: 1.45;
+    margin-block-end: 12px;
+  }
+  .lead {
+    padding-inline-start: 12px;
+    margin-block-end: 14px;
+    border-inline-start: 3px solid rgb(var(--v-theme-primary));
+  }
+  .lead strong,
+  .action-date {
+    display: block;
+    color: rgb(var(--v-theme-primary));
+  }
+  .lead strong {
+    font-size: 1.0625rem;
+  }
+  .location {
+    font-weight: 600;
+    margin-block-end: 8px;
+  }
+  .session-facts > div {
+    display: grid;
+    grid-template-columns: 4.5em minmax(0, 1fr);
+    gap: 8px;
+    margin-block-end: 6px;
+  }
+  dt,
+  .role-count,
+  .verification {
+    color: var(--muted-ink);
+  }
+  .source-links,
+  .action-buttons,
+  .session-export {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .source-links:not(:empty),
+  .action-buttons:not(:empty) {
+    margin-block-start: 8px;
+  }
+  summary {
+    cursor: pointer;
+    min-block-size: 44px;
+    padding-block: 10px;
+  }
+  summary:hover,
+  summary:focus-visible,
+  a:not(.v-btn) {
+    color: rgb(var(--v-theme-primary));
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+  }
+  .role-group,
+  .session-export {
+    margin-block-start: 12px;
+    border-block-start: var(--panel-line);
+  }
+  .role-group > summary {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-weight: 650;
+    font-size: 1rem;
+    padding-block: 12px;
+  }
+  .role-group > summary::-webkit-details-marker {
+    display: none;
+  }
+  .role-group[open] > summary .v-icon {
+    transform: rotate(90deg);
+  }
+  .role-count {
+    margin-inline-start: auto;
+    white-space: nowrap;
+    font-size: 0.875rem;
+    font-weight: 500;
+  }
+  .action {
+    position: relative;
+    padding: 8px 0 8px 18px;
+  }
+  .action::before {
+    content: '';
+    position: absolute;
+    inset-block-start: calc(8px + 0.55rem);
+    inset-inline-start: 0;
+    inline-size: 8px;
+    block-size: 8px;
+    border-radius: 50%;
+    background: rgb(var(--v-theme-primary));
+  }
+  .action + .action {
+    border-block-start: var(--panel-line);
+  }
+  .action[aria-current] {
+    padding-inline-end: 10px;
+    background: var(--accent-wash);
+    border-radius: 8px;
+  }
+  .action[aria-current]::before {
+    inset-block: 8px;
+    inline-size: 3px;
+    block-size: auto;
+    border-radius: 3px;
+  }
+  .action h3 {
+    font-size: 1rem;
+    font-weight: 650;
+  }
+  .action-date {
+    font-weight: 600;
+  }
+  .verification {
+    font-size: 0.875rem;
+    margin-block-start: 4px;
+  }
+  .action-change {
+    margin-block: 8px;
+    color: rgb(var(--v-theme-warning));
+    font-weight: 600;
+  }
+  .session-export {
+    padding-block-start: 12px;
+  }
+  .session :deep(.v-btn) {
+    height: auto;
+    min-height: 44px;
+    max-width: 100%;
+    padding-inline: 12px;
+    white-space: normal;
+  }
+  .confirmation {
+    flex-basis: 100%;
+    min-inline-size: 0;
+  }
+  .session :deep(.v-btn__content) {
+    white-space: normal;
+    min-width: 0;
+    padding-block: 0.4rem;
+  }
 }
 </style>

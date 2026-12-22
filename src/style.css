@@ -1,4 +1,15 @@
 @layer notifai-base {
+  :where(button) {
+    appearance: none;
+    background: transparent;
+    border: none;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+  }
+  :where(button:disabled) {
+    cursor: not-allowed;
+  }
   /* ========== 全局重置 ========== */
   *,
   *::before,
@@ -21,8 +32,58 @@
     -moz-osx-font-smoothing: grayscale;
   }
 
+  .v-theme--light,
+  .v-theme--dark {
+    --page-width: 1280px;
+    --page-gutter: clamp(14px, 3vw, 36px);
+    --page-heading: clamp(1.5rem, 2.6vw, 2rem);
+    --panel-radius: 18px;
+    --panel-line: 1px solid rgba(var(--v-theme-on-surface), 0.12);
+    --panel-shadow: 0 3px 14px rgb(17 47 103 / 4%);
+    --accent-wash: rgba(var(--v-theme-primary), 0.085);
+    --muted-ink: rgb(var(--v-theme-on-surface-variant));
+  }
+  .v-theme--dark {
+    --panel-shadow: 0 3px 14px rgb(0 0 0 / 10%);
+    --campus-art-opacity: 0.78;
+    --accent-wash: rgba(var(--v-theme-primary), 0.13);
+  }
   .v-application {
     font-family: inherit;
+  }
+  .v-application .v-list-item--disabled {
+    opacity: 1;
+    color: var(--muted-ink);
+    cursor: not-allowed;
+  }
+  .v-application .v-list-item--disabled .v-list-item__prepend {
+    opacity: 0.65;
+  }
+  .v-application .v-btn {
+    text-transform: none;
+    font-weight: 550;
+  }
+  .v-application .v-btn:not(.v-btn--icon, .v-btn-group > *, .v-bottom-navigation *) {
+    border-radius: 10px;
+  }
+  .v-application .v-field--variant-outlined {
+    border-radius: 12px;
+  }
+  .v-application .v-dialog > .v-overlay__content > .v-card {
+    border-radius: var(--panel-radius);
+  }
+  .v-application :where(h1, h2, h3) {
+    overflow-wrap: anywhere;
+    text-wrap: pretty;
+  }
+  html {
+    scroll-padding-block-start: 80px;
+  }
+  @media (max-width: 959px) {
+    html {
+      scroll-padding-block-start: 68px;
+      scroll-padding-block-end: calc(72px + env(safe-area-inset-bottom));
+    }
   }
   .v-application :where(.v-btn, .v-chip) {
     letter-spacing: normal;

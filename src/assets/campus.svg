@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 550 240" fill="none">
+  <defs>
+    <pattern id="windows" width="16" height="18" patternUnits="userSpaceOnUse">
+      <path fill="#7fa8ef" d="M1 2h12v12H1z"/><path stroke="#d6eaff" d="M7 2v12"/>
+    </pattern>
+    <pattern id="glass" width="12" height="24" patternUnits="userSpaceOnUse">
+      <path fill="#7399e5" d="M1 1h10v22H1z"/><path fill="#b2dcff" d="M1 1h10v8H1z"/>
+    </pattern>
+    <g id="tree">
+      <path fill="currentColor" d="M19 0C8 0 4 9 5 17c-12 12-3 32 12 30 24 2 27-22 17-29C36 7 27 0 19 0Z"/>
+      <path stroke="#305c9c" stroke-width="1.6" stroke-linecap="round" d="M19 14v44m0-23-9-10m9 3 8-8"/>
+    </g>
+    <g id="pine"><path fill="currentColor" d="m12 0 10 27h-5l8 16h-9l10 18H0l9-18H2l7-16H4Z"/></g>
+  </defs>
+  <circle cx="415" cy="90" r="60" fill="#ffdb80"/>
+  <g fill="#fff" opacity=".86">
+    <path d="M64 97h106c-8-10-18-12-29-9-5-19-31-22-44-4-16-4-26 3-33 13Z"/>
+    <path d="M410 69h115c-4-10-17-11-23-10-9-22-44-25-55-1-12-3-26 2-37 11Z"/>
+  </g>
+  <path fill="#bad5ff" d="M31 208q55-51 91-44l43-31 27 10 52-26 86 39 62-20q47-55 103-37l55-22v137Z"/>
+  <path fill="#a2c5ff" d="M405 185q77-95 145-67v100H392Z"/>
+  <g stroke="#5079c5" stroke-width="2.2" stroke-linecap="round"><path d="M340 56q8-2 12 5 1-8 9-11m-2 24q6-1 9 4 2-6 7-8M159 60q7-3 12 3 1-6 7-9"/></g>
+  <g fill="#d9edff"><path d="M119 138h116v69H119zM414 122h102v85H414z"/></g>
+  <path fill="url(#windows)" d="M124 145h100v58H124zM420 128h88v78h-88z"/>
+  <path fill="#688ccc" d="M116 135h119v5H116zM409 120h110v5H409z"/>
+  <path fill="#80a4ed" d="M244 53h43l26 13v135h-69z"/>
+  <path fill="#f9fdff" d="M231 55h57v146h-57z"/>
+  <path fill="url(#glass)" d="M239 108h41v86h-41zM296 73h12v117h-12z"/>
+  <path fill="#476fc7" d="M226 51h66v7h-66zM232 99h55v3h-55zM254 35h11v16h-11z"/>
+  <path stroke="#476fc7" stroke-width="2" d="M259 36V14"/>
+  <path fill="#ff8862" d="M260 13q11-4 23 4l-5 10q-12-6-18-3Z"/>
+  <circle cx="259" cy="79" r="14" fill="#ebf4ff" stroke="#315cbb" stroke-width="2.5"/>
+  <path stroke="#315cbb" stroke-linecap="round" stroke-width="2.5" d="M259 70v10l7 3"/>
+  <path fill="#f7fbff" d="M175 121h65v83h-65zM314 135h130v70H314z"/>
+  <path fill="url(#windows)" d="M181 126h51v70h-51zM318 139h122v65H318z"/>
+  <path fill="#436cc6" d="M170 116h71v5h-71zM309 130h139v6H309z"/>
+  <path fill="#a5c4f6" d="M202 156h180v50H202z"/>
+  <path fill="#517ccf" d="M202 167h180v39H202z"/>
+  <path stroke="#f3f9ff" stroke-width="8" d="M209 162v44m23-44v44m23-44v44m23-44v44m23-44v44m23-44v44m23-44v44m23-44v44"/>
+  <path fill="#f5fbff" d="M190 144h201v21H190zM194 201h196v5H194z"/>
+  <path fill="#426bc3" d="M186 140h209v5H186zM190 205h204v5H190z"/>
+  <text x="291" y="159" font-size="11.5" font-family="serif" font-weight="700" text-anchor="middle" letter-spacing="3" fill="#3155a7">中国科学技术大学</text>
+  <path fill="#74bcbf" d="M36 217q24-36 48-24c14-25 34-25 48 1q40-22 68 17l128 3q41-36 79-23 35-33 87-12l56-5v66H36Z"/>
+  <use href="#pine" x="132" y="146" color="#397cb5"/><use href="#pine" x="422" y="136" color="#286fae"/>
+  <use href="#tree" x="99" y="151" color="#69c8bd"/><use href="#tree" x="73" y="164" color="#80cbb1"/>
+  <use href="#tree" x="155" y="161" color="#4db2b7"/><use href="#tree" x="395" y="161" color="#88d3b5"/>
+  <use href="#tree" x="456" y="145" color="#3aa9ae"/><use href="#tree" x="490" y="164" color="#63c1ae"/>
+  <path fill="#608fe0" d="M0 240q50-41 146-23t182-1q62-17 130-5t92-11v40Z"/>
+  <path fill="#3f6fc6" d="M0 240q172-17 302-11t248-13v24Z"/>
+  <path stroke="#bce7ff" stroke-width="2" d="M188 222h73m-35 8h101m80-12h43m-72 8h41"/>
+</svg>

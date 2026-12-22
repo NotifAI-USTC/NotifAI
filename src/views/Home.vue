@@ -10,7 +10,7 @@ import {
   watch,
 } from 'vue'
 import { onBeforeRouteLeave, useRouter } from 'vue-router'
-import { mdiViewGridOutline, mdiViewListOutline, mdiTuneVariant } from '@mdi/js'
+import { mdiViewGridOutline, mdiViewListOutline, mdiTuneVariant, mdiArrowUp } from '@mdi/js'
 import { useAccountStore } from '../stores/account'
 import {
   RECOMMENDATION_FEEDBACK_BATCH_SIZE,
@@ -48,7 +48,12 @@ import { loadSearchHistory, recordSearchHistory } from '../utils/searchHistory'
 import { loadBatchNotices } from '../composables/useBatchNoticeLoader'
 import { orderFeed } from '../utils/feedOrder'
 import { useVirtualGrid, VIRTUAL_GRID_MIN_ITEMS } from '../composables/useVirtualGrid'
-import { comparePublishDate, formatLocalTimestamp, shiftLocalDays } from '../utils/date'
+import {
+  comparePublishDate,
+  formatLocalTimestamp,
+  parseLocalDate,
+  shiftLocalDays,
+} from '../utils/date'
 import { comparePoints, deadlinePoints } from '../utils/deadlines'
 import { readNoticeFeedCache, writeNoticeFeedCache } from '../utils/noticeFeedCache'
 import AppBanner from '../components/AppBanner.vue'
@@ -132,6 +137,15 @@ const { starredSources, searches, toggleSource, error: preferenceError } = useCa
 const sourceStars = computed(() => new Set(starredSources.value))
 const now = ref(beijingMinute())
 const day = computed(() => now.value.slice(0, 10))
+const dateLabel = computed(() =>
+  parseLocalDate(day.value)?.toLocaleDateString('zh-CN', {
+    month: 'long',
+    day: 'numeric',
+    weekday: 'long',
+  }),
+)
+const searchForm = ref<HTMLFormElement>()
+const awayFromTop = ref(false)
 const previewRevision = ref(0)
 const compact = ref(false)
 const starredOnly = ref(false)
@@ -161,11 +175,7 @@ const lastFilterLabel = computed(() => {
     .filter(Boolean)
     .join(' · ')
 })
-const examples = [
-  '周五下午三点后，东区的人工智能讲座',
-  '本科生还可以申请的奖学金',
-  '去年大研结题是什么时候',
-]
+const examples = ['周五东区的讲座', '还可以申请的奖学金', '去年大研结题']
 const searchIntent = computed(
   () => features.search && draft.value.trim().length <= 160 && isIntentQuery(draft.value),
 )
@@ -864,6 +874,28 @@ function retryRequest(): void {
   }
 }
 
+function returnToSearch() {
+  if (noticeGrid.value) noticeGrid.value.scrollTop = 0
+  searchForm.value?.querySelector('input')?.focus({ preventScroll: true })
+}
+
+function searchShortcut(event: KeyboardEvent) {
+  if (
+    !pageActive ||
+    event.defaultPrevented ||
+    event.isComposing ||
+    event.repeat ||
+    event.key.toLowerCase() !== 'k' ||
+    !(event.ctrlKey || event.metaKey) ||
+    event.altKey ||
+    event.shiftKey ||
+    document.querySelector('[role="dialog"][aria-modal="true"]')
+  )
+    return
+  event.preventDefault()
+  returnToSearch()
+}
+
 function showRecent() {
   recentSearches.value = loadSearchHistory().slice(0, 3)
   showSuggestions.value = true
@@ -971,7 +1003,9 @@ function handleStar(id: string): void {
 function onScroll(): void {
   if (!pageActive) return
   const el = noticeGrid.value
-  if (!el || loading.value || finished.value || requestError.value) return
+  if (!el) return
+  awayFromTop.value = el.scrollTop > 480
+  if (loading.value || finished.value || requestError.value) return
   // 虚拟列表用 virtualRows.endIndex 触发加载，避免虚拟总高度误差。
   if (virtualEnabled.value) return
   // 滚动到距底部 240px 内时加载下一页
@@ -1097,8 +1131,8 @@ watch(
 
 const virtualColumns = computed(() => {
   if (compact.value) return 1
-  if (width.value >= 1280) return 4
-  if (width.value >= 960) return 3
+  if (width.value >= 1080) return 3
+  if (width.value >= 720) return 2
   return 1
 })
 const virtualEnabled = computed(
@@ -1391,6 +1425,7 @@ onActivated(async () => {
 onMounted(() => {
   tick()
   window.addEventListener('focus', tick)
+  window.addEventListener('keydown', searchShortcut)
   document.addEventListener('visibilitychange', tick)
   if (intro.value && typeof ResizeObserver !== 'undefined') {
     introObserver = new ResizeObserver(() => {
@@ -1410,6 +1445,7 @@ onBeforeUnmount(() => {
   introObserver?.disconnect()
   window.clearTimeout(clock)
   window.removeEventListener('focus', tick)
+  window.removeEventListener('keydown', searchShortcut)
   document.removeEventListener('visibilitychange', tick)
   deadlinesController?.abort()
   deadlinesController = null
@@ -1419,117 +1455,9 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="home-page">
-    <header class="feed-header bg-surface border-b px-3 px-sm-5 py-2">
-      <h1 :class="isMobile ? 'sr-only' : 'text-title-large font-weight-bold'">通知看板</h1>
-      <form
-        class="feed-search"
-        role="search"
-        @submit.prevent="submitSearch()"
-        @focusout="leaveSearch"
-        @keydown.esc="showSuggestions = false"
-      >
-        <v-text-field
-          :model-value="draft"
-          :placeholder="width < 480 ? '搜索通知或活动' : '搜索通知，或试试周五东区的讲座'"
-          aria-label="搜索通知或活动"
-          maxlength="200"
-          enterkeyhint="search"
-          hide-details
-          density="comfortable"
-          rounded="lg"
-          variant="solo"
-          bg-color="background"
-          flat
-          clearable
-          @focus="showRecent"
-          @click="showRecent"
-          @update:model-value="onSearch"
-        >
-          <template #append-inner>
-            <v-btn type="submit" icon="$magnify" aria-label="提交搜索" variant="text" size="44" />
-          </template>
-        </v-text-field>
-        <v-card v-if="showSuggestions" class="search-suggestions" border rounded="lg" elevation="3">
-          <div v-if="draft.trim()" class="d-flex flex-wrap ga-1">
-            <v-btn v-if="searchIntent" type="submit" variant="tonal" color="primary"
-              >解析时间和条件</v-btn
-            >
-            <v-btn type="button" variant="text" @click="submitSearch(draft, true)"
-              >按原词搜通知</v-btn
-            >
-          </div>
-          <template v-else>
-            <v-btn
-              v-if="lastFilters && lastFilterLabel"
-              type="button"
-              variant="text"
-              @click="handleAdvancedSearch(lastFilters)"
-            >
-              最近筛选：{{ lastFilterLabel }}
-            </v-btn>
-            <p v-if="features.search && searches.length" class="suggestion-label">已保存的筛选</p>
-            <v-btn
-              v-for="rule in features.search ? searches.slice(0, 3) : []"
-              :key="rule.id"
-              type="button"
-              variant="text"
-              :to="{ path: '/discover', query: { rule: rule.id } }"
-              >{{ rule.label }}</v-btn
-            >
-            <p v-if="recentSearches.length" class="suggestion-label">最近搜索</p>
-            <v-btn
-              v-for="term in recentSearches"
-              :key="term"
-              type="button"
-              variant="text"
-              @click="submitSearch(term)"
-              >{{ term }}</v-btn
-            >
-            <p v-if="features.search" class="suggestion-label">试试这样搜</p>
-            <v-btn
-              v-for="term in features.search ? examples : []"
-              :key="term"
-              type="button"
-              variant="text"
-              @click="submitSearch(term)"
-              >{{ term }}</v-btn
-            >
-          </template>
-          <v-divider class="my-1" />
-          <div class="d-flex flex-wrap align-center">
-            <v-btn
-              v-if="features.search && draft.trim().length <= 160"
-              variant="text"
-              prepend-icon="$filterVariant"
-              :to="{ path: '/discover', query: { mode: 'notices', q: draft.trim() || undefined } }"
-              @click="showSuggestions = false"
-              >按渠道与对象查找</v-btn
-            >
-            <v-spacer />
-            <v-btn
-              type="button"
-              variant="text"
-              color="on-surface-variant"
-              @click="showSuggestions = false"
-              >收起建议</v-btn
-            >
-          </div>
-        </v-card>
-      </form>
-      <v-btn
-        variant="tonal"
-        rounded="lg"
-        min-height="44"
-        :prepend-icon="width >= 360 ? '$compass' : undefined"
-        class="px-3"
-        @click="router.push('/discover')"
-        >发现</v-btn
-      >
-    </header>
-
     <div
       ref="noticeGrid"
-      class="notice-grid px-3 px-sm-5 py-3 py-sm-4"
+      class="notice-grid"
       @scroll="onScroll"
       @touchstart.passive="onTouchStart"
       @touchmove.passive="onTouchMove"
@@ -1548,7 +1476,148 @@ onBeforeUnmount(() => {
             >$refresh</v-icon
           >
         </div>
+        <header class="feed-header">
+          <div class="hero-heading">
+            <h1><span>科大</span>通知看板</h1>
+            <time :datetime="day">{{ dateLabel }}</time>
+            <v-btn
+              v-if="isMobile"
+              variant="text"
+              color="primary"
+              min-height="44"
+              prepend-icon="$compass"
+              @click="router.push('/discover')"
+              >发现</v-btn
+            >
+          </div>
+          <form
+            ref="searchForm"
+            class="feed-search"
+            role="search"
+            @submit.prevent="submitSearch()"
+            @focusout="leaveSearch"
+            @keydown.esc="showSuggestions = false"
+          >
+            <v-text-field
+              :model-value="draft"
+              :placeholder="width < 480 ? '搜索通知或活动' : '搜索通知、部门，或用一句话找活动'"
+              aria-label="搜索通知或活动"
+              aria-keyshortcuts="Control+K Meta+K"
+              prepend-inner-icon="$magnify"
+              maxlength="200"
+              enterkeyhint="search"
+              hide-details
+              density="comfortable"
+              rounded="15px"
+              variant="solo"
+              bg-color="surface"
+              flat
+              clearable
+              @focus="showRecent"
+              @click="showRecent"
+              @update:model-value="onSearch"
+            >
+              <template #append-inner>
+                <kbd v-if="!isMobile && !draft" aria-hidden="true">Ctrl K</kbd>
+                <v-btn
+                  type="submit"
+                  color="primary"
+                  variant="flat"
+                  aria-label="提交搜索"
+                  min-height="44"
+                >
+                  {{ searchIntent ? '发现' : '搜索' }}
+                </v-btn>
+              </template>
+            </v-text-field>
+            <v-card
+              v-if="showSuggestions"
+              class="search-suggestions"
+              border
+              rounded="lg"
+              elevation="3"
+            >
+              <div v-if="draft.trim()" class="d-flex flex-wrap ga-1">
+                <v-btn v-if="searchIntent" type="submit" variant="tonal" color="primary"
+                  >解析时间和条件</v-btn
+                >
+                <v-btn type="button" variant="text" @click="submitSearch(draft, true)"
+                  >按原词搜通知</v-btn
+                >
+              </div>
+              <template v-else>
+                <v-btn
+                  v-if="lastFilters && lastFilterLabel"
+                  type="button"
+                  variant="text"
+                  @click="handleAdvancedSearch(lastFilters)"
+                >
+                  最近筛选：{{ lastFilterLabel }}
+                </v-btn>
+                <p v-if="features.search && searches.length" class="suggestion-label">
+                  已保存的筛选
+                </p>
+                <v-btn
+                  v-for="rule in features.search ? searches.slice(0, 3) : []"
+                  :key="rule.id"
+                  type="button"
+                  variant="text"
+                  :to="{ path: '/discover', query: { rule: rule.id } }"
+                  >{{ rule.label }}</v-btn
+                >
+                <p v-if="features.search" class="suggestion-label">按条件找</p>
+                <v-btn
+                  v-for="term in features.search ? examples : []"
+                  :key="`example:${term}`"
+                  type="button"
+                  variant="text"
+                  @click="submitSearch(term)"
+                >
+                  {{ term }}
+                </v-btn>
+                <p v-if="recentSearches.length" class="suggestion-label">最近搜索</p>
+                <v-btn
+                  v-for="term in recentSearches"
+                  :key="`recent:${term}`"
+                  type="button"
+                  variant="text"
+                  @click="submitSearch(term)"
+                  >{{ term }}</v-btn
+                >
+              </template>
+              <v-divider class="my-1" />
+              <div class="d-flex flex-wrap align-center">
+                <v-btn
+                  v-if="features.search && draft.trim().length <= 160"
+                  variant="text"
+                  prepend-icon="$filterVariant"
+                  :to="{
+                    path: '/discover',
+                    query: { mode: 'notices', q: draft.trim() || undefined },
+                  }"
+                  @click="showSuggestions = false"
+                  >按渠道与对象查找</v-btn
+                >
+                <v-spacer />
+                <v-btn
+                  type="button"
+                  variant="text"
+                  color="on-surface-variant"
+                  @click="showSuggestions = false"
+                  >收起建议</v-btn
+                >
+              </div>
+            </v-card>
+          </form>
+          <div v-if="features.search" class="quick-queries" :inert="showSuggestions">
+            <span>试试</span>
+            <button v-for="term in examples" :key="term" type="button" @click="submitSearch(term)">
+              {{ term }}
+            </button>
+          </div>
+        </header>
         <div v-show="defaultFeed">
+          <slot name="onboarding" />
           <DdlNoticeBar
             :notices="visibleUrgentDeadlines"
             :now="now"
@@ -1563,6 +1632,7 @@ onBeforeUnmount(() => {
           class="feed-context d-flex align-center flex-wrap justify-space-between text-body-small text-on-surface-variant"
         >
           <div class="scope-info d-flex flex-wrap align-center ga-1">
+            <h2>{{ searchQuery || advancedFilters ? '搜索结果' : '校园通知' }}</h2>
             <span>{{ scopeDescription }}</span>
             <span v-if="store.blacklistKeywords.length"
               >· 已应用 {{ store.blacklistKeywords.length }} 个屏蔽词</span
@@ -1585,11 +1655,10 @@ onBeforeUnmount(() => {
             :blocked="store.blacklistKeywords"
           />
         </div>
-        <h2 class="sr-only">通知列表</h2>
         <nav aria-label="信息流范围" class="feed-controls mb-3">
           <v-btn-toggle
             :model-value="allSources || advancedFilters?.allSources ? 'all' : 'following'"
-            variant="tonal"
+            variant="flat"
             color="primary"
             rounded="lg"
             border
@@ -1831,13 +1900,12 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </div>
-      <v-row v-else>
-        <v-col
-          v-for="notice in displayNotices"
-          :key="notice.id"
-          :cols="12 / virtualColumns"
-          class="notice-col d-flex"
-        >
+      <div
+        v-else
+        class="feed-cards"
+        :style="{ gridTemplateColumns: `repeat(${virtualColumns}, minmax(0, 1fr))` }"
+      >
+        <div v-for="notice in displayNotices" :key="notice.id" class="notice-col d-flex">
           <NoticeCard
             :notice="notice"
             :compact="compact"
@@ -1852,8 +1920,8 @@ onBeforeUnmount(() => {
             @star="handleStar"
             @interest="(_, value) => handleInterest(notice, value)"
           />
-        </v-col>
-      </v-row>
+        </div>
+      </div>
 
       <!-- 加载状态 -->
       <v-card v-if="loading && !initialLoading" flat class="text-center pa-8 bg-transparent">
@@ -1899,9 +1967,7 @@ onBeforeUnmount(() => {
           {{ buildQueryContext().categories.length || '全部' }} 个分类 ·
           {{ store.blacklistKeywords.length }} 个屏蔽词
         </p>
-        <p v-if="defaultFeed" class="text-body-small text-on-surface-variant">
-          已读通知默认隐藏。
-        </p>
+        <p v-if="defaultFeed" class="text-body-small text-on-surface-variant">已读通知默认隐藏。</p>
         <v-btn
           v-if="hasExtraFilters || advancedFilters || searchQuery"
           variant="tonal"
@@ -1918,6 +1984,15 @@ onBeforeUnmount(() => {
       </v-empty-state>
     </div>
 
+    <v-btn
+      v-if="awayFromTop"
+      class="top-search"
+      :icon="mdiArrowUp"
+      aria-label="回到顶部搜索"
+      color="primary"
+      size="44"
+      @click="returnToSearch"
+    />
     <RecommendationDismissalDialog ref="dismissalDialog" :user-id="recommendationUserId" />
 
     <!-- 高级搜索对话框 -->
@@ -1934,8 +2009,9 @@ onBeforeUnmount(() => {
 <style scoped>
 @layer notifai-components {
   .home-page {
-    height: calc(100vh - var(--v-layout-bottom, 0px));
-    height: calc(100dvh - var(--v-layout-bottom, 0px));
+    position: relative;
+    height: calc(100vh - var(--v-layout-top, 0px) - var(--v-layout-bottom, 0px));
+    height: calc(100dvh - var(--v-layout-top, 0px) - var(--v-layout-bottom, 0px));
     display: flex;
     flex-direction: column;
     background: rgb(var(--v-theme-background));
@@ -1954,12 +2030,14 @@ onBeforeUnmount(() => {
     padding-bottom: 16px;
   }
 
+  .feed-cards,
   .virtual-notice-row__grid {
     display: grid;
     gap: 16px;
     align-items: stretch;
   }
 
+  .notice-col,
   .virtual-notice-cell {
     min-width: 0;
   }
@@ -1970,6 +2048,11 @@ onBeforeUnmount(() => {
 
   .notice-grid {
     flex: 1;
+    padding-inline: max(
+      var(--page-gutter),
+      calc((100% - var(--page-width)) / 2 + var(--page-gutter))
+    );
+    padding-block: clamp(12px, 2vw, 24px) 64px;
     overflow-y: auto;
     overscroll-behavior-y: contain;
     scroll-padding-block: 12px;
@@ -1992,6 +2075,10 @@ onBeforeUnmount(() => {
   }
 
   .feed-controls {
+    padding: 7px 10px;
+    background: rgb(var(--v-theme-surface));
+    border: var(--panel-line);
+    border-radius: var(--panel-radius);
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;
     gap: 4px 16px;
@@ -2012,7 +2099,16 @@ onBeforeUnmount(() => {
     font-weight: 700;
   }
   .feed-context {
-    padding-block: 4px;
+    padding-block: 8px;
+    gap: 0 12px;
+  }
+  .scope-info h2 {
+    font-size: 1.25rem;
+    margin-inline-end: 10px;
+    color: rgb(var(--v-theme-on-surface));
+  }
+  .scope-info > span {
+    font-size: 0.85rem;
   }
   .feed-context .scope-info :deep(.v-btn) {
     height: auto;
@@ -2023,19 +2119,101 @@ onBeforeUnmount(() => {
     overflow-wrap: anywhere;
   }
   .feed-header {
-    display: flex;
-    align-items: center;
-    gap: clamp(8px, 2vw, 24px);
     position: relative;
     z-index: 2;
+    isolation: isolate;
+    padding: 26px clamp(18px, 3vw, 38px) 16px;
+    border-radius: 22px;
+    background:
+      linear-gradient(105deg, rgb(var(--v-theme-surface)), var(--accent-wash)),
+      linear-gradient(
+        120deg,
+        rgba(var(--v-theme-primary), 0.08),
+        rgba(var(--v-theme-secondary), 0.07)
+      );
+    border: var(--panel-line);
+    margin-bottom: 18px;
+  }
+  .feed-header::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background: url('../assets/campus.svg') no-repeat right bottom / auto 100%;
+    opacity: var(--campus-art-opacity, 1);
+    border-radius: inherit;
+    mask-image: linear-gradient(to left, black 0 28%, transparent 44%);
+  }
+  .hero-heading {
+    display: flex;
+    align-items: center;
+    gap: 18px;
+    margin-bottom: 16px;
+  }
+  .hero-heading h1 {
+    font-size: clamp(1.5rem, 3vw, 2.125rem);
+    line-height: 1.25;
+    letter-spacing: -0.025em;
+    font-weight: 780;
+  }
+  .hero-heading h1 span {
+    color: rgb(var(--v-theme-primary));
+  }
+  .hero-heading time {
+    color: var(--muted-ink);
+    font-size: 0.875rem;
+    font-weight: 550;
+  }
+  .hero-heading .v-btn {
+    margin-inline-start: auto;
   }
   .feed-search {
-    flex: 1;
+    width: 60%;
     min-width: 0;
     position: relative;
   }
   .feed-search :deep(.v-field) {
-    padding-inline-end: 4px;
+    padding: 5px 6px 5px 16px;
+    border: 1px solid rgba(var(--v-theme-primary), 0.24);
+    box-shadow: 0 5px 20px rgba(var(--v-theme-primary), 0.08);
+  }
+  .feed-search:focus-within :deep(.v-field) {
+    border-color: rgb(var(--v-theme-primary));
+  }
+  .feed-search kbd {
+    font-size: 0.75rem;
+    font-weight: 500;
+    margin-inline-end: 16px;
+    border: var(--panel-line);
+    border-radius: 5px;
+    padding: 2px 6px;
+    color: var(--muted-ink);
+    white-space: nowrap;
+  }
+  .quick-queries {
+    display: flex;
+    gap: 0 18px;
+    align-items: center;
+    font-size: 0.85rem;
+    padding-top: 4px;
+    flex-wrap: wrap;
+    color: var(--muted-ink);
+  }
+  .quick-queries button {
+    color: rgb(var(--v-theme-primary-darken-1));
+    min-height: 44px;
+    font-weight: 550;
+  }
+  .quick-queries button:is(:hover, :focus-visible) {
+    text-decoration: underline;
+    text-underline-offset: 4px;
+  }
+  .top-search {
+    position: absolute;
+    inset-inline-end: 18px;
+    bottom: 12px;
+    z-index: 2;
   }
   .search-suggestions {
     position: absolute;
@@ -2063,10 +2241,60 @@ onBeforeUnmount(() => {
     white-space: normal;
     min-width: 0;
   }
+  @media (max-width: 959px) {
+    .feed-search {
+      width: 74%;
+    }
+    .feed-header::before {
+      background-size: 40% auto;
+    }
+    .hero-heading .v-btn {
+      background: rgb(var(--v-theme-surface));
+    }
+  }
   @media (max-width: 44rem) {
+    .feed-header {
+      padding: 10px 14px 4px;
+      border-radius: var(--panel-radius);
+      margin-bottom: 14px;
+    }
+    .feed-header::before {
+      background-position: right 60px top;
+      background-size: 146px auto;
+      mask-image: linear-gradient(to left, black, transparent 50%);
+    }
+    .hero-heading {
+      margin-bottom: 10px;
+      gap: 8px;
+    }
+    .hero-heading .v-btn {
+      padding-inline: 9px;
+    }
+    .hero-heading time {
+      display: none;
+    }
+    .feed-search {
+      width: 100%;
+    }
+    .feed-search :deep(.v-field) {
+      padding: 3px 4px 3px 10px;
+    }
+    .quick-queries {
+      gap: 0 10px;
+      font-size: 0.79rem;
+      padding-top: 0;
+    }
+    .quick-queries button:last-child {
+      display: none;
+    }
     .feed-controls {
       grid-template-columns: minmax(0, 1fr) auto;
       column-gap: 0;
+      padding: 6px;
+    }
+    .scope-info h2 {
+      margin-inline-end: 4px;
+      font-size: 1.1rem;
     }
     .feed-controls :deep(.v-btn-toggle) {
       justify-self: start;
@@ -2075,22 +2303,35 @@ onBeforeUnmount(() => {
       grid-column: 1 / -1;
       grid-row: 2;
     }
-    .feed-search {
-      position: static;
-    }
     .search-suggestions {
-      margin-inline: 12px;
-      inset-block-start: 100%;
+      inset-inline: -10px;
     }
     .feed-controls :deep(.v-btn:not(.v-btn--icon)) {
       padding-inline: 8px;
     }
   }
-  @container (max-width: 19rem) {
-    .feed-controls {
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: space-between;
+  @container (max-width: 20rem) {
+    .hero-heading h1 {
+      font-size: 1.25rem;
+    }
+    .feed-header::before {
+      background-position: right 50px top;
+      mask-image: linear-gradient(to left, black, transparent 46%);
+    }
+    .feed-search :deep(.v-field__prepend-inner) {
+      display: none;
+    }
+    .quick-queries > span {
+      display: none;
+    }
+    .feed-controls :deep(.v-btn:not(.v-btn--icon)) {
+      padding-inline: 4px;
+    }
+    .feed-controls :deep(.feed-tools .v-btn__prepend) {
+      display: none;
+    }
+    .feed-filters :deep(.v-btn) {
+      font-size: 0.8rem;
     }
   }
 }

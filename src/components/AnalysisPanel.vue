@@ -26,7 +26,7 @@ const fields = computed(() =>
     ['材料清单', 'materials'],
     ['可获支持', 'benefits'],
   ]
-    .map(([label, key]) => ({ label, items: strings(details.value?.[key!]) }))
+    .map(([label, key]) => ({ label, key, items: strings(details.value?.[key!]) }))
     .filter((group) => group.items.length),
 )
 function strings(value: unknown) {
@@ -71,98 +71,174 @@ const evidence = computed(() =>
 </script>
 
 <template>
-  <v-card class="mb-4 ai-card" flat border rounded="lg">
-    <v-card-title class="d-flex align-center ga-3 text-wrap text-title-medium py-4">
-      <v-avatar icon="$robot" size="32" variant="tonal" />
-      <h2 class="text-title-medium">AI 摘要</h2>
-    </v-card-title>
-    <v-card-text>
-      <p v-if="notice.aiSummary" class="summary-text text-body-large mb-3">
-        {{ notice.aiSummary }}
-      </p>
-      <p v-else class="text-on-surface-variant" role="status">{{ emptySummary }}</p>
-      <v-list
-        v-if="!hasSchedule && (deadlines.length || notice.deadline)"
-        density="compact"
-        rounded="lg"
-        class="mb-3"
-        bg-color="background"
-        aria-label="截止事项"
-      >
-        <v-list-item
-          v-for="line in deadlines"
-          :key="line.key"
-          prepend-icon="$calendarClock"
-          class="text-on-surface"
-        >
-          <v-list-item-title class="text-wrap text-body-medium font-weight-bold"
-            >{{ notice.deadlineOccurrences?.length ? '截止' : '旧版日期，待核对' }} ·
-            {{ line.text }}</v-list-item-title
+  <section class="ai-card">
+    <header class="summary-heading">
+      <v-icon icon="$robot" size="22" />
+      <h2>AI 摘要</h2>
+    </header>
+    <p v-if="notice.aiSummary" class="summary-text">{{ notice.aiSummary }}</p>
+    <p v-else class="summary-status" role="status">{{ emptySummary }}</p>
+
+    <template v-if="!hasSchedule">
+      <ul v-if="deadlines.length || notice.deadline" class="deadlines" aria-label="截止事项">
+        <li v-for="line in deadlines" :key="line.key">
+          <v-icon icon="$calendarClock" size="18" />
+          <span>
+            <strong :class="{ 'text-warning': !notice.deadlineOccurrences?.length }">{{
+              notice.deadlineOccurrences?.length ? '截止' : '旧版日期，待核对'
+            }}</strong>
+            · {{ line.text }}
+          </span>
+        </li>
+        <li v-if="notice.deadline && !deadlines.length">
+          <v-icon icon="$clockAlertOutline" size="18" />
+          <span
+            ><strong class="text-warning">旧版日期，待核对：</strong
+            >{{ notice.deadline }}。未启用自动提醒。</span
           >
-        </v-list-item>
-        <v-list-item
-          v-if="notice.deadline && !deadlines.length"
-          prepend-icon="$calendarClock"
-          class="font-weight-bold"
-          >旧版日期，待核对：{{ notice.deadline }}。未启用自动提醒。</v-list-item
-        >
-      </v-list>
-      <p v-else-if="!hasSchedule && notice.analysisStatus === 'completed'">
+        </li>
+      </ul>
+      <p v-else-if="notice.analysisStatus === 'completed'" class="summary-status">
         暂无已确认的截止日期。
       </p>
-      <template v-if="!hasSchedule">
-        <p v-for="line in schedule" :key="line">活动（旧版日期，待核对） · {{ line }}</p>
-      </template>
-      <p v-if="notice.targetAudience">面向对象：{{ notice.targetAudience }}</p>
-      <p v-if="notice.coreAction && notice.coreAction !== '无'">
-        核心行动/地点：{{ notice.coreAction }}
-      </p>
-      <section v-for="group in fields" :key="group.label" class="mt-3">
-        <strong>{{ group.label }}</strong>
-        <ul class="pl-5">
-          <li v-for="item in group.items" :key="item">{{ item }}</li>
-        </ul>
-      </section>
-      <v-expansion-panels
-        v-if="evidence.length || notice.attachmentAnalysis?.length"
-        class="mt-4"
-        variant="accordion"
-        flat
-        multiple
-      >
-        <v-expansion-panel v-if="evidence.length" bg-color="background">
-          <v-expansion-panel-title>原文依据（{{ evidence.length }}）</v-expansion-panel-title>
-          <v-expansion-panel-text>
-            <div v-for="text in evidence" :key="text" class="mt-2">
-              <blockquote>{{ text }}</blockquote>
-              <v-btn
-                color="primary"
-                prepend-icon="$magnify"
-                variant="text"
-                @click="emit('locate', text)"
-                >定位原文</v-btn
-              >
-            </div>
-          </v-expansion-panel-text>
-        </v-expansion-panel>
-        <v-expansion-panel v-if="notice.attachmentAnalysis?.length" bg-color="background">
-          <v-expansion-panel-title>附件日期线索（需核对）</v-expansion-panel-title>
-          <v-expansion-panel-text>
-            <p v-for="line in notice.attachmentAnalysis" :key="line">{{ line }}</p>
-          </v-expansion-panel-text>
-        </v-expansion-panel>
-      </v-expansion-panels>
-    </v-card-text>
-  </v-card>
+      <p v-for="line in schedule" :key="line" class="mt-2">活动（旧版日期，待核对） · {{ line }}</p>
+    </template>
+
+    <dl v-if="notice.targetAudience || (notice.coreAction && notice.coreAction !== '无')">
+      <div v-if="notice.targetAudience">
+        <dt>面向对象</dt>
+        <dd>{{ notice.targetAudience }}</dd>
+      </div>
+      <div v-if="notice.coreAction && notice.coreAction !== '无'">
+        <dt>核心行动/地点</dt>
+        <dd>{{ notice.coreAction }}</dd>
+      </div>
+    </dl>
+
+    <details
+      v-for="group in fields"
+      :key="group.key"
+      :open="!hasSchedule && group.key === 'actions'"
+    >
+      <summary>{{ group.label }}（{{ group.items.length }}）</summary>
+      <ul class="points">
+        <li v-for="item in group.items" :key="item">{{ item }}</li>
+      </ul>
+    </details>
+    <details v-if="evidence.length">
+      <summary>原文依据（{{ evidence.length }}）</summary>
+      <div v-for="text in evidence" :key="text" class="quotation">
+        <blockquote :cite="notice.originUrl || undefined">{{ text }}</blockquote>
+        <v-btn
+          color="primary"
+          prepend-icon="$magnify"
+          variant="text"
+          min-height="44"
+          @click="emit('locate', text)"
+          >定位原文</v-btn
+        >
+      </div>
+    </details>
+    <details v-if="notice.attachmentAnalysis?.length">
+      <summary>附件日期线索（需核对）</summary>
+      <ul class="points">
+        <li v-for="line in notice.attachmentAnalysis" :key="line">{{ line }}</li>
+      </ul>
+    </details>
+  </section>
 </template>
 
 <style scoped>
 @layer notifai-components {
   .ai-card {
+    padding: var(--reader-gap);
+    border-radius: inherit;
+    background: linear-gradient(var(--accent-wash), transparent 12rem);
+    font-size: 0.9375rem;
+    line-height: 1.7;
     overflow-wrap: anywhere;
+    font-variant-numeric: tabular-nums;
   }
-  .ai-card .summary-text {
-    line-height: 1.75;
+  .summary-heading {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: rgb(var(--v-theme-primary));
+  }
+  .summary-heading h2 {
+    font-size: 1.125rem;
+    line-height: 1.4;
+  }
+  .summary-text {
+    margin-block-start: 10px;
+    font-size: 1rem;
+    font-weight: 500;
+    line-height: 1.8;
+  }
+  .summary-status {
+    margin-block-start: 8px;
+    color: var(--muted-ink);
+  }
+  .deadlines,
+  dl {
+    display: grid;
+    margin-block-start: 14px;
+    gap: 8px;
+  }
+  .deadlines li {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+  }
+  .deadlines .v-icon {
+    color: rgb(var(--v-theme-primary));
+    align-self: start;
+    margin-block-start: 4px;
+  }
+  dl > div {
+    display: grid;
+    grid-template-columns: 6.25em minmax(0, 1fr);
+    gap: 8px;
+  }
+  dt {
+    color: var(--muted-ink);
+  }
+  details {
+    border-block-start: var(--panel-line);
+  }
+  details:first-of-type {
+    margin-block-start: 16px;
+  }
+  details:last-child {
+    margin-block-end: -8px;
+  }
+  summary {
+    cursor: pointer;
+    min-block-size: 44px;
+    padding-block: 10px;
+    font-weight: 650;
+  }
+  summary::marker,
+  summary:hover,
+  summary:focus-visible {
+    color: rgb(var(--v-theme-primary));
+  }
+  .points {
+    padding-inline-start: 1.25em;
+    padding-block-end: 12px;
+  }
+  .points li + li {
+    margin-block-start: 6px;
+  }
+  .quotation {
+    display: grid;
+    justify-items: end;
+    margin-block: 4px 8px;
+  }
+  blockquote {
+    inline-size: 100%;
+    padding-inline-start: 12px;
+    border-inline-start: 3px solid rgb(var(--v-theme-primary));
   }
 }
 </style>

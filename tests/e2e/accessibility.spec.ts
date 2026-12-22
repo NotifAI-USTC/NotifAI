@@ -13,6 +13,9 @@ const DISABLED_RULES = ['aria-tooltip-name']
 
 const PAGES = [
   { route: '/#/', name: '首页' },
+  { route: '/#/detail/edu-001', name: '通知详情' },
+  { route: '/#/discover', name: '校园发现' },
+  { route: '/#/agenda', name: '我的待办' },
   { route: '/#/calendar', name: '通知日历' },
   { route: '/#/user/subscription', name: '订阅与屏蔽' },
   { route: '/#/favorites', name: '我的收藏' },

@@ -8,7 +8,7 @@ defineProps<{
   <div class="skeleton-wrapper">
     <!-- 卡片骨架屏 -->
     <v-row v-if="type === 'card'">
-      <v-col v-for="i in 8" :key="i" cols="12" md="4" lg="3">
+      <v-col v-for="i in 6" :key="i" cols="12" sm="6" lg="4">
         <v-skeleton-loader type="article, actions" rounded="lg" loading aria-label="正在加载通知" />
       </v-col>
     </v-row>

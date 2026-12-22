@@ -33,16 +33,9 @@ test('shows starred notices in a card grid and reflects unstar', async ({ page }
   await expect(page.getByText('暂无收藏通知', { exact: true })).toBeVisible()
 })
 
-test('side navigation exposes the favorites tab', async ({ page }) => {
+test('main navigation exposes the favorites tab', async ({ page }) => {
   await page.goto('/#/', { waitUntil: 'networkidle' })
-  if ((page.viewportSize()?.width ?? 1280) < 960) {
-    // 移动端：底部导航直接显示文字
-    await page.locator('.v-bottom-navigation').getByText('收藏', { exact: true }).click()
-  } else {
-    // 桌面 rail 抽屉在悬停时展开显示文字
-    await page.locator('.v-navigation-drawer').hover()
-    await page.getByText('收藏', { exact: true }).first().click()
-  }
+  await page.getByRole('navigation', { name: '主导航' }).getByRole('link', { name: '收藏' }).click()
   await expect(page).toHaveURL(/#\/favorites$/)
   await expect(page.locator('.v-app-bar-title', { hasText: '我的收藏' })).toBeVisible()
 })

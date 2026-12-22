@@ -28,7 +28,7 @@ const dateFields = computed(() => (props.mode === 'activities' ? dates.slice(0, 
 </script>
 
 <template>
-  <h2 class="text-title-small mt-2">来源与对象</h2>
+  <h2>来源与对象</h2>
   <div class="fields">
     <v-autocomplete
       label="来源"
@@ -50,7 +50,7 @@ const dateFields = computed(() => (props.mode === 'activities' ? dates.slice(0, 
       hide-details
     />
   </div>
-  <div class="d-flex flex-wrap align-center ga-2">
+  <div class="shortcuts">
     <v-btn
       v-if="role && role !== '暂不设置'"
       type="button"
@@ -65,11 +65,12 @@ const dateFields = computed(() => (props.mode === 'activities' ? dates.slice(0, 
       true-value="1"
       false-value=""
       :label="labels[key]"
+      density="compact"
       hide-details
     />
   </div>
   <template v-if="mode !== 'notices'">
-    <h2 class="text-title-small mt-2">活动条件</h2>
+    <h2>活动条件</h2>
     <div class="fields">
       <v-select
         v-for="(options, key) in eventFields"
@@ -94,7 +95,7 @@ const dateFields = computed(() => (props.mode === 'activities' ? dates.slice(0, 
     </div>
   </template>
   <template v-if="mode !== 'activities'">
-    <h2 class="text-title-small mt-4">通知条件</h2>
+    <h2>通知条件</h2>
     <div class="fields">
       <v-select
         v-for="(options, key) in noticeFields"
@@ -108,7 +109,7 @@ const dateFields = computed(() => (props.mode === 'activities' ? dates.slice(0, 
       />
     </div>
   </template>
-  <h2 class="text-title-small mt-4">日期范围</h2>
+  <h2>日期范围</h2>
   <div class="fields">
     <v-text-field
       v-for="key in dateFields"
@@ -127,24 +128,67 @@ const dateFields = computed(() => (props.mode === 'activities' ? dates.slice(0, 
       hide-details
     />
   </div>
-  <div class="d-flex flex-wrap align-center justify-space-between ga-2 my-3">
-    <p class="text-body-small text-on-surface-variant">
-      按北京时间；活动看开场，通知看发布，含首尾两天。<span v-if="mode !== 'notices'"
+  <div class="apply">
+    <p>
+      按北京时间计算，包含首尾两天。活动按开场时间筛选，通知按发布日期筛选。<span
+        v-if="mode !== 'notices'"
         >优先校区不排除其他校区。</span
       >
     </p>
-    <v-btn type="submit" color="primary-darken-1" variant="flat">应用筛选</v-btn>
+    <v-btn type="submit" color="primary" variant="flat">应用筛选</v-btn>
   </div>
 </template>
 
 <style scoped>
-.fields {
-  display: grid;
-  margin-block: 12px;
-  gap: 12px;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
-}
-.fields > * {
-  min-width: 0;
+@layer notifai-components {
+  h2 {
+    margin-block: 20px 12px;
+    padding-block-start: 16px;
+    border-block-start: var(--panel-line);
+    font-size: 0.9375rem;
+    font-weight: 650;
+  }
+  .fields {
+    display: grid;
+    gap: 12px;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  }
+  .fields > * {
+    min-width: 0;
+  }
+  .fields :deep(.v-field) {
+    border-radius: 10px;
+  }
+  .apply,
+  .shortcuts {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 20px;
+    margin-block-start: 10px;
+  }
+  .shortcuts .v-checkbox {
+    min-height: 44px;
+    flex: none;
+  }
+  .apply {
+    justify-content: space-between;
+    gap: 12px;
+    margin-block-start: 18px;
+    color: var(--muted-ink);
+    font-size: 0.875rem;
+    line-height: 1.65;
+  }
+  .apply p {
+    flex: 1 1 20rem;
+  }
+  @container feed (max-width: 34rem) {
+    .apply .v-btn {
+      width: 100%;
+    }
+    .shortcuts {
+      column-gap: 8px;
+    }
+  }
 }
 </style>

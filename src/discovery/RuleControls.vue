@@ -56,13 +56,14 @@ async function copy() {
 </script>
 
 <template>
-  <div class="d-flex flex-wrap align-center ga-2" role="group" aria-label="搜索结果工具">
+  <div class="rule-tools" role="group" aria-label="搜索结果工具">
     <v-btn
       class="px-2"
       :variant="panel === 'save' ? 'tonal' : 'text'"
       prepend-icon="$contentSaveOutline"
       :disabled="!owner"
       :aria-expanded="panel === 'save'"
+      :aria-controls="panel === 'save' ? 'rule-panel' : undefined"
       @click="open('save')"
       >保存搜索</v-btn
     >
@@ -71,13 +72,14 @@ async function copy() {
       :variant="panel === 'share' ? 'tonal' : 'text'"
       prepend-icon="$shareVariant"
       :aria-expanded="panel === 'share'"
+      :aria-controls="panel === 'share' ? 'rule-panel' : undefined"
       @click="open('share')"
       >分享搜索</v-btn
     >
     <slot />
   </div>
-  <v-sheet v-if="panel" tag="section" class="w-100 pa-4 mb-2" rounded="lg" border>
-    <h3 class="text-title-medium">
+  <section v-if="panel" id="rule-panel" class="rule-panel" aria-labelledby="rule-title">
+    <h3 id="rule-title">
       {{ panel === 'save' ? '保存当前条件' : '预览公开范围' }} · {{ feedModes[result.mode] }}
     </h3>
     <p>
@@ -88,10 +90,8 @@ async function copy() {
       }}{{ result.literal ? ' · 整句匹配' : result.submitted.exact ? ' · 只看原词' : '' }}
     </p>
     <template v-if="panel === 'save'">
-      <p class="text-body-small mt-2">
-        {{
-          syncEnabled ? '已开启账号偏好同步' : '保存在本设备'
-        }}。打开时按最新关注、星标和屏蔽设置查询。
+      <p class="note">
+        {{ syncEnabled ? '已开启账号偏好同步' : '保存在本设备' }}。打开时按最新关注、星标和屏蔽设置查询。
       </p>
       <p v-if="day" class="mt-2">
         只查这一天，还是每次打开都查最近的周{{ weekdays[weekday(day)] }}？
@@ -107,7 +107,7 @@ async function copy() {
       </div>
     </template>
     <template v-else>
-      <p class="text-body-small mt-2">
+      <p class="note">
         链接不含身份、关注、星标、已读和屏蔽词；复制前请核对关键词。
       </p>
       <v-textarea
@@ -115,6 +115,8 @@ async function copy() {
         label="公开搜索链接"
         rows="2"
         auto-grow
+        max-rows="5"
+        variant="outlined"
         readonly
         class="mt-2"
         hide-details
@@ -123,6 +125,45 @@ async function copy() {
         >复制公开链接</v-btn
       >
     </template>
-    <p v-if="message" role="status" class="mt-2">{{ message }}</p>
-  </v-sheet>
+    <p role="status" class="text-primary-darken-1">{{ message }}</p>
+  </section>
 </template>
+
+<style scoped>
+@layer notifai-components {
+  .rule-tools {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    color: var(--muted-ink);
+  }
+  .rule-tools [aria-expanded='true'] {
+    color: rgb(var(--v-theme-primary-darken-1));
+    font-weight: 600;
+  }
+  .rule-panel {
+    flex: 1 1 100%;
+    min-width: 0;
+    margin-block: 6px;
+    padding: clamp(14px, 2vw, 22px);
+    background: rgb(var(--v-theme-surface));
+    border: var(--panel-line);
+    border-radius: var(--panel-radius);
+    line-height: 1.65;
+    font-size: 0.9375rem;
+  }
+  .rule-panel h3 {
+    font-size: 1rem;
+    margin-block-end: 4px;
+  }
+  .rule-panel .note {
+    color: var(--muted-ink);
+    font-size: 0.875rem;
+    margin-block: 8px;
+  }
+  .rule-panel [role='status']:not(:empty) {
+    margin-block-start: 10px;
+  }
+}
+</style>

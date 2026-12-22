@@ -25,9 +25,17 @@ test('chooses a role once and optionally refines subscriptions after browsing', 
 
 test('visitors can skip all personalization and use the keyboard to browse', async ({ page }) => {
   await page.goto('/#/')
+  const search = page.getByPlaceholder(/搜索通知/)
+  await page.getByRole('heading', { name: '选择身份' }).waitFor()
+  await page.keyboard.press('Control+k')
+  await expect(search).toBeFocused()
+  await search.press('Escape')
   await page.getByRole('button', { name: /暂不设置/ }).press('Enter')
   await expect(page.getByText('全校公开信息', { exact: true })).toBeVisible()
   await page.reload()
-  await expect(page.getByRole('button', { name: '发现', exact: true })).toBeVisible()
+  const discovery = page
+    .getByRole('link', { name: '校园发现', exact: true })
+    .or(page.getByRole('button', { name: '发现', exact: true }))
+  await expect(discovery).toBeVisible()
   await expect(page.getByRole('heading', { name: '选择身份' })).toHaveCount(0)
 })

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue'
+import { mdiBookmarkRemoveOutline } from '@mdi/js'
 import { USER_FOLDER_LIMIT, useUserSettingsStore } from '../stores/userSettings'
 import type { NoticeItem } from '../types/notice'
 import AppBanner from './AppBanner.vue'
@@ -219,7 +220,7 @@ function deleteFolder(folderId: string) {
           v-if="mode === 'select' && isNoticeStarred"
           color="error"
           variant="text"
-          prepend-icon="$starOutline"
+          :prepend-icon="mdiBookmarkRemoveOutline"
           @click="removeFavorite"
         >
           取消收藏

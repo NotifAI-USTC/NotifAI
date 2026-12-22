@@ -31,10 +31,11 @@ onMounted(
 
 <template>
   <v-card-text class="preview">
-    <p class="text-body-medium text-on-surface-variant">
-      {{ hit.source }} · 发布：{{ hit.publishDate || '未知' }}
+    <p class="byline">
+      <RouterLink :to="{ path: '/discover', query: { sourceId: hit.sourceId } }">{{ hit.source }}</RouterLink>
+      <span>发布：{{ hit.publishDate || '未知' }}</span>
     </p>
-    <p class="my-3"><strong>摘要：</strong>{{ data?.aiSummary || hit.summary || '暂无摘要' }}</p>
+    <p class="summary"><strong>摘要：</strong>{{ data?.aiSummary || hit.summary || '暂无摘要' }}</p>
     <TaskEditor v-if="data" :notice="data" />
     <p v-if="pending" role="status">正在加载正文…</p>
     <AppBanner v-if="error" type="error" role="alert">
@@ -46,21 +47,48 @@ onMounted(
 </template>
 
 <style scoped>
-.preview {
-  overflow-wrap: anywhere;
-}
-.body {
-  line-height: 1.8;
-  overflow-x: auto;
-}
-.body :deep(img) {
-  max-width: 100%;
-  height: auto;
-}
-.body :deep(a) {
-  color: rgb(var(--v-theme-primary-darken-1));
-}
-.body :deep(:is(ul, ol)) {
-  padding-inline-start: 1.4em;
+@layer notifai-components {
+  .preview {
+    overflow-wrap: anywhere;
+    line-height: 1.75;
+  }
+  .byline {
+    display: flex;
+    gap: 0 12px;
+    flex-wrap: wrap;
+    align-items: center;
+    color: var(--muted-ink);
+    font-size: 0.875rem;
+  }
+  .byline a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+  .summary {
+    background: var(--accent-wash);
+    padding: 12px 16px;
+    border-radius: 12px;
+    margin-block: 4px 16px;
+  }
+  .body {
+    line-height: 1.85;
+    font-size: 1rem;
+    overflow-x: auto;
+  }
+  .body :deep(img) {
+    max-width: 100%;
+    height: auto;
+  }
+  .preview :deep(a) {
+    color: rgb(var(--v-theme-primary-darken-1));
+    text-underline-offset: 3px;
+  }
+  .body :deep(:is(ul, ol)) {
+    padding-inline-start: 1.4em;
+  }
+  .body :deep(p + p) {
+    margin-block-start: 0.8em;
+  }
 }
 </style>

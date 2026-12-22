@@ -105,9 +105,7 @@ function dueLabel(item: DeadlineItem) {
       tag="section"
       v-if="today.length || agenda.error || agenda.pendingActions.size"
       class="daily-block"
-      border
       flat
-      rounded="lg"
     >
       <header>
         <h2 class="text-title-medium font-weight-bold">
@@ -167,9 +165,7 @@ function dueLabel(item: DeadlineItem) {
       tag="section"
       v-if="features.dates && (upcoming.length || partial || error)"
       class="daily-block ddl-notice-bar"
-      border
       flat
-      rounded="lg"
     >
       <header>
         <h2 class="text-title-medium font-weight-bold">
@@ -216,7 +212,7 @@ function dueLabel(item: DeadlineItem) {
           >
             <strong
               class="daily-time text-body-medium font-weight-bold"
-              :class="item.deadline === day ? 'text-error' : 'text-primary-darken-1'"
+              :class="item.deadline === day ? 'text-error' : 'text-warning'"
               >{{ dueLabel(item) }}</strong
             >
             <p class="daily-title font-weight-medium" :title="item.title">{{ item.title }}</p>
@@ -243,15 +239,34 @@ function dueLabel(item: DeadlineItem) {
   .daily-preview {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 28rem), 1fr));
-    gap: 12px;
+    gap: 16px;
+  }
+  .daily-preview:has(.daily-block) {
+    margin-block-end: 12px;
   }
   .daily-block {
     container: preview / inline-size;
-    padding: 2px clamp(12px, 1.5vw, 20px) 4px;
+    padding: 5px clamp(14px, 1.8vw, 22px) 6px;
+    border: var(--panel-line);
+    border-radius: var(--panel-radius);
+    box-shadow: var(--panel-shadow);
     overflow-wrap: anywhere;
   }
+  .daily-block h2 .v-icon {
+    color: rgb(var(--v-theme-primary));
+  }
+  .ddl-notice-bar h2 .v-icon {
+    color: rgb(var(--v-theme-warning));
+  }
   .daily-time {
+    display: inline-block;
     font-variant-numeric: tabular-nums;
+    background: rgba(var(--v-theme-warning), 0.08);
+    border-radius: 6px;
+    padding: 1px 7px;
+  }
+  .daily-time.text-error {
+    background: rgba(var(--v-theme-error), 0.08);
   }
   .daily-title {
     font-size: 1rem;
@@ -261,7 +276,7 @@ function dueLabel(item: DeadlineItem) {
     line-clamp: 2;
     overflow: hidden;
     line-height: 1.45;
-    margin-block: 2px;
+    margin-block: 5px 3px;
   }
   .daily-block header,
   .daily-block li {

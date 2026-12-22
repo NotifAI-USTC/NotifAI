@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue'
-import { mdiOpenInNew } from '@mdi/js'
+import { ref, computed } from 'vue'
+import { mdiBookmark, mdiBookmarkOutline, mdiOpenInNew } from '@mdi/js'
 import { useUserSettingsStore } from '../stores/userSettings'
 import { getNoticeCategoryName, getNoticeContentTypeName } from '../types/notice'
 import type { NoticeItem } from '../types/notice'
@@ -44,21 +44,6 @@ const origin = computed(() =>
   props.now ? null : normalizeTrustedNoticeUrl(props.notice.originUrl),
 )
 const url = computed(() => buildNoticeUrl(props.notice.id))
-const expanded = ref(false)
-const titleLink = ref<HTMLAnchorElement>()
-const clipped = ref(false)
-watch(
-  [titleLink, () => props.notice.title, expanded],
-  ([link, , open], _, cleanup) => {
-    if (props.now || !link || open || typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(() => {
-      if (link.clientHeight) clipped.value = link.scrollHeight > link.clientHeight + 1
-    })
-    observer.observe(link)
-    cleanup(() => observer.disconnect())
-  },
-  { flush: 'post' },
-)
 const allDates = ref(false)
 const deadlines = computed(() =>
   features.dates ? deadlinePoints(props.notice).filter((point) => point.occurrenceId) : [],
@@ -131,12 +116,13 @@ function removeTag(tag: string) {
 </script>
 
 <template>
-  <v-card tag="article" :class="cardClasses" flat border rounded="lg" :data-notice-id="notice.id">
+  <v-card tag="article" :class="cardClasses" flat :data-notice-id="notice.id">
     <div class="notice-body">
       <header
         class="card-header d-flex align-center flex-wrap ga-1 text-body-small px-4 text-on-surface-variant"
       >
         <v-icon v-if="isPinned" icon="$pin" color="primary" size="16" aria-label="已置顶" />
+        <v-icon v-else icon="$domain" size="16" aria-hidden="true" />
         <router-link
           v-if="notice.sourceId"
           class="notice-source font-weight-medium"
@@ -163,15 +149,13 @@ function removeTag(tag: string) {
         </v-btn>
         <span v-if="isUpdated || (notice.revision ?? 0) > 1" class="text-primary">已更新</span>
         <v-spacer />
-        <span class="text-on-surface-variant">{{ notice.publishDate || '未知' }}</span>
+        <span class="published">{{ notice.publishDate || '未知' }}</span>
       </header>
       <div class="card-main px-4">
         <slot name="cover" />
-        <h3 class="text-body-large font-weight-bold">
+        <h3>
           <a
-            ref="titleLink"
             class="notice-card__open"
-            :class="{ 'line-clamp-2': !expanded }"
             :id="titleId"
             :href="detailHref || url"
             :title="notice.title"
@@ -180,22 +164,7 @@ function removeTag(tag: string) {
             >{{ notice.title }}</a
           >
         </h3>
-        <v-btn
-          v-if="clipped || expanded"
-          variant="text"
-          color="primary"
-          size="small"
-          min-height="44"
-          class="px-1"
-          :append-icon="expanded ? '$collapse' : '$expand'"
-          :aria-expanded="expanded"
-          @click="expanded = !expanded"
-          >{{ expanded ? '收起标题' : '展开标题' }}</v-btn
-        >
-        <p
-          v-if="notice.targetAudience || actionLabel"
-          class="text-body-small my-1 text-on-surface-variant"
-        >
+        <p v-if="notice.targetAudience || actionLabel" class="action-summary">
           {{ [notice.targetAudience, actionLabel].filter(Boolean).join(' · ') }}
         </p>
         <p
@@ -208,18 +177,23 @@ function removeTag(tag: string) {
         >
           <v-icon icon="$clockAlertOutline" size="16" /> 时间待核对
         </p>
-        <p
-          v-if="
-            notice.matchSnippet ||
-            (!compact && (notice.aiSummary || notice.analysisStatus === 'pending'))
-          "
-          class="notice-summary text-body-medium text-on-surface-variant my-2"
-        >
-          {{ notice.matchSnippet || notice.aiSummary || '暂无摘要' }}
+        <p v-if="notice.matchSnippet || (!compact && notice.aiSummary)" class="notice-summary">
+          {{ notice.matchSnippet || notice.aiSummary }}
         </p>
       </div>
       <slot />
-      <v-card-text class="card-meta pt-1 pb-2">
+      <v-card-text
+        v-if="
+          notice.matchSnippet ||
+          $slots.tags ||
+          notice.contentType ||
+          notice.categories.length ||
+          isRead ||
+          noticeTags?.length ||
+          visibleDates.length
+        "
+        class="card-meta"
+      >
         <p v-if="notice.matchSnippet && notice.matchField" class="text-body-small mb-2">
           匹配{{
             { title: '标题', source: '来源', aiSummary: '摘要', cleanContent: '正文' }[
@@ -234,7 +208,7 @@ function removeTag(tag: string) {
           <v-chip
             v-if="notice.contentType !== null"
             size="small"
-            color="on-surface-variant"
+            :color="notice.contentType === 'notice' ? 'primary' : 'on-surface-variant'"
             variant="tonal"
             :aria-label="`内容类型：${getNoticeContentTypeName(notice.contentType)}`"
           >
@@ -246,8 +220,7 @@ function removeTag(tag: string) {
             :key="category"
             size="small"
             color="on-surface-variant"
-            variant="tonal"
-            rounded="lg"
+            variant="text"
           >
             {{ getNoticeCategoryName(category) }}
           </v-chip>
@@ -273,6 +246,7 @@ function removeTag(tag: string) {
           v-for="point in visibleDates"
           :key="point.occurrenceId ?? point.date"
           class="notice-action d-flex flex-wrap align-center ga-2 mt-2"
+          :class="{ 'notice-action--past': hasPassed(point, now || beijingMinute()) }"
         >
           <router-link
             class="text-body-small"
@@ -285,7 +259,7 @@ function removeTag(tag: string) {
             <span class="d-block font-weight-bold">{{
               [point.label, point.audience].filter(Boolean).join(' · ')
             }}</span>
-            <span class="text-primary-darken-1">{{ dueText(point) }}</span>
+            <span>{{ dueText(point) }}</span>
           </router-link>
           <HomeTaskButton
             v-if="now"
@@ -386,11 +360,11 @@ function removeTag(tag: string) {
         icon
         size="small"
         variant="text"
-        :color="isStarred ? 'amber' : 'default'"
+        :color="isStarred ? 'primary' : 'default'"
         :aria-label="isStarred ? '管理通知收藏' : '收藏通知'"
         @click.stop="showFolder = true"
       >
-        <v-icon>{{ isStarred ? '$star' : '$starOutline' }}</v-icon>
+        <v-icon :icon="isStarred ? mdiBookmark : mdiBookmarkOutline" />
         <v-tooltip activator="parent" location="top">
           {{ isStarred ? '管理收藏' : '收藏' }}
         </v-tooltip>
@@ -431,13 +405,36 @@ function removeTag(tag: string) {
     flex-direction: column;
     flex: 1 1 auto;
     min-width: 0;
-    transition: border-color 150ms;
+    border: var(--panel-line);
+    box-shadow: var(--panel-shadow);
+    transition:
+      border-color 150ms,
+      box-shadow 150ms;
     overflow-wrap: anywhere;
     container-type: inline-size;
   }
   .card-header {
-    min-height: 44px;
+    min-height: 48px;
+    padding-top: 4px;
+  }
+  .published {
     font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .card-main:last-child {
+    padding-bottom: 16px;
+  }
+  .card-main h3 {
+    font-size: 1.075rem;
+    line-height: 1.55;
+    font-weight: 700;
+    letter-spacing: 0.005em;
+  }
+  .action-summary {
+    margin-block-start: 7px;
+    font-size: 0.85rem;
+    color: rgb(var(--v-theme-secondary));
+    font-weight: 550;
   }
   .notice-body {
     flex: 1;
@@ -447,6 +444,12 @@ function removeTag(tag: string) {
   .card-meta {
     flex: 0 0 auto;
     margin-block-start: auto;
+    padding: 12px 16px;
+  }
+  .card-labels :deep(.v-chip--variant-text) {
+    padding-inline: 5px;
+    background: rgb(var(--v-theme-background));
+    border-radius: 6px;
   }
   .card-labels :deep(.v-chip) {
     max-width: 100%;
@@ -469,6 +472,16 @@ function removeTag(tag: string) {
     align-items: center;
     min-block-size: 44px;
   }
+  .notice-action {
+    padding: 8px 10px;
+    background: var(--accent-wash);
+    color: rgb(var(--v-theme-primary-darken-1));
+    border-radius: 12px;
+  }
+  .notice-action--past {
+    background: rgb(var(--v-theme-background));
+    color: var(--muted-ink);
+  }
   .notice-action a {
     flex: 1 1 min(8rem, 100%);
     display: grid;
@@ -481,13 +494,22 @@ function removeTag(tag: string) {
     text-decoration: underline;
   }
   .notice-card .notice-summary {
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
-    line-height: 1.6;
+    font-size: 0.9rem;
+    color: var(--muted-ink);
+    margin-top: 6px;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+    line-height: 1.65;
   }
 
   .notice-card:is(:hover, :focus-within) {
-    border-color: rgb(var(--v-theme-primary));
+    border-color: rgba(var(--v-theme-primary), 0.5);
+    box-shadow: 0 6px 24px rgba(var(--v-theme-primary), 0.09);
+  }
+  .notice-card__open:hover {
+    color: rgb(var(--v-theme-primary));
+    text-decoration: underline;
+    text-underline-offset: 4px;
   }
 
   .notice-card__open {
@@ -502,7 +524,7 @@ function removeTag(tag: string) {
     outline-offset: -2px;
   }
 
-  .notice-card--read .line-clamp-2 {
+  .notice-card--read .notice-card__open {
     color: rgb(var(--v-theme-on-surface-variant));
   }
 
@@ -510,17 +532,12 @@ function removeTag(tag: string) {
     border-left: 3px solid rgb(var(--v-theme-primary));
   }
 
-  .notice-card .line-clamp-2,
   .notice-card .notice-summary {
     white-space: normal;
     display: -webkit-box;
     -webkit-box-orient: vertical;
     overflow: hidden;
     overflow-wrap: anywhere;
-  }
-  .line-clamp-2 {
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
   }
   @container (min-width: 44rem) {
     .notice-card--compact .notice-body {

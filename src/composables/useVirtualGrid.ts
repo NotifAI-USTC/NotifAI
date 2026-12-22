@@ -38,6 +38,8 @@ export function useVirtualGrid(options: UseVirtualGridOptions) {
       getScrollElement: () => options.scrollElement.value,
       estimateSize: () => options.estimateRowHeight ?? 320,
       overscan: options.overscan ?? 3,
+      // Defer row corrections until the route's layout bars have settled.
+      useAnimationFrameWithResizeObserver: true,
       scrollMargin: scrollMargin.value,
       getItemKey: (index: number) =>
         rows.value[index]?.map((notice) => notice.id).join('|') ?? index,

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import { mdiCellphone, mdiCloudOutline } from '@mdi/js'
 import { useAccountStore } from '../stores/account'
 import { useUserSettingsStore } from '../stores/userSettings'
 import {
@@ -126,25 +127,14 @@ async function restartOnboarding(): Promise<void> {
 
 <template>
   <div class="user-page">
-    <h1 class="sr-only">个人中心</h1>
-    <v-app-bar color="surface" elevation="0" border="b">
-      <v-app-bar-title>个人中心</v-app-bar-title>
-    </v-app-bar>
-
-    <v-container fluid max-width="1160" class="settings">
-      <v-card
-        variant="flat"
-        border
-        rounded="lg"
-        class="d-flex flex-wrap align-center ga-4 pa-4 mb-4"
-      >
-        <div class="identity d-flex flex-wrap align-center ga-3">
-          <v-avatar color="surface-variant" size="48" icon="$school" />
+    <div class="settings">
+      <v-app-bar-title tag="h1" class="page-title">个人中心</v-app-bar-title>
+      <section class="profile settings-panel">
+        <div class="identity">
+          <v-avatar class="profile-icon" size="56" :icon="account.user ? '$account' : '$school'" />
           <div class="identity-text">
-            <h2 class="text-title-large font-weight-bold">
-              {{ account.user?.displayName ?? '科大新同学' }}
-            </h2>
-            <p class="text-body-medium text-on-surface-variant">
+            <h2>{{ account.user?.displayName ?? '科大新同学' }}</h2>
+            <p class="mt-1">
               {{ account.user ? '已登录' : '游客 · 偏好仅保存在本机' }}
             </p>
           </div>
@@ -152,38 +142,29 @@ async function restartOnboarding(): Promise<void> {
             v-if="!account.user"
             color="primary"
             variant="flat"
-            min-height="44"
             aria-haspopup="dialog"
             @click="account.loginDialogOpen = true"
             >登录</v-btn
           >
         </div>
-        <div
-          class="appearance d-flex flex-wrap align-center ga-2"
-          role="group"
-          aria-label="深色模式"
-        >
-          <span class="text-title-small me-1">外观</span>
-          <v-btn
-            v-for="mode in appearances"
-            :key="mode.value"
-            :prepend-icon="mode.icon"
-            :variant="store.darkMode === mode.value ? 'tonal' : 'text'"
-            :color="store.darkMode === mode.value ? 'primary' : undefined"
-            :aria-pressed="store.darkMode === mode.value"
-            min-height="44"
-            class="px-3"
-            @click="store.setDarkMode(mode.value)"
-            >{{ mode.label }}</v-btn
-          >
+        <div class="storage-info">
+          <p>
+            <v-icon :icon="mdiCloudOutline" />
+            <span v-if="!account.user">登录后可同步订阅、屏蔽词和收藏。游客偏好不会自动合并。</span>
+            <span v-else-if="!account.cloudReady">云端偏好暂不可用，未切换到游客偏好。</span>
+            <span v-else>订阅、屏蔽词、收藏、置顶和标签随账号同步。</span>
+          </p>
+          <p>
+            <v-icon :icon="mdiCellphone" />
+            <span>已读记录、待办、备注、外观和浏览器通知权限仅保存在本机。</span>
+          </p>
         </div>
-      </v-card>
+      </section>
 
       <div class="settings-columns">
-        <div>
-          <v-card variant="flat" border rounded="lg" class="mb-4 pb-2">
-            <v-card-title tag="h2">快捷操作</v-card-title>
-            <v-divider class="mb-1" />
+        <div class="settings-column">
+          <section class="settings-panel shortcuts">
+            <h2 class="group-title">快捷操作</h2>
             <v-list-item
               :to="{ name: 'Subscription' }"
               title="订阅与屏蔽"
@@ -201,6 +182,12 @@ async function restartOnboarding(): Promise<void> {
             <v-list-item
               role="button"
               title="管理收藏夹"
+              aria-label="管理收藏夹"
+              :subtitle="
+                store.scopeReady && (!account.user || account.cloudReady)
+                  ? `${store.folders.length} 个收藏夹 · ${store.starredIds.length} 条收藏`
+                  : undefined
+              "
               prepend-icon="$folderCog"
               append-icon="$chevronRight"
               aria-haspopup="dialog"
@@ -214,13 +201,7 @@ async function restartOnboarding(): Promise<void> {
               prepend-icon="$checkAll"
               @click="store.markCachedNoticesRead()"
             />
-          </v-card>
-
-          <v-card variant="flat" border rounded="lg" class="mb-4 pb-2">
-            <v-card-title tag="h2">{{
-              account.user ? '帮助与反馈' : '本机偏好与帮助'
-            }}</v-card-title>
-            <v-divider class="mb-1" />
+            <h2 class="group-title">{{ account.user ? '帮助与反馈' : '本机偏好与帮助' }}</h2>
             <v-list-item
               v-if="!account.user"
               role="button"
@@ -246,16 +227,40 @@ async function restartOnboarding(): Promise<void> {
               aria-haspopup="dialog"
               @click="showFeedbackPopup = true"
             />
-          </v-card>
+          </section>
+          <section v-if="account.user && account.cloudReady" class="settings-panel account-panel">
+            <h2 class="group-title">账号与同步</h2>
+            <AccountSettingsPanel />
+          </section>
         </div>
 
-        <div>
-          <v-card variant="flat" border rounded="lg" class="mb-4">
-            <v-card-title tag="h2">通知设置</v-card-title>
-            <v-divider />
-            <v-card-text class="d-flex flex-wrap align-center ga-3">
+        <div class="settings-column">
+          <section class="settings-panel device-settings">
+            <h2 class="group-title">外观</h2>
+            <div class="appearance" role="group" aria-label="深色模式">
+              <v-btn
+                v-for="mode in appearances"
+                :key="mode.value"
+                :prepend-icon="mode.icon"
+                variant="text"
+                :aria-pressed="store.darkMode === mode.value"
+                @click="store.setDarkMode(mode.value)"
+                >{{ mode.label }}</v-btn
+              >
+            </div>
+            <h2 class="group-title">通知设置</h2>
+            <div class="permission d-flex flex-wrap align-center ga-3">
               <div class="notification-info">
-                <h3 class="text-title-medium">浏览器通知权限</h3>
+                <div class="permission-title">
+                  <h3>浏览器通知权限</h3>
+                  <span v-if="notificationPermission === 'granted'" class="text-success">
+                    本设备已授权
+                  </span>
+                  <span v-else-if="notificationPermission === 'denied'" class="text-error">
+                    已阻止
+                  </span>
+                  <span v-else-if="notificationPermission === null">不支持</span>
+                </div>
                 <p class="text-body-medium text-on-surface-variant mt-1">
                   {{ notificationPermissionLabel }}
                 </p>
@@ -269,37 +274,26 @@ async function restartOnboarding(): Promise<void> {
                 @click="enableNotifications"
                 >授权</v-btn
               >
-              <template v-else-if="notificationPermission === 'granted'">
-                <v-chip color="success" size="small">本设备已授权</v-chip>
-                <v-btn
-                  prepend-icon="$bellRingOutline"
-                  variant="tonal"
-                  min-height="44"
-                  @click="sendTestNotification"
-                  >发送测试通知</v-btn
-                >
-              </template>
-              <v-chip v-else-if="notificationPermission === 'denied'" color="error" size="small">
-                已阻止
-              </v-chip>
-              <v-chip v-else size="small">不支持</v-chip>
-            </v-card-text>
-          </v-card>
-
-          <AlertPreferences variant="flat" border rounded="lg" />
+              <v-btn
+                v-else-if="notificationPermission === 'granted'"
+                prepend-icon="$bellRingOutline"
+                variant="tonal"
+                @click="sendTestNotification"
+                >发送测试通知</v-btn
+              >
+            </div>
+          </section>
+          <AlertPreferences variant="flat" class="settings-panel" />
           <RecommendationPreferences
             v-if="recommendationUserId"
             :key="recommendationUserId"
             :user-id="recommendationUserId"
             :revoke-only="!account.cloudReady"
             variant="flat"
-            border
-            rounded="lg"
+            class="settings-panel"
           />
         </div>
       </div>
-
-      <AccountSettingsPanel v-if="account.user && account.cloudReady" />
 
       <!-- 隐藏的文件选择器（导入偏好） -->
       <input
@@ -311,7 +305,7 @@ async function restartOnboarding(): Promise<void> {
         aria-label="选择偏好设置 JSON 文件"
         @change="handleImportFile"
       />
-    </v-container>
+    </div>
 
     <!-- 反馈弹窗 -->
     <v-dialog v-model="showFeedbackPopup" max-width="400" aria-label="意见反馈">
@@ -368,39 +362,162 @@ async function restartOnboarding(): Promise<void> {
 @layer notifai-components {
   .settings {
     container: settings / inline-size;
+    --inset: clamp(16px, 2vw, 26px);
+    max-inline-size: var(--page-width);
+    padding: clamp(18px, 2.5vw, 32px) var(--page-gutter) 36px;
+    margin-inline: auto;
     overflow-wrap: anywhere;
   }
-
-  @container settings (max-width: 24rem) {
-    .appearance {
-      inline-size: 100%;
-    }
-
-    .appearance > span {
-      flex-basis: 100%;
-    }
-
-    .appearance .v-btn {
-      flex: 1 1 auto;
-    }
+  .settings .page-title {
+    margin: 0 0 18px;
+    font-weight: 750;
+    font-size: var(--page-heading);
+    line-height: 1.35;
   }
-
   .settings-columns {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
-    column-gap: 16px;
+    align-items: start;
+    gap: 20px;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.12fr);
   }
-
+  .settings-column {
+    min-inline-size: 0;
+  }
+  .settings .settings-panel {
+    background: rgb(var(--v-theme-surface));
+    color: rgb(var(--v-theme-on-surface));
+    border: var(--panel-line);
+    border-radius: var(--panel-radius);
+    box-shadow: var(--panel-shadow);
+  }
+  .profile {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.12fr);
+    align-items: center;
+    gap: 20px;
+    padding-block: var(--inset);
+    margin-block-end: 20px;
+  }
   .identity {
-    flex: 1 1 21rem;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 16px;
+    padding-inline: var(--inset);
   }
-
+  .profile .profile-icon {
+    color: rgb(var(--v-theme-primary));
+    background: var(--accent-wash);
+  }
   .identity-text {
-    flex: 1 1 7rem;
+    flex: 1 1 9rem;
+    min-inline-size: 0;
   }
-
+  .identity-text h2 {
+    font-size: 1.25rem;
+    line-height: 1.35;
+  }
+  .profile p {
+    font-size: 0.875rem;
+    color: var(--muted-ink);
+    line-height: 1.6;
+  }
+  .storage-info {
+    padding-inline: var(--inset);
+    border-inline-start: var(--panel-line);
+  }
+  .storage-info p {
+    display: flex;
+    align-items: start;
+    gap: 10px;
+  }
+  .storage-info p + p {
+    margin-block-start: 8px;
+  }
+  .storage-info .v-icon {
+    margin-block-start: 2px;
+    font-size: 1.125rem;
+  }
+  .settings-column > section {
+    margin-block-end: 16px;
+    padding-block-end: var(--inset);
+  }
+  .shortcuts :deep(.v-list-item) {
+    min-block-size: 58px;
+    padding: 12px var(--inset);
+  }
+  .shortcuts :deep(.v-list-item__prepend .v-icon) {
+    opacity: 1;
+    color: rgb(var(--v-theme-primary));
+    font-size: 1.25rem;
+  }
+  .shortcuts :deep(.v-list-item__prepend .v-list-item__spacer) {
+    inline-size: 16px;
+  }
+  .shortcuts :deep(.v-list-item-title) {
+    font-weight: 550;
+    line-height: 1.5;
+  }
+  .shortcuts :deep(.v-list-item-subtitle) {
+    margin-block-start: 3px;
+    line-height: 1.5;
+  }
+  .account-panel {
+    padding-inline: var(--inset);
+  }
+  .account-panel .group-title {
+    margin-inline: 0;
+  }
+  .group-title {
+    margin-inline: var(--inset);
+    padding-block: var(--inset) 8px;
+  }
+  .group-title:not(:first-child) {
+    margin-block-start: 12px;
+    border-block-start: var(--panel-line);
+  }
+  .appearance {
+    display: grid;
+    grid-template-columns: 1.3fr 1fr 1fr;
+    margin: 8px var(--inset) var(--inset);
+    background: rgb(var(--v-theme-background));
+    padding: 4px;
+    border-radius: 14px;
+  }
+  .appearance .v-btn {
+    min-inline-size: 0;
+    border-radius: 10px;
+    padding-inline: 6px;
+    color: var(--muted-ink);
+    border: 1px solid transparent;
+  }
+  .appearance .v-btn[aria-pressed='true'] {
+    background: rgb(var(--v-theme-surface));
+    color: rgb(var(--v-theme-primary));
+    font-weight: 700;
+    border-color: currentColor;
+  }
+  .permission {
+    padding-inline: var(--inset);
+    margin-block-start: 8px;
+  }
   .notification-info {
     flex: 1 1 14rem;
+  }
+  .permission-title {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    align-items: baseline;
+  }
+  .permission-title h3 {
+    font-size: 1rem;
+    font-weight: 550;
+  }
+  .permission-title span {
+    font-size: 0.875rem;
+    font-weight: 500;
+    color: var(--muted-ink);
   }
 
   .settings :deep(.v-list-item-title),
@@ -412,10 +529,18 @@ async function restartOnboarding(): Promise<void> {
     overflow-wrap: anywhere;
   }
 
-  .settings :deep(.v-card-title) {
-    font-size: 1.25rem;
-    font-weight: 600;
-    padding-block: 12px;
+  .settings .group-title,
+  .settings :deep(.settings-panel > .v-card-title) {
+    font-size: 1.125rem;
+    font-weight: 700;
+    line-height: 1.5;
+  }
+  .settings :deep(.settings-panel > .v-card-title) {
+    padding: 16px var(--inset);
+  }
+  .settings :deep(.settings-panel > .v-card-text) {
+    padding: 16px var(--inset);
+    line-height: 1.65;
   }
 
   .settings :deep(.v-btn:not(.v-btn--icon)) {
@@ -427,6 +552,36 @@ async function restartOnboarding(): Promise<void> {
 
   .feedback-email {
     overflow-wrap: anywhere;
+  }
+  @container settings (max-width: 49rem) {
+    .profile,
+    .settings-columns {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .settings-columns {
+      gap: 0;
+    }
+    .profile {
+      gap: 14px;
+      margin-block-end: 16px;
+    }
+    .identity {
+      gap: 10px;
+    }
+    .storage-info {
+      padding: 12px 0 0;
+      margin-inline: var(--inset);
+      border-inline-start: none;
+      border-block-start: var(--panel-line);
+    }
+  }
+  @container settings (max-width: 22rem) {
+    .identity-text {
+      flex-basis: 7rem;
+    }
+    .appearance :deep(.v-btn__prepend) {
+      display: none;
+    }
   }
 }
 </style>

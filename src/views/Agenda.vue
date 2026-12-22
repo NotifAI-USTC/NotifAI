@@ -126,6 +126,20 @@ function afterSave(task: AgendaTask) {
     else if (task.completedAt) view.value = '已完成'
   }
 }
+function reminderLabel(task: AgendaTask) {
+  const time = reminderTime(task)
+  const label =
+    task.snoozedUntil > now.value
+      ? '稍后处理至'
+      : time <= now.value
+        ? task.notifiedAt === time
+          ? '已在页内提醒'
+          : '提醒已到期'
+        : task.remindAt
+          ? '自定义提醒'
+          : '自动提醒'
+  return `${label} ${time.replace('T', ' ')}`
+}
 function snooze(task: AgendaTask) {
   const later = task.snoozedUntil > now.value ? '' : localMinute(new Date(Date.now() + 3600000))
   if (agenda.update(task, { snoozedUntil: later }))
@@ -166,20 +180,20 @@ onScopeDispose(() => {
 
 <template>
   <div class="agenda">
-    <v-app-bar color="surface" elevation="0" border="b">
-      <v-app-bar-title><h1 class="agenda-title">我的校园事务</h1></v-app-bar-title>
+    <header class="agenda-header">
+      <h1 class="agenda-title">我的校园事务</h1>
       <v-btn
         color="primary"
         variant="flat"
-        class="new-task me-3"
+        class="new-task"
         min-height="44"
         prepend-icon="$plus"
         :disabled="!agenda.ready"
         @click="editor?.edit()"
         >新建事项</v-btn
       >
-    </v-app-bar>
-    <v-container class="agenda-body d-flex flex-column ga-4">
+    </header>
+    <div class="agenda-body">
       <AppBanner v-if="agenda.error" type="error" role="alert">
         {{ agenda.error }} <v-btn variant="text" @click="agenda.reload">重试</v-btn>
       </AppBanner>
@@ -187,20 +201,49 @@ onScopeDispose(() => {
         >账号状态尚未确认，暂不能读取或保存本机事项。</AppBanner
       >
       <template v-else>
-        <v-card
-          tag="section"
-          variant="flat"
-          border
-          rounded="lg"
-          class="brief"
-          aria-label="每日简报"
-        >
-          <header class="d-flex align-center flex-wrap ga-2 px-3 px-sm-4 pt-2">
-            <div class="d-flex flex-wrap align-center ga-2">
+        <section v-if="changed.length" class="changes" aria-labelledby="changes-title">
+          <h2 id="changes-title" class="section-title">
+            <v-icon icon="$clockAlertOutline" size="22" aria-hidden="true" />
+            待核对的变更 · {{ changed.length }} 项
+          </h2>
+          <div v-for="task in changed" :key="task.id" class="change" role="status">
+            <div>
+              <h3 class="task-title">
+                {{ task.title }} · {{ task.cancelled ? task.changeReason : '安排有变' }}
+              </h3>
+              <p class="task-source">
+                {{ task.source }}<template v-if="task.version"> · 版本 {{ task.version }}</template>
+              </p>
+              <div class="changed-dates">
+                <p>原日期：{{ dateSummary(task.deadlines) }}</p>
+                <p v-if="!task.cancelled" class="new-date">
+                  新日期：{{ dateSummary(task.proposed ?? []) }}
+                </p>
+              </div>
+              <p v-if="task.proposed?.[0]?.evidence">最新依据：{{ task.proposed[0].evidence }}</p>
+              <p class="change-note">
+                {{
+                  task.cancelled ? '该事项已停止提醒。' : '旧时间不再触发自动提醒。'
+                }}个人设置、材料和备注已保留。
+              </p>
+            </div>
+            <v-btn
+              :disabled="!agenda.ready"
+              variant="flat"
+              color="primary"
+              :aria-label="`重新安排：${task.title}`"
+              prepend-icon="$calendarClock"
+              @click="editor?.edit(task)"
+              >重新安排</v-btn
+            >
+          </div>
+        </section>
+
+        <section class="brief" aria-label="每日简报">
+          <header class="brief-heading">
+            <div>
               <h2 class="section-title">每日简报</h2>
-              <time class="text-body-small text-on-surface-variant" :datetime="today">{{
-                today
-              }}</time>
+              <time :datetime="today">{{ today }}</time>
             </div>
             <v-spacer />
             <v-btn
@@ -216,18 +259,13 @@ onScopeDispose(() => {
           <AppBanner v-if="error" class="ma-3" type="warning" role="status"
             >{{ error }}。暂用已有内容。</AppBanner
           >
-          <div class="brief-grid" :aria-busy="loading">
+          <div :aria-busy="loading">
             <v-expansion-panels v-for="group in summary" :key="group.title" flat>
-              <v-expansion-panel bg-color="background">
-                <v-expansion-panel-title class="px-3 ga-2">
-                  <v-icon
-                    :icon="group.icon"
-                    color="on-surface-variant"
-                    size="20"
-                    aria-hidden="true"
-                  />
-                  <span class="text-body-medium">{{ group.title }}</span>
-                  <v-chip size="small" color="on-surface-variant">{{ group.items.length }}</v-chip>
+              <v-expansion-panel>
+                <v-expansion-panel-title class="brief-row">
+                  <v-icon :icon="group.icon" color="primary" size="20" aria-hidden="true" />
+                  <span>{{ group.title }}</span>
+                  <strong class="brief-count">{{ group.items.length }}</strong>
                 </v-expansion-panel-title>
                 <v-expansion-panel-text>
                   <p v-if="!group.items.length" class="text-body-small text-on-surface-variant">
@@ -246,17 +284,12 @@ onScopeDispose(() => {
               </v-expansion-panel>
             </v-expansion-panels>
           </div>
-          <v-expansion-panels v-if="due.length" flat class="px-3 px-sm-4 pb-2">
-            <v-expansion-panel bg-color="background">
-              <v-expansion-panel-title class="px-3 ga-2">
-                <v-icon
-                  icon="$clockAlertOutline"
-                  color="on-surface-variant"
-                  size="20"
-                  aria-hidden="true"
-                />
-                <span class="text-body-medium">本机待办 · 今明两天安排及已逾期</span>
-                <v-chip size="small" color="primary-darken-1">{{ due.length }}</v-chip>
+          <v-expansion-panels v-if="due.length" flat>
+            <v-expansion-panel>
+              <v-expansion-panel-title class="brief-row">
+                <v-icon icon="$clockAlertOutline" color="warning" size="20" aria-hidden="true" />
+                <span>本机待办 · 今明两天安排及已逾期</span>
+                <strong class="brief-count text-warning">{{ due.length }}</strong>
               </v-expansion-panel-title>
               <v-expansion-panel-text>
                 <v-list-item
@@ -278,42 +311,12 @@ onScopeDispose(() => {
               </v-expansion-panel-text>
             </v-expansion-panel>
           </v-expansion-panels>
-          <p class="px-3 px-sm-4 pb-3 text-body-small text-on-surface-variant">
-              只汇总了已加载的内容。{{ more ? '还有历史变更未检查。' : '' }}
-          </p>
-        </v-card>
+          <p class="brief-note">只汇总了已加载的内容。{{ more ? '还有历史变更未检查。' : '' }}</p>
+        </section>
 
-        <AppBanner v-for="task in changed" :key="task.id" type="warning" role="status">
-          <div class="text-on-surface">
-            <strong
-              >{{ task.title }} · {{ task.cancelled ? task.changeReason : '安排有变' }}</strong
-            >
-            <p>
-              {{ task.source }}<template v-if="task.version"> · 版本 {{ task.version }}</template>
-            </p>
-            <p class="mt-2">原日期：{{ dateSummary(task.deadlines) }}</p>
-            <p v-if="!task.cancelled">新日期：{{ dateSummary(task.proposed ?? []) }}</p>
-            <p v-if="task.proposed?.[0]?.evidence">最新依据：{{ task.proposed[0].evidence }}</p>
-            <p class="text-body-small mb-2">
-              {{
-                task.cancelled ? '该事项已停止提醒。' : '旧时间不再触发自动提醒。'
-              }}个人设置、材料和备注已保留。
-            </p>
-          </div>
-          <v-btn
-            :disabled="!agenda.ready"
-            variant="tonal"
-            color="primary-darken-1"
-            :aria-label="`重新安排：${task.title}`"
-            prepend-icon="$calendarClock"
-            @click="editor?.edit(task)"
-            >重新安排</v-btn
-          >
-        </AppBanner>
-
-        <section aria-label="个人待办">
-          <v-card variant="flat" border rounded="lg" class="task-search mb-3">
-            <header class="d-flex flex-wrap align-center ga-2 px-3 px-sm-4 pt-2">
+        <section class="tasks" aria-label="个人待办">
+          <div class="task-search">
+            <header class="task-tools">
               <h2 class="section-title">个人待办</h2>
               <v-spacer />
               <v-btn
@@ -349,9 +352,9 @@ onScopeDispose(() => {
                 <v-slide-group-item v-for="option in views" :key="option.name" :value="option.name">
                   <v-btn
                     :aria-pressed="view === option.name"
-                    :variant="view === option.name ? 'tonal' : 'text'"
+                    variant="text"
                     :color="view === option.name ? 'primary-darken-1' : 'on-surface-variant'"
-                    rounded="lg"
+                    rounded="0"
                     class="px-2"
                     @click="view = option.name"
                   >
@@ -398,10 +401,12 @@ onScopeDispose(() => {
                 </div>
               </v-expand-transition>
             </div>
-            <v-divider />
-            <div class="d-flex align-center flex-wrap ga-2 px-3 px-sm-4">
-              <span class="text-body-medium" role="status">
+            <div class="task-status">
+              <span role="status">
                 {{ view }} · {{ visible.length }} 项
+                <template v-if="visible.length && view !== '已完成' && !important">
+                  · 重要优先
+                </template>
                 <template v-if="!filtersOpen && hasFilters">
                   · {{ [source, type, important && '只看重要'].filter(Boolean).join(' · ') }}
                 </template>
@@ -417,23 +422,15 @@ onScopeDispose(() => {
               >
             </div>
             <v-expand-transition>
-              <div v-show="guidanceOpen" id="agenda-guidance" class="px-4 pb-3 text-body-medium">
-                <p>
-                  事项只存在本设备，网页打开时才检查提醒。
-                </p>
-                <p id="task-export-note">导出为一次性日历文件。</p>
+              <div v-show="guidanceOpen" id="agenda-guidance">
+                <p>事项只存在本设备，网页打开时才检查提醒。</p>
+                <p id="task-export-note">导出为一次性日历文件，不会自动更新。</p>
                 <v-btn to="/user/feeds" variant="text" prepend-icon="$rss">查看日历订阅</v-btn>
               </div>
             </v-expand-transition>
-          </v-card>
-          <v-card
-            v-if="!visible.length"
-            variant="flat"
-            border
-            rounded="lg"
-            class="text-center pa-6"
-          >
-            <v-icon color="on-surface-variant" size="40" aria-hidden="true">$calendarCheck</v-icon>
+          </div>
+          <div v-if="!visible.length" class="empty-tasks">
+            <v-icon color="primary" size="40" aria-hidden="true">$calendarCheck</v-icon>
             <p class="my-3">
               {{
                 agenda.snapshot.tasks.length
@@ -447,26 +444,29 @@ onScopeDispose(() => {
               @click="resetFilters"
               >查看全部待办</v-btn
             >
-          </v-card>
-          <v-card
+          </div>
+          <article
             v-for="task in visible.slice(0, visibleCount)"
             :key="task.id"
-            tag="article"
-            variant="flat"
-            border
-            rounded="lg"
             :aria-label="task.title"
-            class="task mb-3 pa-3 pa-sm-4"
+            class="task"
+            :class="{ important: task.important && !task.completedAt }"
           >
             <header class="d-flex align-start ga-1">
               <div class="task-heading">
-                <h3 class="task-title">{{ task.title }}</h3>
-                <p class="text-on-surface-variant text-body-small mt-1">
-                  {{ task.source }} · {{ task.type
-                  }}<template v-if="task.completedAt">
-                    · 已完成于 {{ formatLocalTimestamp(task.completedAt) }}</template
-                  >
+                <p class="task-source">
+                  <strong v-if="matchesView(task, '逾期', now)" class="text-error">逾期</strong>
+                  <strong v-if="task.important" class="text-primary">重要</strong>
+                  <strong v-if="task.cancelled" class="text-warning">
+                    {{ task.changeReason }} · 已停止提醒
+                  </strong>
+                  <strong v-else-if="task.proposed" class="text-warning">安排有变</strong>
+                  <span>{{ task.source }} · {{ task.type }}</span>
+                  <span v-if="task.completedAt">
+                    已完成于 {{ formatLocalTimestamp(task.completedAt) }}
+                  </span>
                 </p>
+                <h3 class="task-title">{{ task.title }}</h3>
               </div>
               <v-btn
                 :icon="task.important ? '$star' : '$starOutline'"
@@ -487,33 +487,6 @@ onScopeDispose(() => {
                 @click="editor?.edit(task)"
               />
             </header>
-            <div class="task-details">
-              <strong v-if="task.cancelled" class="text-warning"
-                >{{ task.changeReason }} · 已停止提醒</strong
-              >
-              <strong v-else-if="task.proposed" class="text-warning">安排有变</strong>
-              <span v-if="task.personalConfirm">已个人确认（仅本机）</span>
-              <v-chip v-if="matchesView(task, '逾期', now)" color="error" label>逾期</v-chip>
-              <span v-if="task.personalDate" class="font-weight-medium text-on-surface">
-                <v-icon icon="$calendarToday" size="18" aria-hidden="true" />
-                个人截止 {{ task.personalDate }}
-              </span>
-              <span v-if="reminderTime(task) && !task.completedAt && !task.hidden">
-                <v-icon icon="$clockOutline" size="18" aria-hidden="true" />
-                {{
-                  task.snoozedUntil > now
-                    ? '稍后处理至'
-                    : reminderTime(task) <= now
-                      ? task.notifiedAt === reminderTime(task)
-                        ? '已在页内提醒'
-                        : '提醒已到期'
-                      : task.remindAt
-                        ? '自定义提醒'
-                        : '自动提醒'
-                }}
-                {{ reminderTime(task).replace('T', ' ') }}（本地时间）
-              </span>
-            </div>
             <p v-if="task.location" class="mt-2 text-body-medium">
               <v-icon icon="$pinOutline" size="18" aria-hidden="true" />
               {{ task.location }}
@@ -544,6 +517,17 @@ onScopeDispose(() => {
                 <p>{{ point.reason }}</p>
               </details>
             </div>
+            <div class="task-details">
+              <span v-if="task.personalConfirm">已个人确认（仅本机）</span>
+              <span v-if="task.personalDate" class="personal-date">
+                <v-icon icon="$calendarToday" size="18" aria-hidden="true" />
+                个人截止 <time :datetime="task.personalDate">{{ task.personalDate }}</time>
+              </span>
+              <span v-if="!task.completedAt && !task.hidden && reminderTime(task)">
+                <v-icon icon="$bellRingOutline" size="18" aria-hidden="true" />
+                {{ reminderLabel(task) }}（本地时间）
+              </span>
+            </div>
             <AppBanner v-if="lateReminder(task)" class="mt-2" type="warning" role="status">
               自定义时间不早于{{
                 task.actionKind === 'event' ? '开场' : '截止'
@@ -558,19 +542,17 @@ onScopeDispose(() => {
               type="warning"
               role="status"
             >
-              未能确认最新日期。{{
-                task.actionId ? '相关提醒暂停，请刷新重试。' : ''
-              }}
+              未能确认最新日期。{{ task.actionId ? '相关提醒暂停，请刷新重试。' : '' }}
             </AppBanner>
             <p v-if="task.notes" class="notes mt-2 text-body-medium">{{ task.notes }}</p>
-            <v-expansion-panels v-if="task.materials.length" flat class="mt-3">
-              <v-expansion-panel bg-color="background">
-                <v-expansion-panel-title class="px-3 ga-2">
+            <v-expansion-panels v-if="task.materials.length" flat class="mt-2">
+              <v-expansion-panel>
+                <v-expansion-panel-title class="px-1 ga-2">
                   <v-icon icon="$attachment" size="20" aria-hidden="true" />
                   材料清单
-                  <v-chip size="small" color="primary-darken-1">
+                  <strong class="text-primary">
                     {{ task.materials.filter((m) => m.checked).length }}/{{ task.materials.length }}
-                  </v-chip>
+                  </strong>
                 </v-expansion-panel-title>
                 <v-expansion-panel-text>
                   <v-checkbox
@@ -593,7 +575,6 @@ onScopeDispose(() => {
                 </v-expansion-panel-text>
               </v-expansion-panel>
             </v-expansion-panels>
-            <v-divider class="mt-3" />
             <footer class="task-actions">
               <v-btn
                 v-if="task.noticeId"
@@ -651,7 +632,7 @@ onScopeDispose(() => {
                 >
               </template>
             </footer>
-          </v-card>
+          </article>
           <v-btn
             v-if="visible.length > visibleCount"
             block
@@ -661,59 +642,136 @@ onScopeDispose(() => {
           >
         </section>
       </template>
-    </v-container>
+    </div>
     <AgendaEditor ref="editor" @saved="afterSave" />
   </div>
 </template>
 
 <style scoped>
 @layer notifai-components {
-  .agenda-body {
-    max-width: 68rem;
+  .agenda {
+    max-width: var(--page-width);
+    padding: clamp(18px, 3vw, 32px) var(--page-gutter) 32px;
+    margin-inline: auto;
     overflow-wrap: anywhere;
-  }
-  .brief-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
-    padding: 8px 16px;
-    gap: 8px;
-    align-items: start;
-  }
-  .brief-grid > * {
-    min-width: 0;
-  }
-  .brief :deep(.v-expansion-panel-title) {
-    min-height: 48px;
-    line-height: 1.5;
-    padding-block: 8px;
-  }
-  .brief :deep(.v-expansion-panel-title .v-chip) {
-    flex-shrink: 0;
     font-variant-numeric: tabular-nums;
+    --task-pad: clamp(12px, 1.8vw, 24px);
   }
-  .section-title {
-    font-size: 1.25rem;
-    font-weight: 600;
-    line-height: 1.35;
+  .agenda-header,
+  .brief-heading,
+  .task-tools,
+  .task-status,
+  .task-details,
+  .task-source,
+  .task-actions,
+  #task-filters {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .agenda-header {
+    justify-content: space-between;
+    margin-block-end: 20px;
   }
   .agenda-title {
-    font-size: clamp(1.125rem, 4vw, 1.375rem);
-    line-height: 1.2;
-    font-weight: 500;
-    white-space: normal;
+    font-size: var(--page-heading);
+    font-weight: 700;
+    line-height: 1.35;
   }
-  @media (max-width: 600px) {
-    .agenda-title {
-      font-size: min(1.375rem, 6vw);
-    }
-    .new-task {
-      font-size: min(0.875rem, 4.5vw);
-      padding-inline: 12px;
-    }
-    .brief-grid {
-      padding-inline: 12px;
-      gap: 4px;
-    }
+  .agenda-body {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+    align-items: start;
+  }
+  .agenda-body > * {
+    grid-column: 1 / -1;
+    min-width: 0;
+  }
+  .brief,
+  .tasks,
+  .changes {
+    border: var(--panel-line);
+    border-radius: var(--panel-radius);
+    box-shadow: var(--panel-shadow);
+    background: rgb(var(--v-theme-surface));
+    overflow: hidden;
+  }
+  .section-title {
+    font-size: 1.1875rem;
+    font-weight: 650;
+    line-height: 1.4;
+  }
+  .changes {
+    padding: 16px var(--task-pad) 0;
+    border-inline-start: 4px solid rgb(var(--v-theme-warning));
+  }
+  .changes .section-title,
+  .new-date {
+    color: rgb(var(--v-theme-warning));
+  }
+  .change {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+    padding-block: 14px;
+    line-height: 1.65;
+    font-size: 0.9375rem;
+  }
+  .change > div {
+    flex: 1 1 32rem;
+    min-width: 0;
+  }
+  .change + .change,
+  .task,
+  .brief :deep(.v-expansion-panel-title),
+  .brief-note {
+    border-block-start: var(--panel-line);
+  }
+  .changed-dates {
+    margin-block: 8px;
+    color: var(--muted-ink);
+  }
+  .new-date {
+    font-weight: 700;
+  }
+  .change-note,
+  .brief-note,
+  .brief-heading time,
+  .task-status,
+  .task-source {
+    color: var(--muted-ink);
+    font-size: 0.8125rem;
+    line-height: 1.6;
+  }
+  .brief-heading {
+    padding: 16px var(--task-pad);
+  }
+  .brief-heading time {
+    display: block;
+    margin-block-start: 4px;
+  }
+  .brief .brief-row {
+    gap: 10px;
+    padding: 12px var(--task-pad);
+    min-height: 54px;
+    line-height: 1.5;
+    font-size: 0.9375rem;
+  }
+  .brief-count {
+    margin-inline-start: auto;
+    flex-shrink: 0;
+    font-size: 1.125rem;
+    font-weight: 650;
+  }
+  .brief :deep(.v-expansion-panel-title__icon) {
+    margin-inline-start: 0;
+  }
+  .brief-note {
+    padding: 12px var(--task-pad);
+    background: rgba(var(--v-theme-on-surface), 0.025);
   }
   .agenda-body :deep(.v-btn--icon) {
     min-width: 44px;
@@ -738,69 +796,147 @@ onScopeDispose(() => {
   .task {
     container-type: inline-size;
   }
+  .task-tools {
+    padding: 12px var(--task-pad) 4px;
+  }
   .task-views {
-    padding: 4px 8px 8px;
+    padding-inline: 8px;
+    border-block-end: var(--panel-line);
   }
   .task-views :deep(.v-slide-group__content) {
     gap: 4px;
     justify-content: space-between;
-    padding: 4px;
   }
   .task-views :deep(.v-btn__content) {
     white-space: nowrap;
   }
+  .task-views :deep([aria-pressed='true']) {
+    box-shadow: inset 0 -3px rgb(var(--v-theme-primary));
+    font-weight: 700;
+  }
   .view-count {
     font-size: 0.8125rem;
-    font-variant-numeric: tabular-nums;
   }
   #task-filters {
-    display: flex;
+    padding: 16px var(--task-pad);
+    border-block-end: var(--panel-line);
   }
   .task-filter {
     flex: 1 1 11rem;
     min-width: 0;
   }
+  .task-status,
+  #agenda-guidance {
+    padding-inline: var(--task-pad);
+    background: rgba(var(--v-theme-on-surface), 0.025);
+  }
+  .task-status {
+    padding-block: 4px;
+    gap: 0 8px;
+  }
+  #agenda-guidance {
+    font-size: 0.875rem;
+    line-height: 1.65;
+    padding-block-end: 12px;
+  }
+  .empty-tasks {
+    padding: 48px var(--task-pad);
+    text-align: center;
+    color: var(--muted-ink);
+    line-height: 1.6;
+  }
+  .task {
+    padding: 20px var(--task-pad) 14px;
+  }
+  .task.important {
+    box-shadow: inset 4px 0 rgb(var(--v-theme-primary));
+  }
   .task-heading {
     min-width: 0;
     flex: 1;
   }
+  .task-source {
+    gap: 4px 12px;
+    margin-block-end: 4px;
+  }
   .task-title {
-    font-size: 1.0625rem;
-    line-height: 1.5;
-    font-weight: 600;
+    font-size: 1.125rem;
+    line-height: 1.55;
+    font-weight: 650;
   }
   .task-details {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px 16px;
+    gap: 8px 18px;
     font-size: 0.875rem;
-    color: rgb(var(--v-theme-on-surface-variant));
-    font-variant-numeric: tabular-nums;
+    line-height: 1.65;
+    color: var(--muted-ink);
   }
   .task-details:not(:empty) {
-    margin-top: 12px;
+    margin-block-start: 12px;
+  }
+  .personal-date {
+    color: rgb(var(--v-theme-primary-darken-1));
+    font-weight: 600;
   }
   .task-point {
     padding-inline-start: 12px;
-    border-inline-start: 3px solid rgba(var(--v-theme-on-surface), 0.2);
+    border-inline-start: 2px solid rgba(var(--v-theme-on-surface), 0.2);
+    line-height: 1.65;
   }
   summary {
     cursor: pointer;
     padding-block: 10px;
     min-height: 44px;
-    color: rgb(var(--v-theme-on-surface-variant));
+    color: rgb(var(--v-theme-primary-darken-1));
   }
   .notes {
     white-space: pre-wrap;
+    line-height: 1.65;
   }
   .task-actions {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
     justify-content: end;
     gap: 4px;
-    margin-top: 8px;
+    margin-block-start: 12px;
+  }
+  @media (min-width: 960px) {
+    .agenda-body {
+      grid-template-columns: minmax(0, 1fr) minmax(20rem, 30%);
+      grid-auto-flow: dense;
+      gap: 20px;
+    }
+    .brief {
+      position: sticky;
+      top: 84px;
+      grid-column: 2;
+    }
+    .tasks {
+      grid-column: 1;
+    }
+  }
+  @media (max-width: 600px) {
+    .agenda-header {
+      margin-block-end: 16px;
+    }
+    .agenda-title {
+      font-size: 1.375rem;
+    }
+    .new-task {
+      font-size: 0.875rem;
+      padding-inline: 12px;
+    }
+    .brief-heading {
+      padding-block: 8px;
+    }
+    .brief-heading time {
+      margin-block-start: 0;
+    }
+    .brief .brief-row {
+      min-height: 46px;
+      padding-block: 8px;
+      font-size: 0.875rem;
+    }
+    .task-title {
+      font-size: 1.0625rem;
+    }
   }
   @container (max-width: 32rem) {
     .export-label {
@@ -810,7 +946,13 @@ onScopeDispose(() => {
       min-width: 44px;
       padding-inline: 12px;
     }
-    .task-actions :deep(.v-btn) {
+    .task-tools,
+    .task-status {
+      gap: 4px;
+    }
+    .task-actions :deep(.v-btn),
+    .task-tools :deep(.v-btn),
+    .task-status :deep(.v-btn) {
       padding-inline: 8px;
     }
   }

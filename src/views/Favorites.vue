@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import { mdiArchiveOutline, mdiBookmark, mdiBookmarkOutline, mdiDragVertical } from '@mdi/js'
 import { useUserSettingsStore } from '../stores/userSettings'
 import type { NoticeItem } from '../types/notice'
 import NoticeCard from '../components/NoticeCard.vue'
 import FolderDialog from '../components/FolderDialog.vue'
 import SkeletonLoader from '../components/SkeletonLoader.vue'
 import AppBanner from '../components/AppBanner.vue'
-import { useWindowSize } from '../composables/useWindowSize'
 import { loadBatchNotices } from '../composables/useBatchNoticeLoader'
 import { FAVORITE_PAGE_SIZE as PAGE_SIZE, useFavoritePack } from '../composables/useFavoritePack'
 import { NOTE_LIMIT, useFavoriteWorkspace } from '../composables/useFavoriteWorkspace'
@@ -18,7 +18,6 @@ import { downloadFile, favoritesMarkdown, noticeEvents } from '../utils/noticeEx
 
 const router = useRouter()
 const store = useUserSettingsStore()
-const { isMobile } = useWindowSize()
 const { scope, archived, rank, notes, error, archive, setNote, reorder } = useFavoriteWorkspace()
 const selectedFolder = ref<string | null>(null)
 const showArchived = ref(false)
@@ -307,40 +306,75 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="favorites-page">
-    <h1 class="sr-only">我的收藏</h1>
-    <v-app-bar color="surface" elevation="1" class="favorites-bar">
-      <v-app-bar-title>我的收藏</v-app-bar-title>
+    <header class="favorites-heading actions">
+      <v-app-bar-title tag="h1" class="page-title">我的收藏</v-app-bar-title>
       <v-btn
+        class="folder-action"
         variant="text"
         aria-haspopup="dialog"
         aria-label="管理收藏夹"
         title="管理收藏夹"
-        min-height="44"
         @click="folderDialog = 'manage'"
       >
         <v-icon icon="$folderCog" />
-        <span class="manage-label ms-2">管理收藏夹</span>
+        <span>管理收藏夹</span>
       </v-btn>
-    </v-app-bar>
-    <v-container fluid class="favorites-content">
-      <v-card v-if="store.starredIds.length" variant="flat" border rounded="lg" class="mb-4">
-        <div class="actions px-4 py-3" role="tablist" aria-label="按收藏夹筛选">
-          <v-chip
-            v-for="(tab, i) in folderTabs"
-            :key="tab.id ?? 'all'"
-            role="tab"
-            :variant="selectedFolder === tab.id ? 'flat' : 'tonal'"
-            :aria-controls="panelId"
-            :aria-selected="selectedFolder === tab.id"
-            :tabindex="selectedFolder === tab.id ? 0 : -1"
-            :color="selectedFolder === tab.id ? 'primary' : undefined"
-            @keydown="navigateTabs($event, i)"
-            @click="selectedFolder = tab.id"
-            >{{ tab.name }}</v-chip
-          >
+      <v-btn
+        v-if="store.starredIds.length"
+        :variant="organizing ? 'flat' : 'tonal'"
+        color="primary"
+        :prepend-icon="organizing ? '$check' : '$folderZip'"
+        :aria-pressed="organizing"
+        :disabled="busy"
+        @click="organizing = !organizing"
+      >
+        {{ organizing ? '完成整理' : '批量整理与离线' }}
+      </v-btn>
+    </header>
+    <div class="favorites-content">
+      <section v-if="store.starredIds.length" class="workspace" aria-label="收藏工作区">
+        <div class="folders">
+          <div class="folder-tabs" role="tablist" aria-label="按收藏夹筛选">
+            <button
+              v-for="(tab, i) in folderTabs"
+              :key="tab.id ?? 'all'"
+              type="button"
+              role="tab"
+              :aria-controls="panelId"
+              :aria-selected="selectedFolder === tab.id"
+              :tabindex="selectedFolder === tab.id ? 0 : -1"
+              @keydown="navigateTabs($event, i)"
+              @click="selectedFolder = tab.id"
+            >
+              <v-icon v-if="!tab.id" :icon="mdiBookmark" size="19" />
+              {{ tab.name }}
+            </button>
+          </div>
+          <div class="actions folder-tools" role="group" aria-label="管理当前收藏夹">
+            <v-btn
+              class="folder-action"
+              variant="text"
+              aria-label="收藏夹备注"
+              title="收藏夹备注"
+              aria-haspopup="dialog"
+              @click="editNote(folderNote)"
+            >
+              <v-icon icon="$pencil" /><span>收藏夹备注</span>
+            </v-btn>
+            <v-btn
+              class="folder-action"
+              variant="text"
+              aria-label="导出收藏夹"
+              title="导出收藏夹"
+              :disabled="busy || !folderIds.length"
+              @click="start('export')"
+            >
+              <v-icon icon="$fileDownload" /><span>导出收藏夹</span>
+            </v-btn>
+          </div>
         </div>
-        <v-divider />
-        <section class="pa-4" aria-label="收藏工作区">
+        <div class="workspace-body">
+          <p v-if="notes[folderNote]" class="note mb-3">{{ notes[folderNote] }}</p>
           <div class="search-tools actions">
             <form
               class="actions"
@@ -370,10 +404,10 @@ onBeforeUnmount(() => {
                 >搜索</v-btn
               >
             </form>
-            <div class="actions" role="group" aria-label="筛选收藏">
+            <div class="actions filters" role="group" aria-label="筛选收藏">
               <v-btn
                 prepend-icon="$calendarClock"
-                :variant="mode === 'due' ? 'flat' : 'tonal'"
+                :variant="mode === 'due' ? 'flat' : 'text'"
                 :color="mode === 'due' ? 'primary' : undefined"
                 :aria-pressed="mode === 'due'"
                 :disabled="busy || !folderIds.length"
@@ -381,7 +415,8 @@ onBeforeUnmount(() => {
                 >未来 7 天截止</v-btn
               >
               <v-btn
-                :variant="showArchived ? 'flat' : 'tonal'"
+                :prepend-icon="mdiArchiveOutline"
+                :variant="showArchived ? 'flat' : 'text'"
                 :color="showArchived ? 'primary' : undefined"
                 :aria-pressed="showArchived"
                 :disabled="busy"
@@ -391,29 +426,6 @@ onBeforeUnmount(() => {
               </v-btn>
             </div>
           </div>
-          <div class="actions folder-tools mt-2" role="group" aria-label="管理当前收藏夹">
-            <v-btn variant="text" prepend-icon="$pencil" @click="editNote(folderNote)"
-              >收藏夹备注</v-btn
-            >
-            <v-btn
-              variant="text"
-              prepend-icon="$fileDownload"
-              :disabled="busy || !folderIds.length"
-              @click="start('export')"
-              >导出收藏夹</v-btn
-            >
-            <v-btn
-              :variant="organizing ? 'flat' : 'outlined'"
-              :color="organizing ? 'primary' : undefined"
-              :prepend-icon="organizing ? '$check' : '$folderZip'"
-              :aria-pressed="organizing"
-              :disabled="busy"
-              @click="organizing = !organizing"
-            >
-              {{ organizing ? '完成整理' : '批量整理与离线' }}
-            </v-btn>
-          </div>
-          <p v-if="notes[folderNote]" class="note mt-2">{{ notes[folderNote] }}</p>
           <div v-if="active" class="actions preview mt-3 pt-3">
             <span role="status"
               >{{
@@ -453,7 +465,9 @@ onBeforeUnmount(() => {
             <section>
               <h2 class="text-title-medium mb-1">批量整理</h2>
               <p class="text-body-medium text-on-surface-variant">
-                归档、排序和备注只保存在本机。置顶优先，可拖动或用按钮调整本页顺序。
+                归档、排序和备注只保存在本机。置顶优先，{{
+                  active ? '退出预览后可调整顺序。' : '可拖动或用按钮调整本页顺序。'
+                }}
               </p>
               <div class="actions mt-2">
                 <v-btn
@@ -508,13 +522,18 @@ onBeforeUnmount(() => {
               </div>
             </section>
           </div>
-        </section>
-      </v-card>
-      <div :id="panelId" role="tabpanel" :aria-label="folderName">
+        </div>
+      </section>
+      <div
+        :id="panelId"
+        :role="store.starredIds.length ? 'tabpanel' : undefined"
+        :aria-label="store.starredIds.length ? folderName : undefined"
+        :tabindex="store.starredIds.length && !notices.length ? 0 : undefined"
+      >
         <div v-if="store.starredIds.length" class="mb-3">
           <div role="status" class="d-flex flex-wrap align-center ga-2">
-            <h2 class="text-title-medium">
-              {{ showArchived ? '已归档' : '未归档' }} · {{ count }} 条
+            <h2 class="results-title">
+              {{ showArchived ? '已归档' : '未归档' }} <span>{{ count }} 条</span>
             </h2>
             <span v-if="message || status" class="text-body-medium"
               >{{ message }} {{ status }}</span
@@ -540,83 +559,83 @@ onBeforeUnmount(() => {
         </AppBanner>
         <SkeletonLoader v-if="loading && !notices.length" type="card" />
         <div v-else-if="loading" role="status" class="text-center pt-3">正在更新收藏…</div>
-        <div v-if="notices.length">
-          <v-row>
-            <v-col
-              v-for="(notice, i) in notices"
-              :key="notice.id"
-              cols="12"
-              :sm="isMobile ? 12 : 6"
-              :md="isMobile ? 12 : 4"
-              :lg="isMobile ? 12 : 3"
-              class="d-flex flex-column"
-              @dragover.prevent
-              @drop.prevent="adjustOrder(dragging, i)"
-            >
-              <NoticeCard
-                :notice="notice"
-                :is-read="store.isRead(notice.id)"
-                @click="goToDetail"
-                @read="store.markRead"
-                @star="store.toggleStar"
-              />
-              <div class="actions text-body-medium text-on-surface-variant px-1">
+        <div v-if="notices.length" class="notice-grid">
+          <div
+            v-for="(notice, i) in notices"
+            :key="notice.id"
+            class="favorite-item"
+            @dragover.prevent
+            @drop.prevent="adjustOrder(dragging, i)"
+          >
+            <NoticeCard
+              :notice="notice"
+              :is-read="store.isRead(notice.id)"
+              @click="goToDetail"
+              @read="store.markRead"
+              @star="store.toggleStar"
+            />
+            <div class="favorite-meta">
+              <div class="actions">
                 <span>{{ states.get(notice.id) ?? '检查缓存中' }}</span>
                 <span v-if="missing.has(notice.id)" class="text-error">原通知可能已失效</span>
                 <v-btn
                   variant="text"
                   prepend-icon="$pencil"
                   class="ms-auto"
+                  aria-haspopup="dialog"
                   :aria-label="`备注：${notice.title}`"
                   @click="editNote(`notice:${notice.id}`)"
                   >备注</v-btn
                 >
-                <template v-if="organizing">
-                  <label class="select"
-                    ><input
-                      v-model="selected"
-                      type="checkbox"
-                      :value="notice.id"
-                      :disabled="busy"
-                      :aria-label="`选择：${notice.title}`"
-                    />
-                    选择</label
+              </div>
+              <div v-if="organizing" class="actions arrange">
+                <label class="select">
+                  <input
+                    v-model="selected"
+                    type="checkbox"
+                    :value="notice.id"
+                    :disabled="busy"
+                    :aria-label="`选择：${notice.title}`"
+                  />
+                  选择
+                </label>
+                <template v-if="!active && !pinned.has(notice.id)">
+                  <span
+                    class="drag"
+                    :draggable="!busy"
+                    @dragstart="dragging = notice.id"
+                    @dragend="dragging = ''"
                   >
-                  <template v-if="!active && !pinned.has(notice.id)">
-                    <span
-                      class="drag"
-                      draggable="true"
-                      @dragstart="dragging = notice.id"
-                      @dragend="dragging = ''"
-                      >拖动</span
-                    >
-                    <v-btn
-                      variant="text"
-                      :aria-label="`上移：${notice.title}`"
-                      :disabled="busy || !i || pinned.has(notices[i - 1]!.id)"
-                      @click="adjustOrder(notice.id, i - 1)"
-                      >上移</v-btn
-                    >
-                    <v-btn
-                      variant="text"
-                      :aria-label="`下移：${notice.title}`"
-                      :disabled="busy || i === notices.length - 1"
-                      @click="adjustOrder(notice.id, i + 1)"
-                      >下移</v-btn
-                    >
-                  </template>
+                    <v-icon :icon="mdiDragVertical" size="18" />拖动
+                  </span>
+                  <v-btn
+                    variant="text"
+                    :aria-label="`上移：${notice.title}`"
+                    :disabled="busy || !i || pinned.has(notices[i - 1]!.id)"
+                    @click="adjustOrder(notice.id, i - 1)"
+                    >上移</v-btn
+                  >
+                  <v-btn
+                    variant="text"
+                    :aria-label="`下移：${notice.title}`"
+                    :disabled="busy || i === notices.length - 1"
+                    @click="adjustOrder(notice.id, i + 1)"
+                    >下移</v-btn
+                  >
                 </template>
               </div>
               <p v-if="notes[`notice:${notice.id}`]" class="note">
                 {{ notes[`notice:${notice.id}`] }}
               </p>
-            </v-col>
-          </v-row>
+            </div>
+          </div>
         </div>
         <div v-else-if="!store.starredIds.length" class="empty-state">
-          <v-icon size="48" icon="$folderStarOutline" class="text-on-surface-variant mb-3" />
+          <v-icon size="44" :icon="mdiBookmarkOutline" class="empty-icon" />
           <h2 class="text-title-large">暂无收藏通知</h2>
-          <p class="text-body-medium text-on-surface-variant mt-1">去首页点击星标收藏通知</p>
+          <p class="text-body-medium text-on-surface-variant mt-2">
+            点击通知卡片上的书签，选择收藏夹后就能在这里找到它。
+          </p>
           <v-btn :to="{ name: 'Home' }" color="primary" variant="flat" min-height="44" class="mt-4">
             浏览通知
           </v-btn>
@@ -654,7 +673,7 @@ onBeforeUnmount(() => {
           <v-btn variant="text" :disabled="page >= pageCount || busy" @click="page++">下一页</v-btn>
         </nav>
       </div>
-    </v-container>
+    </div>
     <FolderDialog
       v-if="folderDialog"
       :mode="folderDialog"
@@ -706,9 +725,89 @@ onBeforeUnmount(() => {
 
 <style scoped>
 @layer notifai-components {
-  .favorites-bar,
-  .favorites-content {
+  .favorites-page {
     container: favorites / inline-size;
+    max-inline-size: var(--page-width);
+    margin-inline: auto;
+    padding: clamp(18px, 2.5vw, 32px) var(--page-gutter) 36px;
+  }
+  .favorites-heading {
+    margin-block-end: 18px;
+  }
+  .favorites-heading .page-title {
+    margin: 0 auto 0 0;
+    flex: none;
+    font-size: var(--page-heading);
+    line-height: 1.35;
+    font-weight: 750;
+  }
+  .workspace,
+  .empty-state {
+    background: rgb(var(--v-theme-surface));
+    color: rgb(var(--v-theme-on-surface));
+    border: var(--panel-line);
+    border-radius: var(--panel-radius);
+    box-shadow: var(--panel-shadow);
+  }
+  .workspace {
+    --inset: clamp(12px, 2cqi, 22px);
+    margin-block-end: 22px;
+  }
+  .folders {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    padding-inline: var(--inset) 8px;
+    border-block-end: var(--panel-line);
+  }
+  .folder-tabs {
+    display: flex;
+    gap: 12px;
+    overflow-x: auto;
+    scroll-snap-type: inline proximity;
+  }
+  .folder-tabs button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    gap: 6px;
+    min-inline-size: 44px;
+    max-inline-size: 100%;
+    min-block-size: 54px;
+    padding: 10px 4px;
+    color: var(--muted-ink);
+    font-weight: 600;
+    border-block-end: 3px solid transparent;
+    overflow-wrap: anywhere;
+    scroll-snap-align: start;
+  }
+  .folder-tabs button[aria-selected='true'] {
+    color: rgb(var(--v-theme-primary));
+    border-color: currentColor;
+  }
+  .folder-tabs button:hover {
+    background: var(--accent-wash);
+  }
+  .folder-tabs button:focus-visible {
+    outline: 2px solid rgb(var(--v-theme-primary));
+    outline-offset: -3px;
+  }
+  .folder-action span {
+    margin-inline-start: 6px;
+  }
+  .workspace-body {
+    padding: 16px var(--inset);
+  }
+  .results-title {
+    font-size: 1.125rem;
+    line-height: 1.5;
+  }
+  .results-title span {
+    color: var(--muted-ink);
+    font-size: 0.9375rem;
+    font-weight: 500;
+    margin-inline-start: 4px;
   }
   .actions {
     display: flex;
@@ -721,42 +820,63 @@ onBeforeUnmount(() => {
     min-inline-size: 0;
   }
   .query {
-    flex: 1 1 11rem;
+    flex: 1 1 8rem;
     min-inline-size: 0;
   }
-  .folder-tools .v-btn:last-child {
-    margin-inline-start: auto;
-  }
-  .actions > .v-btn,
-  .actions > [role='tab'] {
+  .actions > .v-btn {
     max-width: 100%;
     height: auto;
     min-height: 44px;
     white-space: normal;
     overflow-wrap: anywhere;
-  }
-  .actions > .v-btn {
     padding-block: 8px;
   }
-  .actions :deep(.v-chip__content),
   .actions :deep(.v-btn__content) {
     white-space: normal;
     overflow-wrap: anywhere;
   }
-  .actions > [role='tab']:focus-visible {
-    outline: 2px solid rgb(var(--v-theme-primary));
-    outline-offset: 2px;
-  }
   .organizer,
   .preview {
-    border-block-start: thin solid rgba(var(--v-border-color), var(--v-border-opacity));
+    border-block-start: var(--panel-line);
   }
   .organizer {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
     gap: 16px;
   }
+  .notice-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+  }
+  .favorite-item {
+    display: grid;
+    grid-row: span 2;
+    grid-template-rows: 1fr auto;
+    grid-template-rows: subgrid;
+    row-gap: 2px;
+  }
+  .favorite-item:has(input:checked) :deep(.notice-card) {
+    outline: 2px solid rgb(var(--v-theme-primary));
+  }
+  .favorite-meta {
+    padding-inline: 6px;
+    color: var(--muted-ink);
+    font-size: 0.875rem;
+  }
+  .favorite-meta .v-btn {
+    min-inline-size: 44px;
+    padding-inline: 8px;
+  }
+  .arrange {
+    border-block-start: var(--panel-line);
+    justify-content: space-between;
+  }
   .note {
+    border-inline-start: 3px solid rgb(var(--v-theme-primary));
+    padding: 8px 12px;
+    color: rgb(var(--v-theme-on-surface));
+    background: var(--accent-wash);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     font-size: 0.875rem;
@@ -768,7 +888,7 @@ onBeforeUnmount(() => {
     min-height: 44px;
     gap: 6px;
   }
-  .drag {
+  .drag[draggable='true'] {
     cursor: grab;
   }
   .select {
@@ -786,18 +906,49 @@ onBeforeUnmount(() => {
     padding: clamp(32px, 9vh, 80px) 16px;
     text-align: center;
   }
-  @container favorites (max-width: 34rem) {
-    .folder-tools .v-btn,
-    .search-tools [role='group'] .v-btn {
+  .empty-icon {
+    color: rgb(var(--v-theme-primary));
+    margin-block-end: 16px;
+  }
+  @media (min-width: 960px) {
+    .notice-grid {
+      grid-template-columns: repeat(auto-fill, minmax(min(100%, 17rem), 1fr));
+    }
+  }
+  @container favorites (max-width: 40rem) {
+    .folder-tools,
+    .filters {
+      gap: 0;
+    }
+    .actions > .folder-action {
+      min-inline-size: 44px;
+      padding-inline: 8px;
+    }
+    .folder-action span {
+      display: none;
+    }
+    .filters {
+      inline-size: 100%;
+    }
+    .filters .v-btn {
       flex: 1 1 auto;
       padding-inline: 8px;
     }
-    .search-tools [role='group'] {
-      inline-size: 100%;
+    .workspace-body {
+      padding-block: 12px 8px;
+    }
+    .organizer {
+      padding-block-end: 8px;
+    }
+    .organizer .v-btn {
+      padding-inline: 10px;
     }
   }
-  @container favorites (max-width: 19rem) {
-    .manage-label {
+  @container favorites (max-width: 20rem) {
+    .favorites-heading .v-btn {
+      padding-inline: 8px;
+    }
+    .favorites-heading :deep(.v-btn__prepend) {
       display: none;
     }
   }
