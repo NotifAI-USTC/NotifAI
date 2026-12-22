@@ -1,0 +1,1 @@
+function e(e=`/`,t=window.location.href){let n=new URL(e,t);return n.search=``,n.hash=``,n.pathname.endsWith(`/`)||(n.pathname+=`/`),n}function t(t,n=`/`,r=window.location.href){let i=e(n,r);return i.hash=`/detail/${encodeURIComponent(t)}`,i.href}function n(t,n=`/`,r=window.location.href){return new URL(t.replace(/^\/+/,``),e(n,r)).href}export{n,t};

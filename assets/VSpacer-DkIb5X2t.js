@@ -1,0 +1,1 @@
+import{Rn as e}from"./ssrBoot-BUXm9gwo.js";var t=e(`v-spacer`,`div`,`VSpacer`);export{t};
